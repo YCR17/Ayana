@@ -135,34 +135,37 @@ docker compose up -d --build
 ```
 
 This starts two containers: `ayana` (the engine) and `dashboard`. The database, certificates
-and the local CA live in the `ayana-data` volume. Out of the box:
+and the local CA live in the `ayana-data` volume.
 
-| Where | What |
-| :--- | :--- |
-| host `80`, `443` (TCP and UDP) | Visitors: HTTP, HTTPS and HTTP/3 |
-| `127.0.0.1:9090` | The dashboard API |
-| `127.0.0.1:3000` | The dashboard |
+Nothing is published on the host. Both containers join the existing `dokploy-network`
+(Dokploy has it; elsewhere create it once as above), and whatever is in front, Dokploy's
+Traefik or cloudflared, reaches them there by name:
 
-Open http://localhost:3000 on the server (or through `ssh -L 3000:localhost:3000 -L 9090:localhost:9090 server`)
-and create the first account. Then, on a real server, set at least these in `.env`:
+| Inside dokploy-network | What | Give it a domain like |
+| :--- | :--- | :--- |
+| `ayana:80` | Visitors, for every site you add | `shop.example.com`, … |
+| `ayana:9090` | The dashboard API | `ayana-api.example.com` |
+| `ayana-dashboard:3000` | The dashboard | `ayana.example.com` |
 
-- `AYANA_ACME_EMAIL`: for certificate expiry notices.
-- `AYANA_PUBLIC_IP`: the server's public address. A container can't see it, and the
-  dashboard uses it for the DNS records it shows and for its DNS check.
-- `AYANA_TRUSTED_PROXIES`: the address of cloudflared or a load balancer in front, if any.
+In Dokploy, add those domains to the `ayana` and `dashboard` services (or as cloudflared
+public hostnames), then set in `.env`:
 
-To open the dashboard from other machines, put it behind Ayana itself. In the dashboard, add
-two sites: `dash.example.com` sending to `http://ayana-dashboard:3000`, and `edge-api.example.com`
-sending to `http://127.0.0.1:9090` (the engine's own API). Then set
-`DASHBOARD_API_URL=https://edge-api.example.com` and
-`AYANA_ORIGINS=https://dash.example.com`, and run `docker compose up -d --build` again. The
-API URL is built into the dashboard, so changing it needs that rebuild.
+- `DASHBOARD_API_URL=https://ayana-api.example.com`: where browsers reach the API. It is
+  built into the dashboard, so redeploy (rebuild) after changing it.
+- `AYANA_ORIGINS=https://ayana.example.com`: the dashboard's address, allowed to call the API.
+- `AYANA_TRUSTED_PROXIES`: the subnet of `dokploy-network` (`docker network inspect
+  dokploy-network`), so visitors' real IPs from Traefik or Cloudflare are believed.
+- `AYANA_PUBLIC_IP`: the server's public address, for the DNS records the dashboard shows.
 
-The containers join the existing `dokploy-network`, so on Dokploy, Ayana reaches the other apps
-there by their service names, and they reach Ayana as `ayana` and the dashboard as
-`ayana-dashboard` (`AYANA_ALIAS` and `DASHBOARD_ALIAS` in `.env`). Outside Dokploy, create that network once with
-`docker network create dokploy-network`. To reach services running on the Docker host itself,
-uncomment `extra_hosts` in `docker-compose.yml` and use `http://host.docker.internal:PORT`.
+Then open the dashboard and create the first account. `AYANA_HTTPS` stays empty: the proxy in
+front does HTTPS, and Ayana redirecting to HTTPS behind it would loop.
+
+Other containers on `dokploy-network` reach Ayana as `ayana` and the dashboard as
+`ayana-dashboard` (`AYANA_ALIAS`, `DASHBOARD_ALIAS`), and Ayana reaches them by their names.
+To take visitors straight on this host instead of through a proxy, uncomment the `ports`
+blocks in `docker-compose.yml` and set `AYANA_HTTPS=:443` and `AYANA_ACME_EMAIL`. To reach
+services on the Docker host itself, uncomment `extra_hosts` and use
+`http://host.docker.internal:PORT`.
 
 **Behind cloudflared.** Point the tunnel at Ayana's HTTP port and leave `httpHostHeader`
 unset, so the public name reaches Ayana:

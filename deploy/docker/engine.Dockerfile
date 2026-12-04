@@ -20,8 +20,9 @@ RUN apk add --no-cache ca-certificates tzdata
 COPY --from=build /out/ayana /out/ayana-cli /usr/local/bin/
 
 # Container defaults; every one can be changed with the same variable (see .env.example).
+# HTTPS is off: usually Traefik or cloudflared in front does it. AYANA_HTTPS=:443 turns it on.
 ENV AYANA_PROXY=":80" \
-    AYANA_HTTPS=":443" \
+    AYANA_HTTPS="" \
     AYANA_ADMIN="0.0.0.0:9090" \
     AYANA_DB="/data/ayana.db" \
     AYANA_DATA="/data/ayana-data"

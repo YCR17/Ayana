@@ -5,6 +5,12 @@
 #   docker compose up -d --build
 #
 # Every setting is in .env; see .env.example for what each one does.
+#
+# By default nothing is published on the host: Dokploy's Traefik or cloudflared reach the
+# containers over dokploy-network (ayana:80 for visitors, ayana:9090 for the API,
+# ayana-dashboard:3000 for the dashboard), and host ports 80, 443 and 3000 stay free for
+# Dokploy itself. To take visitors straight on this host instead, uncomment the `ports`
+# blocks below and set AYANA_HTTPS=:443 in .env.
 
 name: ayana
 
@@ -16,10 +22,11 @@ services:
     image: ${AYANA_IMAGE:-ayana:latest}
     restart: unless-stopped
     environment:
-      # Inside the container the engine always listens on 80, 443 and 9090; the published
-      # host ports are set below. AYANA_HTTPS empty means plain HTTP only.
+      # Inside the container the engine listens on 80 (and 443 with AYANA_HTTPS) and 9090.
+      # AYANA_HTTPS empty (the default) means plain HTTP: right behind Traefik or cloudflared,
+      # which do HTTPS themselves. Set it to :443 only when visitors come straight here.
       AYANA_PROXY: ":80"
-      AYANA_HTTPS: ${AYANA_HTTPS-:443}
+      AYANA_HTTPS: ${AYANA_HTTPS:-}
       AYANA_ADMIN: "0.0.0.0:9090"
       AYANA_DB: /data/ayana.db
       AYANA_DATA: /data/ayana-data
@@ -34,13 +41,15 @@ services:
       AYANA_DEMO: ${AYANA_DEMO:-false}
       AYANA_DEMO_TRAFFIC: ${AYANA_DEMO_TRAFFIC:-false}
       TZ: ${TZ:-UTC}
-    ports:
-      # Visitors. Keep 80 and 443 when the edge gets Let's Encrypt certificates itself.
-      - "${HTTP_BIND:-0.0.0.0}:${HTTP_PORT:-80}:80"
-      - "${HTTPS_BIND:-0.0.0.0}:${HTTPS_PORT:-443}:443"
-      - "${HTTPS_BIND:-0.0.0.0}:${HTTPS_PORT:-443}:443/udp" # HTTP/3
-      # The dashboard API: this machine only, unless API_BIND says otherwise.
-      - "${API_BIND:-127.0.0.1}:${API_PORT:-9090}:9090"
+    # Off by default (see the top of this file). Uncomment to publish on the host; ports that
+    # Dokploy or another proxy already uses (80, 443) make the container fail to start.
+    # ports:
+    #   # Visitors. Keep 80 and 443 when the edge gets Let's Encrypt certificates itself.
+    #   - "${HTTP_BIND:-0.0.0.0}:${HTTP_PORT:-80}:80"
+    #   - "${HTTPS_BIND:-0.0.0.0}:${HTTPS_PORT:-443}:443"
+    #   - "${HTTPS_BIND:-0.0.0.0}:${HTTPS_PORT:-443}:443/udp" # HTTP/3
+    #   # The dashboard API: this machine only, unless API_BIND says otherwise.
+    #   - "${API_BIND:-127.0.0.1}:${API_PORT:-9090}:9090"
     volumes:
       - ayana-data:/data
       # DB-IP Lite CSV files, if you use the country or network filter.
@@ -73,8 +82,10 @@ services:
     restart: unless-stopped
     environment:
       TZ: ${TZ:-UTC}
-    ports:
-      - "${DASHBOARD_BIND:-127.0.0.1}:${DASHBOARD_PORT:-3000}:3000"
+    # Off by default: on Dokploy, give it a domain pointing at port 3000 instead. Host port
+    # 3000 is Dokploy's own UI, so pick another (DASHBOARD_PORT) when you publish it.
+    # ports:
+    #   - "${DASHBOARD_BIND:-127.0.0.1}:${DASHBOARD_PORT:-3000}:3000"
     # The name other containers on dokploy-network (Ayana itself, too) reach the dashboard by.
     networks:
       default:
