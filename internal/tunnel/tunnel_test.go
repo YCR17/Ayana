@@ -8,7 +8,71 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 )
+
+func TestKeepAlive(t *testing.T) {
+	interval, timeout := PingInterval, PingTimeout
+	PingInterval, PingTimeout = 40*time.Millisecond, 300*time.Millisecond
+	defer func() { PingInterval, PingTimeout = interval, timeout }()
+
+	local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "laptop") }))
+	defer local.Close()
+	hub := NewHub(func(*http.Request, string) (string, bool) { return "budi", true }, nil)
+	edge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == ConnectPath {
+			hub.ServeHTTP(w, r)
+			return
+		}
+		if err := hub.Forward(w, r, "tun_budi", nil); err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+		}
+	}))
+	defer edge.Close()
+
+	// Many ping rounds pass while idle: still linked, still answering.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = Link(ctx, LinkOptions{Edge: edge.URL, Token: "t", Tunnel: "tun_budi", Target: local.URL}) }()
+	deadline := time.Now().Add(3 * time.Second)
+	for !hub.Connected("tun_budi") && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(15 * PingInterval)
+	res, err := http.Get(edge.URL + "/x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if !hub.Connected("tun_budi") || string(body) != "laptop" {
+		t.Fatalf("after idle pings: connected=%v %d %q", hub.Connected("tun_budi"), res.StatusCode, body)
+	}
+
+	// An edge that stops answering (it never reads, so never pongs) is given up on, and Link
+	// returns so the CLI can reconnect, instead of waiting forever on a dead connection.
+	dead := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		_ = wsjson.Write(r.Context(), ws, Message{Type: "hello", Tunnel: "tun_x"})
+		<-r.Context().Done()
+	}))
+	defer dead.Close()
+	done := make(chan error, 1)
+	go func() { done <- Link(ctx, LinkOptions{Edge: dead.URL, Token: "t", Tunnel: "tun_x", Target: local.URL}) }()
+	select {
+	case err := <-done:
+		if err == nil || err == ErrClosedByEdge {
+			t.Fatalf("dead edge: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("a silent edge was never noticed")
+	}
+}
 
 func TestConnectURL(t *testing.T) {
 	for in, want := range map[string]string{

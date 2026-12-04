@@ -101,6 +101,9 @@ func Link(ctx context.Context, o LinkOptions) error {
 	}
 	defer ws.CloseNow()
 	ws.SetReadLimit(MaxBody*2 + 1<<20)
+	stop := make(chan struct{})
+	defer close(stop)
+	go keepAlive(ws, stop)
 	logf := func(f string, a ...any) {
 		if o.Log != nil {
 			o.Log(fmt.Sprintf(f, a...))

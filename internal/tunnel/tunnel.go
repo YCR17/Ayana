@@ -39,6 +39,37 @@ const MaxBody = 10 << 20
 // RequestTimeout is how long a request waits for the developer's machine.
 const RequestTimeout = 30 * time.Second
 
+// PingInterval is how often each end pings the other. Proxies in between (Cloudflare and
+// cloudflared close idle WebSockets after about 100 s) then never see the tunnel as idle, and
+// a peer that vanished without closing is noticed within one interval plus PingTimeout.
+var PingInterval = 30 * time.Second
+
+// PingTimeout is how long a ping waits for its pong before the connection is given up.
+var PingTimeout = 15 * time.Second
+
+// keepAlive pings ws until stop is closed. A ping without an answer closes the connection, so
+// the reader returns and the CLI reconnects (or the hub forgets the laptop). It needs a reader
+// running on ws at the same time; both ends always have one.
+func keepAlive(ws *websocket.Conn, stop <-chan struct{}) {
+	t := time.NewTicker(PingInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-t.C:
+			ctx, cancel := context.WithTimeout(context.Background(), PingTimeout)
+			err := ws.Ping(ctx)
+			cancel()
+			if err != nil {
+				// The peer stopped answering: a polite close would wait for it too. Cut it.
+				_ = ws.CloseNow()
+				return
+			}
+		}
+	}
+}
+
 // ErrNotConnected means no laptop holds that tunnel right now.
 var ErrNotConnected = errors.New("tunnel not connected")
 
@@ -134,7 +165,8 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.logf("tunnel connected", "tunnel", id, "who", who, "from", r.RemoteAddr)
 	_ = c.send(r.Context(), Message{Type: "hello", Tunnel: id})
 
-	h.read(c) // until the socket closes
+	go keepAlive(ws, c.done) // stops once read returns and done closes
+	h.read(c)                // until the socket closes
 
 	h.mu.Lock()
 	if h.conns[id] == c {
