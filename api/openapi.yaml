@@ -1,0 +1,121 @@
+openapi: 3.1.0
+info:
+  title: Ayana Control Plane API
+  version: 0.4.0
+  description: |
+    Contract between the control plane (Go, internal/controlplane/api) and the dashboard.
+    Schemas follow pkg/config. Errors are {"error": "...", "problems": [{"path", "message"}]}.
+    Set AYANA_TOKEN to require "Authorization: Bearer <token>" (WebSocket: ?token=).
+    The dashboard calls a domain a "site": its host may be a domain, *.wildcard, an IP or
+    host:port, and "access" says how traffic reaches Ayana (tunnel | direct | local).
+    Password and API-key hashes never leave the edge, in any response or backup. Neither do a
+    site's private key (cert.key_pem) or DNS token (cert.dns_token): answers carry
+    cert.has_key / cert.has_token instead, and a save without them keeps the stored ones.
+    cert.mode: auto (Let's Encrypt/ZeroSSL for public names, Ayana's local CA for IPs and LAN
+    names) | internal (local CA) | wildcard (Cloudflare DNS-01) | upload | none.
+paths:
+  /v1/health:
+    get: { summary: Liveness, always open }
+  /v1/domains:
+    get: { summary: "Sites with live stats (rps, p95_ms, error_pct, series) and firewall counts (waf: blocked, logged, by_category, hourly)" }
+    post: { summary: "Add a site; only host is required (access defaults to direct). Returns version 1" }
+  /v1/domains/{id}:
+    get: { summary: One site (secrets stripped) }
+    put: { summary: "Apply {config, summary}: validate, store as next version, swap the router" }
+    delete: { summary: Remove a site and its own history (the edge timeline keeps it) }
+  /v1/domains/{id}/snapshots:
+    get: { summary: The site's versions, newest first }
+  /v1/domains/{id}/snapshots/{version}/rollback:
+    post: { summary: Apply an old version of one site as a new one }
+  /v1/domains/{id}/requests:
+    get: { summary: "Recent requests, newest first (?limit=). Each has client_ip, country, scheme, via_proxy, cf_ray" }
+  /v1/domains/{id}/edges:
+    get: { summary: Live stats per cable on the site's route editor, keyed by edge id }
+  /v1/domains/{id}/api-keys:
+    post: { summary: "Create a login-wall API key {label}; the key is returned once" }
+  /v1/domains/{id}/users:
+    post: { summary: "Add a password login {name, password}; bcrypt on the edge" }
+  /v1/domains/{id}/waf/events:
+    get: { summary: "Firewall matches, newest first (?limit=): {events: [{rule_id, rule_msg, category, action logged|blocked, variable, payload, match {start, end}, rules[]}], counts, error?}" }
+  /v1/domains/{id}/waf/exclusions:
+    post: { summary: "Allow for this endpoint only {rule_id, path}: the rule stops applying below path; stored as the site's next version" }
+  /v1/domains/{id}/cache:
+    get: { summary: "The site's edge cache: {entries, bytes, hits, misses, coalesced}. Settings live in pipeline.cache {enabled, ttl_s, max_body_kb, paths, coalesce}; answers carry Ayana-Cache: HIT|MISS|COALESCED and requests record cache" }
+  /v1/domains/{id}/cache/purge:
+    post: { summary: "Drop cached answers whose path starts with {prefix} (\"\" = all). Returns {purged}" }
+  /v1/ui/{key}:
+    get: { summary: "Dashboard state stored on the edge (e.g. key topology: map positions); 404 until something is stored. Keys [a-z0-9-]{1,64}" }
+    put: { summary: "Store any JSON up to 512 KB under key; 204. Not configuration: no versions, no timeline point" }
+  /v1/certificates:
+    get: { summary: "{https, error, certificates: [{site_id, host, mode, status active|pending|error|expired|none|off, issuer, not_after, error}]}" }
+  /v1/tls/local-ca:
+    get: { summary: "The root certificate of Ayana's local CA (PEM), to trust internal certificates" }
+  /v1/requests/{ray}:
+    get: { summary: One request by ray ID, with raw and sanitized response }
+  /v1/services:
+    get: { summary: Services with live health, breaker state and used_by }
+    post: { summary: Register a service (any URL) }
+  /v1/services/{id}:
+    put: { summary: Update a service }
+    delete: { summary: Remove a service; 409 while a site still routes to it }
+  /v1/services/test:
+    post: { summary: "Try an address once {url, health_path, timeout_s, skip_tls_verify}" }
+
+  /v1/changeset:
+    post: { summary: "Apply several sites (and services) at once {summary, sites[], services[]}: all land or none (422 with problems)" }
+  /v1/edge/snapshots:
+    get: { summary: "The edge timeline, newest first (?limit=): {id, author, summary, sites, services, created_at}. Every change adds one" }
+    post: { summary: "Mark the edge as it is now {summary}" }
+  /v1/edge/snapshots/{id}:
+    get: { summary: "One point with its full state (secrets stripped) and the changes rolling back to it would make" }
+  /v1/edge/snapshots/{id}/rollback:
+    post: { summary: "Make every site and service match the snapshot; the rollback becomes a new point. Returns {snapshot, changes}" }
+  /v1/backup:
+    get: { summary: "The whole edge as a file {format: ayana-backup/1, created_at, state: {sites, services}}" }
+  /v1/restore:
+    post: { summary: "Restore a backup file. ?dry_run=1 returns {changes} without touching anything. Stored hashes are kept for logins that still exist" }
+  /v1/diagnostics:
+    get: { summary: "{misrouted_hosts: {host: count}, trusted_proxies}: visits that came through a tunnel with Host rewritten to localhost" }
+
+  # Signing in. Until the first account exists the API is open; after that every call needs
+  # "Authorization: Bearer <session or personal token>" (or the AYANA_TOKEN master key).
+  /v1/auth/status:
+    get: { summary: "{setup_needed, signed_in, user?}; always open" }
+  /v1/auth/setup:
+    post: { summary: "Create the first account {name, username, email, password}, once; returns {token, user}" }
+  /v1/auth/login:
+    post: { summary: "{login (username or email), password} → {token, user, expires_at}; 8 wrong tries per IP in 10 min pause it" }
+  /v1/auth/logout:
+    post: { summary: Ends this session }
+  /v1/me:
+    get: { summary: The signed-in user }
+    put: { summary: "Change {name, username, email}; a new username or email needs {password}" }
+  /v1/me/password:
+    post: { summary: "{current, next}: other sessions are signed out" }
+  /v1/me/sessions:
+    get: { summary: "Where this user is signed in: [{id, user_agent, ip, last_seen, current}]" }
+  /v1/me/sessions/{id}:
+    delete: { summary: Sign one session out }
+  /v1/me/sessions/end-others:
+    post: { summary: Sign out everywhere but here }
+  /v1/me/tokens:
+    get: { summary: Personal API tokens (prefix only) }
+    post: { summary: "{label} → {token (shown once), item}" }
+  /v1/me/tokens/{id}:
+    delete: { summary: Revoke a personal token }
+  /v1/users:
+    get: { summary: "Every user: [{id, username, email, name, created_at, last_login}]" }
+    post: { summary: "Add a user {name, username, email, password}; no email verification" }
+  /v1/users/{id}:
+    put: { summary: "Change {name, username, email} and optionally set {password} (signs them out everywhere)" }
+    delete: { summary: "Remove a user; not yourself, and never the last one" }
+
+  /v1/requests/{ray}/replay:
+    post: { summary: "Send a recorded request again {to: service id or http(s) URL} → {status, latency_ms, headers, body, original}; bodies are not recorded, so none is sent" }
+  /v1/tunnels:
+    get: { summary: "Developers' machines linked with ayana-cli: [{id, who, remote, since, requests}]" }
+  # On the visitor port, not the API: ayana-cli link connects to /.well-known/ayana/tunnel?tunnel=ID
+  # (WebSocket, Authorization: Bearer <personal token>).
+
+  /v1/ws:
+    get: { summary: "WebSocket: {type: stats} every 2 s and {type: request} per request (?domain=)" }

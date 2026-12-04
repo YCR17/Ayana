@@ -1,0 +1,8 @@
+# Keep LF everywhere, including on Windows checkouts: gofmt, the shell scripts and the
+# SQL migrations expect it.
+* text=auto eol=lf
+
+*.png binary
+*.ico binary
+*.woff2 binary
+*.gz binary

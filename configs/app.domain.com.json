@@ -1,0 +1,36 @@
+{
+  "domain": "app.domain.com",
+  "pipeline": {
+    "rate_limit": { "enabled": true, "rps": 100, "burst": 200 },
+    "waf": { "enabled": true, "mode": "prevention", "ruleset": "owasp-crs-v4" },
+    "auth": { "enabled": false }
+  },
+  "routing_tree": {
+    "strategy": "weighted",
+    "dev_overrides": [
+      { "header": "X-Dev-Route", "value": "budi", "tunnel_id": "tun_budi_99" }
+    ],
+    "upstreams": [
+      { "id": "abc-1", "target": "http://172.18.0.2:3000", "weight": 0, "drain_timeout_sec": 30 },
+      {
+        "id": "abc-2",
+        "target": "http://172.18.0.3:3000",
+        "weight": 100,
+        "circuit_breaker": { "error_threshold_pct": 50, "cooldown_sec": 15 }
+      }
+    ],
+    "shadow_mirrors": [{ "target": "http://172.18.0.4:3000", "sample_rate_pct": 100 }]
+  },
+  "response_sanitizer": [
+    {
+      "match_status": [500, 502, 503],
+      "match_content_type": "application/json",
+      "action": "mutate_json",
+      "operations": [
+        { "op": "replace", "path": "message", "value": "Layanan sedang dalam pemeliharaan." },
+        { "op": "delete", "path": "stack_trace" },
+        { "op": "inject", "path": "ray_id", "value": "{{request.ray_id}}" }
+      ]
+    }
+  ]
+}

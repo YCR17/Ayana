@@ -1,0 +1,110 @@
+package router
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"sync/atomic"
+
+	"ayana/internal/dataplane/geoip"
+	"ayana/internal/tunnel"
+)
+
+/*
+  Two parts of the pipeline that live outside the routing table: the country and network
+  filter (GeoIP) and developers' local tunnels (ayana-cli link). Both are optional: without a
+  GeoIP file the filter uses the country a trusted proxy (Cloudflare) sends, and without a hub
+  a local tunnel step answers 502 tunnel_not_connected.
+*/
+
+type extensions struct {
+	geo     atomic.Pointer[geoip.DB]
+	tunnels atomic.Pointer[tunnel.Hub]
+}
+
+// SetGeo gives the router a country and network database (nil to drop it).
+func (rt *Router) SetGeo(db *geoip.DB) { rt.ext.geo.Store(db) }
+
+// SetTunnels gives the router the hub developers' machines connect to.
+func (rt *Router) SetTunnels(h *tunnel.Hub) { rt.ext.tunnels.Store(h) }
+
+// serveTunnelConnect answers ayana-cli's connection, wherever it arrives on the visitor port.
+func (rt *Router) serveTunnelConnect(w http.ResponseWriter, r *http.Request) bool {
+	h := rt.ext.tunnels.Load()
+	if h == nil || r.URL.Path != tunnel.ConnectPath {
+		return false
+	}
+	h.ServeHTTP(w, r)
+	return true
+}
+
+// geoBlocked applies the site's country and network filter. It fills in the visitor's
+// country from the database when no trusted proxy told us.
+func (rt *Router) geoBlocked(x *exchange) bool {
+	if db := rt.ext.geo.Load(); db != nil {
+		country, asn := db.Lookup(x.rec.ClientIP)
+		if x.rec.Country == "" {
+			x.rec.Country = country
+		}
+		x.asn = asn
+	}
+	p := x.site.d.Pipeline.GeoIP
+	if !p.Enabled || x.site.allow.Contains(x.rec.ClientIP) {
+		return false
+	}
+	block, _ := geoip.Decide(p, x.rec.Country, x.asn)
+	if !block {
+		return false
+	}
+	x.rec.Blocked = "geo_ip"
+	writeJSON(x.w, http.StatusForbidden, map[string]string{"error": "blocked_region", "ray_id": x.rec.RayID})
+	return true
+}
+
+// mirrorToTunnel sends a copy of the request to a developer's machine and throws the answer
+// away: the visitor gets the everyday answer, the laptop sees real traffic. Nothing happens
+// while no laptop holds the tunnel.
+func (rt *Router) mirrorToTunnel(x *exchange, tunnelID string) {
+	h := rt.ext.tunnels.Load()
+	if h == nil || !h.Connected(tunnelID) {
+		return
+	}
+	body := x.body
+	if body == nil {
+		body = []byte{} // never read the visitor's body here; the everyday route still needs it
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), tunnel.RequestTimeout)
+	req := x.r.Clone(ctx)
+	req.Body = http.NoBody
+	req.Header.Set("Ayana-Mirror", "1")
+	go func() {
+		defer cancel()
+		_ = h.Forward(discard{h: http.Header{}}, req, tunnelID, body)
+	}()
+}
+
+// discard is a response nobody reads: where a shadow copy's answer goes.
+type discard struct{ h http.Header }
+
+func (d discard) Header() http.Header         { return d.h }
+func (d discard) Write(b []byte) (int, error) { return len(b), nil }
+func (d discard) WriteHeader(int)             {}
+
+// toTunnel sends the request to the developer's machine holding the step's tunnel.
+func (rt *Router) toTunnel(x *exchange, tunnelID string) (failed bool) {
+	h := rt.ext.tunnels.Load()
+	if h == nil {
+		rt.fail(x, http.StatusBadGateway, "tunnel_not_connected")
+		return true
+	}
+	x.rec.Upstream = "tunnel " + tunnelID
+	if err := h.Forward(x.w, x.r, tunnelID, x.body); err != nil {
+		if errors.Is(err, tunnel.ErrNotConnected) {
+			rt.fail(x, http.StatusBadGateway, "tunnel_not_connected")
+		} else {
+			rt.fail(x, http.StatusBadGateway, "tunnel_error")
+		}
+		return true
+	}
+	return false
+}

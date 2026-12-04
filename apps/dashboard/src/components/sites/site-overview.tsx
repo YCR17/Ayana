@@ -1,0 +1,313 @@
+"use client";
+
+import { useContext, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import { ArrowRight, Check, Cloud, Database, EyeOff, Gauge, Globe, KeyRound, Lock, Network, Server, ShieldCheck, Users, Waypoints, type LucideIcon } from "lucide-react";
+import type { Domain, PipelineSlotId } from "@/lib/types";
+import { api, apiEnabled, type ApiError } from "@/lib/api";
+import { useEdgeData } from "@/lib/edge-data";
+import { toApiPipeline } from "@/lib/adapt";
+import { addressKind, addressWord } from "@/lib/site-address";
+import { cn, fmtMs, fmtPct, fmtRps } from "@/lib/format";
+import { StatTile } from "@/components/charts/kit";
+import { createEditorStore, EditorContext, useEditor } from "@/components/topology/store";
+import { SlotPanel } from "@/components/topology/slot-panel";
+import { analyse } from "@/components/edge-topology/model";
+
+const checks: { id: PipelineSlotId; icon: LucideIcon; word: string }[] = [
+  { id: "tls", icon: Lock, word: "HTTPS" },
+  { id: "rate_limit", icon: Gauge, word: "Rate limit" },
+  { id: "geo_ip", icon: Globe, word: "Countries" },
+  { id: "waf", icon: ShieldCheck, word: "Firewall" },
+  { id: "auth", icon: KeyRound, word: "Login" },
+  { id: "cache", icon: Database, word: "Cache" },
+  { id: "sanitizer", icon: EyeOff, word: "Clean errors" },
+];
+
+const access: Record<string, { icon: LucideIcon; word: string; hop: string }> = {
+  tunnel: { icon: Cloud, word: "Through a tunnel", hop: "Tunnel" },
+  direct: { icon: Globe, word: "From the internet", hop: "Internet" },
+  local: { icon: Network, word: "On this network", hop: "Network" },
+};
+
+/** One line of what each check is set to, shown under its tile. */
+function useCheckLine(id: PipelineSlotId): { on: boolean; line: string } {
+  const p = useEditor((s) => s.pipeline);
+  switch (id) {
+    case "tls":
+      return { on: true, line: `TLS ${p.tls.min_version}+${p.tls.force_https ? " · forced" : ""}` };
+    case "rate_limit":
+      return { on: p.rate_limit.enabled, line: p.rate_limit.enabled ? `${p.rate_limit.rps}/s per ${p.rate_limit.key === "ip" ? "visitor" : p.rate_limit.key}` : "Off" };
+    case "geo_ip":
+      return { on: p.geo_ip.enabled, line: p.geo_ip.enabled ? `${p.geo_ip.mode === "block" ? "Blocks" : "Allows"} ${p.geo_ip.block_countries.length} countries` : "Off" };
+    case "waf":
+      return { on: p.waf.enabled, line: p.waf.enabled ? (p.waf.mode === "prevention" ? "Blocking" : "Watching") : "Off" };
+    case "auth":
+      return { on: p.auth.enabled, line: p.auth.enabled ? (p.auth.kind === "api_key" ? `${p.auth.api_keys.length} API keys` : p.auth.kind === "jwt" ? "JWT" : `${p.auth.users.length} people`) : "Open to all" };
+    case "cache":
+      return { on: p.cache.enabled, line: p.cache.enabled ? `${p.cache.ttl_s} s${p.cache.coalesce ? " · shared calls" : ""}` : "Off" };
+    case "sanitizer":
+      return { on: p.sanitizer.enabled, line: p.sanitizer.enabled ? `${p.sanitizer.rules} error rules` : "Off" };
+  }
+}
+
+function CheckTile({ id, icon: Icon, word }: { id: PipelineSlotId; icon: LucideIcon; word: string }) {
+  const { on, line } = useCheckLine(id);
+  const select = useEditor((s) => s.select);
+  const open = useEditor((s) => s.selection?.type === "slot" && s.selection.id === id);
+  return (
+    <button
+      type="button"
+      onClick={() => select({ type: "slot", id })}
+      aria-expanded={open}
+      className={cn(
+        "group flex min-w-0 flex-col items-start gap-3 rounded-2xl p-4 text-left transition-[background-color,transform] duration-150 hover:-translate-y-0.5 active:translate-y-0",
+        on ? "bg-ink text-white" : "bg-bg text-ink shadow-[inset_0_0_0_1px_var(--line-strong)] hover:shadow-[inset_0_0_0_1px_var(--ink)]",
+      )}
+    >
+      <span className={cn("grid size-9 place-items-center rounded-xl", on ? "bg-white/12" : "bg-surface text-faint")}>
+        <Icon size={17} strokeWidth={1.7} />
+      </span>
+      <span className="min-w-0">
+        <span className="block text-[14px] font-medium">{word}</span>
+        <span className={cn("block truncate text-[12.5px]", on ? "text-white/65" : "text-muted")}>{line}</span>
+      </span>
+    </button>
+  );
+}
+
+function Hop({ icon: Icon, word, dark }: { icon: LucideIcon; word: string; dark?: boolean }) {
+  return (
+    <span className="flex shrink-0 flex-col items-center gap-2">
+      <span className={cn("grid size-11 place-items-center rounded-xl", dark ? "bg-accent text-white" : "bg-surface text-ink-2")}>
+        <Icon size={19} strokeWidth={1.6} />
+      </span>
+      <span className="text-[12px] text-muted">{word}</span>
+    </span>
+  );
+}
+
+const Wire = () => <span aria-hidden className="mx-1 mb-6 h-px min-w-6 flex-1 border-t border-dashed border-line-strong" />;
+
+function SettingsDrawer() {
+  const selection = useEditor((s) => s.selection);
+  const select = useEditor((s) => s.select);
+  const id = selection?.type === "slot" ? (selection.id as PipelineSlotId) : null;
+  useEffect(() => {
+    if (!id) return;
+    const esc = (e: KeyboardEvent) => e.key === "Escape" && select(null);
+    document.addEventListener("keydown", esc);
+    return () => document.removeEventListener("keydown", esc);
+  }, [id, select]);
+  return (
+    <>
+      <div aria-hidden onClick={() => select(null)} className={cn("fixed inset-0 z-30 bg-ink/10 transition-opacity duration-200", id ? "opacity-100" : "pointer-events-none opacity-0")} />
+      <aside
+        role="dialog"
+        aria-modal="true"
+        aria-label="Check settings"
+        inert={!id}
+        className={cn(
+          "fixed inset-y-0 right-0 z-40 flex w-full max-w-[460px] flex-col bg-bg transition-[transform,box-shadow] duration-200 ease-[cubic-bezier(.2,.8,.2,1)]",
+          id ? "translate-x-0 shadow-[-24px_0_48px_rgba(17,17,17,0.08)]" : "translate-x-full",
+        )}
+      >
+        {id && <SlotPanel id={id} />}
+      </aside>
+    </>
+  );
+}
+
+function SaveBar() {
+  const changes = useEditor((s) => s.changes);
+  const discard = useEditor((s) => s.discard);
+  const apply = useEditor((s) => s.apply);
+  const store = useContext(EditorContext)!;
+  const [busy, setBusy] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const [problems, setProblems] = useState<string[]>([]);
+
+  const save = async () => {
+    const st = store.getState();
+    setProblems([]);
+    if (!(apiEnabled && st.domain.raw)) {
+      apply();
+      setToast("Saved");
+      setTimeout(() => setToast(null), 2500);
+      return;
+    }
+    setBusy(true);
+    try {
+      // Only the checks change here; routes are edited in Topology.
+      const config = { ...st.domain.raw, pipeline: toApiPipeline(st.pipeline) };
+      const saved = await api.put<{ version: number }>(`/v1/domains/${st.domain.id}`, { config, summary: st.changes.join("; ").slice(0, 240) });
+      apply();
+      setToast(`Live as v${saved.version}`);
+      setTimeout(() => setToast(null), 2500);
+      void useEdgeData.getState().refresh();
+    } catch (e) {
+      const err = e as ApiError;
+      setProblems(err.problems?.length ? err.problems.map((p) => p.message) : [err.message]);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const visible = changes.length > 0 || toast;
+  return (
+    <div className={cn("fixed bottom-6 left-1/2 z-50 -translate-x-1/2 transition-[opacity,transform] duration-200", visible ? "opacity-100" : "pointer-events-none translate-y-2 opacity-0")}>
+      <div className="relative flex items-center gap-4 rounded-full bg-ink py-1.5 pr-1.5 pl-5 text-[14px] whitespace-nowrap text-white shadow-[0_12px_32px_rgba(17,17,17,0.2)]">
+        {toast && !changes.length ? (
+          <span className="flex items-center gap-2 py-1.5 pr-3.5">
+            <Check size={15} /> {toast}
+          </span>
+        ) : (
+          <>
+            <span>
+              {changes.length} {changes.length === 1 ? "change" : "changes"}
+            </span>
+            <button type="button" onClick={discard} className="text-white/60 transition-colors hover:text-white">
+              Discard
+            </button>
+            <button type="button" disabled={busy} onClick={() => void save()} className="btn btn--accent h-8 rounded-full">
+              {busy ? "Saving…" : "Save"}
+            </button>
+            {problems.length > 0 && (
+              <ul role="alert" className="absolute bottom-12 left-0 w-[340px] rounded-xl border border-err/30 bg-bg px-4 py-3 text-[13px] whitespace-normal text-err">
+                {problems.map((p, i) => (
+                  <li key={i}>· {p}</li>
+                ))}
+              </ul>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function Destinations({ d }: { d: Domain }) {
+  const services = useEdgeData((s) => s.services);
+  const rows = useMemo(() => {
+    if (d.raw) {
+      const { targets, links } = analyse({ sites: [d.raw], services });
+      return links.map((l) => {
+        const t = targets.get(l.target)!;
+        return { key: l.id, label: t.label, sub: t.sub, share: l.match ? `if ${l.match}` : l.shadow ? `copy ${Math.round(l.share * 100)}%` : `${Math.round(l.share * 100)}%`, pct: l.match ? 0 : l.share, down: t.health === "down" };
+      });
+    }
+    return d.upstreams.map((u) => ({ key: u.id, label: u.id, sub: u.target.replace(/^https?:\/\//, ""), share: `${u.weight}%`, pct: u.weight / 100, down: false }));
+  }, [d, services]);
+
+  if (rows.length === 0) return <p className="text-[13.5px] text-muted">No route yet: visitors see the placeholder page.</p>;
+  return (
+    <ul className="flex flex-col gap-2">
+      {rows.map((r) => (
+        <li key={r.key} className="flex items-center gap-3">
+          <span className={cn("grid size-9 shrink-0 place-items-center rounded-full", r.down ? "bg-err text-white" : "bg-ink text-white")}>
+            <Server size={15} strokeWidth={1.7} />
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="flex items-baseline justify-between gap-2">
+              <span className={cn("truncate text-[14px] font-medium", r.down && "text-err")}>{r.label}</span>
+              <span className="num shrink-0 text-[12.5px] text-ink-2">{r.share}</span>
+            </span>
+            <span className="mt-1 block h-1.5 overflow-hidden rounded-full bg-surface-2">
+              <span className="block h-full rounded-full bg-accent" style={{ width: `${Math.max(2, r.pct * 100)}%` }} />
+            </span>
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function Overview({ d }: { d: Domain }) {
+  const acc = access[d.raw?.access ?? "direct"] ?? access.direct;
+  const kind = addressKind(d.host);
+  const err = d.stats.error_pct >= 2;
+  const facts: [string, React.ReactNode][] = [
+    ["Address", kind ? addressWord[kind] : "—"],
+    ["Reached", acc.word],
+    ["Also answers", d.raw?.aliases?.length ? d.raw.aliases.join(", ") : "Nothing else"],
+    ["Certificate", d.raw ? ({ auto: "Let’s Encrypt", wildcard: "Wildcard via DNS", upload: "Your own", none: d.raw.access === "tunnel" ? "Handled by the tunnel" : "None" }[d.raw.cert.mode] ?? d.raw.cert.mode) : "Let’s Encrypt"],
+    ["Version", d.version ? `v${d.version}` : "Sample"],
+  ];
+
+  return (
+    <div className="page max-w-[1320px]">
+      {/* The way a request travels, with every check on it */}
+      <section aria-label="Request path" className="tile">
+        <div className="flex items-center justify-between gap-4">
+          <h2 className="text-[15px] font-medium">How a visit travels</h2>
+          <Link href={`/topology?site=${d.id}`} className="btn btn--secondary btn--sm">
+            <Waypoints size={14} /> Open in Topology
+          </Link>
+        </div>
+        <div className="mt-6 flex items-end overflow-x-auto pb-1">
+          <Hop icon={Users} word="Visitors" />
+          <Wire />
+          <Hop icon={acc.icon} word={acc.hop} />
+          <Wire />
+          <Hop icon={Waypoints} word="Ayana" dark />
+          <Wire />
+          <Hop icon={Server} word={`${d.upstreams.length || 0} destinations`} />
+        </div>
+        <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
+          {checks.map((c) => (
+            <CheckTile key={c.id} {...c} />
+          ))}
+        </div>
+      </section>
+
+      <section aria-label="Traffic" className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <StatTile label="Requests per second" value={fmtRps(d.stats.rps)} data={d.stats.series} />
+        <StatTile label="p95" value={fmtMs(d.stats.p95_ms)} color="var(--ink)" />
+        <StatTile label="Server errors" value={fmtPct(d.stats.error_pct)} color={err ? "var(--err)" : "var(--ink)"} />
+      </section>
+
+      <div className="mt-4 grid gap-4 lg:grid-cols-[1.4fr_1fr]">
+        <section className="tile" aria-label="Destinations">
+          <div className="mb-5 flex items-center justify-between gap-4">
+            <h2 className="text-[15px] font-medium">Where traffic goes</h2>
+            <Link href={`/topology?site=${d.id}`} className="link inline-flex items-center gap-1 text-[13px] text-muted">
+              Change in Topology <ArrowRight size={13} />
+            </Link>
+          </div>
+          <Destinations d={d} />
+        </section>
+        <section className="tile" aria-label="Address">
+          <h2 className="mb-4 text-[15px] font-medium">Address</h2>
+          <dl className="flex flex-col gap-3 text-[13.5px]">
+            {facts.map(([k, v]) => (
+              <div key={k} className="grid grid-cols-[110px_minmax(0,1fr)] gap-3">
+                <dt className="text-muted">{k}</dt>
+                <dd className="break-words">{v}</dd>
+              </div>
+            ))}
+          </dl>
+        </section>
+      </div>
+    </div>
+  );
+}
+
+/** The site page: its path, its checks (edited in place) and where its traffic goes. */
+export function SiteOverview({ domain }: { domain: Domain }) {
+  const services = useEdgeData((s) => s.services);
+  const [store] = useState(() => createEditorStore(domain, services));
+
+  // Follow newer versions from the edge, never over unsaved changes.
+  useEffect(() => {
+    const st = store.getState();
+    if (domain.raw && st.changes.length === 0 && domain.raw.updated_at !== st.domain.raw?.updated_at) st.reset(domain, services);
+  }, [domain, services, store]);
+
+  return (
+    <EditorContext.Provider value={store}>
+      <Overview d={domain} />
+      <SettingsDrawer />
+      <SaveBar />
+    </EditorContext.Provider>
+  );
+}

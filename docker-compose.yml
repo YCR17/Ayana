@@ -1,0 +1,76 @@
+# Ayana on Docker: the engine (proxy, firewall, HTTPS, API) and the dashboard.
+#
+#   cp .env.example .env      # then edit it
+#   docker compose up -d --build
+#
+# Every setting is in .env; see .env.example for what each one does.
+
+name: ayana
+
+services:
+  ayana:
+    build:
+      context: .
+      dockerfile: deploy/docker/engine.Dockerfile
+    image: ${AYANA_IMAGE:-ayana:latest}
+    restart: unless-stopped
+    environment:
+      # Inside the container the engine always listens on 80, 443 and 9090; the published
+      # host ports are set below. AYANA_HTTPS empty means plain HTTP only.
+      AYANA_PROXY: ":80"
+      AYANA_HTTPS: ${AYANA_HTTPS-:443}
+      AYANA_ADMIN: "0.0.0.0:9090"
+      AYANA_DB: /data/ayana.db
+      AYANA_DATA: /data/ayana-data
+      AYANA_ACME_EMAIL: ${AYANA_ACME_EMAIL:-}
+      AYANA_PUBLIC_IP: ${AYANA_PUBLIC_IP:-}
+      AYANA_ORIGINS: ${AYANA_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+      AYANA_TRUSTED_PROXIES: ${AYANA_TRUSTED_PROXIES:-127.0.0.0/8,::1}
+      AYANA_BUFFER: ${AYANA_BUFFER:-10000}
+      AYANA_GEOIP_COUNTRY: ${AYANA_GEOIP_COUNTRY:-}
+      AYANA_GEOIP_ASN: ${AYANA_GEOIP_ASN:-}
+      AYANA_TOKEN: ${AYANA_TOKEN:-}
+      AYANA_DEMO: ${AYANA_DEMO:-false}
+      AYANA_DEMO_TRAFFIC: ${AYANA_DEMO_TRAFFIC:-false}
+      TZ: ${TZ:-UTC}
+    ports:
+      # Visitors. Keep 80 and 443 when the edge gets Let's Encrypt certificates itself.
+      - "${HTTP_BIND:-0.0.0.0}:${HTTP_PORT:-80}:80"
+      - "${HTTPS_BIND:-0.0.0.0}:${HTTPS_PORT:-443}:443"
+      - "${HTTPS_BIND:-0.0.0.0}:${HTTPS_PORT:-443}:443/udp" # HTTP/3
+      # The dashboard API: this machine only, unless API_BIND says otherwise.
+      - "${API_BIND:-127.0.0.1}:${API_PORT:-9090}:9090"
+    volumes:
+      - ayana-data:/data
+      # DB-IP Lite CSV files, if you use the country or network filter.
+      - ${GEOIP_DIR:-./geoip}:/geoip:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9090/v1/auth/status >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 3s
+      start_period: 20s
+      retries: 3
+    # Sites can send traffic to services on the Docker host (http://host.docker.internal:8000).
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  dashboard:
+    build:
+      context: .
+      dockerfile: deploy/docker/dashboard.Dockerfile
+      args:
+        # Where people's browsers reach the API above. Baked in at build time: after changing
+        # it, run `docker compose build dashboard`.
+        NEXT_PUBLIC_API_URL: ${DASHBOARD_API_URL:-http://localhost:9090}
+    image: ${DASHBOARD_IMAGE:-ayana-dashboard:latest}
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-UTC}
+    ports:
+      - "${DASHBOARD_BIND:-127.0.0.1}:${DASHBOARD_PORT:-3000}:3000"
+    depends_on:
+      ayana:
+        condition: service_healthy
+
+volumes:
+  ayana-data:

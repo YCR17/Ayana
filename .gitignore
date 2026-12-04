@@ -1,0 +1,52 @@
+# --- Build output -------------------------------------------------------------
+bin/
+dist/
+out/
+/ayana
+/ayana-cli
+*.exe
+*.test
+*.out
+coverage.*
+
+# --- Node and Next.js --------------------------------------------------------
+node_modules/
+.next/
+.pnpm-store/
+*.tsbuildinfo
+.pnpm-debug.log*
+npm-debug.log*
+
+# --- Runtime data: never commit ----------------------------------------------
+# SQLite holds users (password hashes), sessions and site secrets.
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+# Certificates, ACME accounts and the local CA's private key.
+ayana-data/
+*.pem
+*.key
+*.crt
+# GeoIP downloads (licensed separately, see THIRD_PARTY_NOTICES.md)
+dbip-*.csv
+dbip-*.csv.gz
+
+# --- Secrets ------------------------------------------------------------------
+.env
+.env.*
+!.env.example
+
+# --- Private notes and specs (kept locally only) ------------------------------
+PROJECT*.md
+DOKPLOY.md
+
+# --- Editors, OS and local tools ---------------------------------------------
+.claude/
+.taste-skill/
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+*.log
