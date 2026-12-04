@@ -129,7 +129,8 @@ capitals, with `-` as `_` (`-acme-email` is `AYANA_ACME_EMAIL`, `-public-ip` is
 ## Running on Docker
 
 ```bash
-cp .env.example .env      # every setting, with what it does
+cp .env.example .env                   # every setting, with what it does
+docker network create dokploy-network  # once; Dokploy already has it
 docker compose up -d --build
 ```
 
@@ -151,13 +152,17 @@ and create the first account. Then, on a real server, set at least these in `.en
 - `AYANA_TRUSTED_PROXIES`: the address of cloudflared or a load balancer in front, if any.
 
 To open the dashboard from other machines, put it behind Ayana itself. In the dashboard, add
-two sites: `dash.example.com` sending to `http://dashboard:3000`, and `edge-api.example.com`
+two sites: `dash.example.com` sending to `http://ayana-dashboard:3000`, and `edge-api.example.com`
 sending to `http://127.0.0.1:9090` (the engine's own API). Then set
 `DASHBOARD_API_URL=https://edge-api.example.com` and
 `AYANA_ORIGINS=https://dash.example.com`, and run `docker compose up -d --build` again. The
 API URL is built into the dashboard, so changing it needs that rebuild.
 
-Services on the Docker host itself are reachable from Ayana at `http://host.docker.internal:PORT`.
+The containers join the existing `dokploy-network`, so on Dokploy, Ayana reaches the other apps
+there by their service names, and they reach Ayana as `ayana` and the dashboard as
+`ayana-dashboard` (`AYANA_ALIAS` and `DASHBOARD_ALIAS` in `.env`). Outside Dokploy, create that network once with
+`docker network create dokploy-network`. To reach services running on the Docker host itself,
+uncomment `extra_hosts` in `docker-compose.yml` and use `http://host.docker.internal:PORT`.
 
 **Behind cloudflared.** Point the tunnel at Ayana's HTTP port and leave `httpHostHeader`
 unset, so the public name reaches Ayana:

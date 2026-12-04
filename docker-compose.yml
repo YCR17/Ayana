@@ -1,6 +1,7 @@
 # Ayana on Docker: the engine (proxy, firewall, HTTPS, API) and the dashboard.
 #
 #   cp .env.example .env      # then edit it
+#   docker network create dokploy-network   # once, outside Dokploy (see networks below)
 #   docker compose up -d --build
 #
 # Every setting is in .env; see .env.example for what each one does.
@@ -50,9 +51,15 @@ services:
       timeout: 3s
       start_period: 20s
       retries: 3
-    # Sites can send traffic to services on the Docker host (http://host.docker.internal:8000).
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+    # The name other containers on dokploy-network reach the engine by.
+    networks:
+      default:
+        aliases:
+          - ${AYANA_ALIAS:-ayana}
+    # Off by default. Uncomment to let sites send traffic to services running on the Docker
+    # host itself, as http://host.docker.internal:PORT.
+    # extra_hosts:
+    #   - "host.docker.internal:host-gateway"
 
   dashboard:
     build:
@@ -68,9 +75,22 @@ services:
       TZ: ${TZ:-UTC}
     ports:
       - "${DASHBOARD_BIND:-127.0.0.1}:${DASHBOARD_PORT:-3000}:3000"
+    # The name other containers on dokploy-network (Ayana itself, too) reach the dashboard by.
+    networks:
+      default:
+        aliases:
+          - ${DASHBOARD_ALIAS:-ayana-dashboard}
     depends_on:
       ayana:
         condition: service_healthy
 
 volumes:
   ayana-data:
+
+# Join Dokploy's network instead of making a new one, so Ayana can reach the other apps
+# Dokploy runs by their service names. Outside Dokploy, create it once first:
+#   docker network create dokploy-network
+networks:
+  default:
+    name: dokploy-network
+    external: true
