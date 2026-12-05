@@ -264,10 +264,27 @@ curl -H "Authorization: Bearer ayt_…" http://127.0.0.1:9090/v1/domains
 ## Development
 
 ```bash
-go vet ./... && go test ./...                 # engine
+go vet ./... && go test ./...                 # engine (pnpm test)
 pnpm --filter dashboard lint                  # dashboard lint
 cd apps/dashboard && npx tsc --noEmit         # dashboard types
 ```
+
+**End-to-end, with real traffic.** Every route step is tested the way it runs in production:
+routes are saved through the same API the dashboard uses, requests go through the proxy port to
+real HTTP services, and each request is checked on three sides: what the visitor got, what the
+service received (path, query, headers, body), and what the edge recorded about it.
+
+```bash
+pnpm test:e2e        # go test ./internal/e2e/: the whole engine in process, ~20 s (skipped with -short)
+pnpm test:traffic    # builds bin/ayana, starts a throwaway edge and runs tests/e2e/traffic.mjs, ~45 s
+```
+
+They cover every match (path, header or cookie, method, query, visitor address, country, time of
+day), rewrite, headers, failover (a service killed mid-traffic and brought back, bodies kept),
+load balance (in turn, least busy, sticky, random, a service dying), retry (bodies, POST never
+repeated, time limit), and the route's rate limit, login, cache, maintenance page and waiting
+room. Plus: 1500 requests while the route is changed 15 times (none may fail), the per-cable
+numbers the map shows, and the values the API must refuse.
 
 ## Status
 

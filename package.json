@@ -4,6 +4,9 @@
   "scripts": {
     "dev": "pnpm --filter dashboard dev",
     "build": "pnpm --filter dashboard build",
-    "lint": "pnpm --filter dashboard lint"
+    "lint": "pnpm --filter dashboard lint",
+    "test": "go vet ./... && go test ./...",
+    "test:e2e": "go test -count=1 -v ./internal/e2e/",
+    "test:traffic": "node tests/e2e/traffic.mjs --build"
   }
 }
