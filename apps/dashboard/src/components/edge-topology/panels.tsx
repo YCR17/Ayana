@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeftRight,
+  Blocks,
   Braces,
   Clock,
   Construction,
@@ -19,7 +20,6 @@ import {
   Hourglass,
   KeyRound,
   LifeBuoy,
-  Lock,
   Network,
   Replace,
   RotateCw,
@@ -32,28 +32,21 @@ import {
   Trash2,
   TriangleAlert,
   Unplug,
+  X,
   Zap,
   type LucideIcon,
 } from "lucide-react";
-import type { ApiDomain, ApiEdge, ApiNode, ApiPipeline, ApiService, BodyRule, MatchOn } from "@/lib/api-types";
+import Link from "next/link";
+import type { ApiStepState, ApiAuth, ApiDomain, ApiEdge, ApiNode, ApiPipeline, ApiService, BodyRule, MatchOn } from "@/lib/api-types";
 import { toApiPipeline, toUiDomain } from "@/lib/adapt";
 import { cn } from "@/lib/format";
 import { Choice, ToggleRow } from "@/components/ui/form-bits";
 import { createEditorStore, EditorContext } from "@/components/topology/store";
 import { SlotPanel } from "@/components/topology/slot-panel";
-import { pathsReaching, previewBodyRules, rewriteMiss, rewritePath, stepChoices, stepFamily, stepLabel, type StepChoice, type StepFamily } from "./model";
+import { findStep, frontOf, matchLabel as matchLabelOf, offWays, passCable, ruleName, twoWay, pathsReaching, previewBodyRules, rewriteMiss, rewritePath, stepChoices, stepFamily, stepLabel, type StepChoice, type StepFamily } from "./model";
 
-export type Slot = "tls" | "rate_limit" | "geo_ip" | "waf" | "auth" | "cache" | "sanitizer";
-
-export const checkList: { slot: Slot; icon: LucideIcon; word: string }[] = [
-  { slot: "tls", icon: Lock, word: "HTTPS" },
-  { slot: "rate_limit", icon: Gauge, word: "Rate limit" },
-  { slot: "geo_ip", icon: Globe, word: "Countries" },
-  { slot: "waf", icon: ShieldCheck, word: "Firewall" },
-  { slot: "auth", icon: KeyRound, word: "Login" },
-  { slot: "cache", icon: Database, word: "Cache" },
-  { slot: "sanitizer", icon: EyeOff, word: "Clean errors" },
-];
+/** The site's own settings that stay with the site, not on a route: HTTPS. */
+export type Slot = "tls";
 
 type StepItem = { choice: StepChoice; icon: LucideIcon; word: string; hint: string };
 
@@ -70,6 +63,10 @@ export const stepGroups: { title: string; items: StepItem[] }[] = [
       { choice: "match_country", icon: Flag, word: "Country", hint: "Visitors from one country" },
       { choice: "match_schedule", icon: Clock, word: "Time of day", hint: "Office hours, a promo window" },
     ],
+  },
+  {
+    title: "Run steps only sometimes",
+    items: [{ choice: "condition", icon: Blocks, word: "Condition", hint: "If it matches, run the steps inside" }],
   },
   {
     title: "Share the load, stay up",
@@ -90,11 +87,14 @@ export const stepGroups: { title: string; items: StepItem[] }[] = [
     ],
   },
   {
-    title: "Guard this route",
+    title: "Guard",
     items: [
-      { choice: "limit", icon: Gauge, word: "Rate limit", hint: "Like 5 a second on /login" },
-      { choice: "login", icon: KeyRound, word: "Login", hint: "A password on /admin" },
+      { choice: "firewall", icon: ShieldCheck, word: "Firewall", hint: "Stop SQL injection, XSS and the like" },
+      { choice: "limit", icon: Gauge, word: "Rate limit", hint: "So many a second per visitor or key" },
+      { choice: "login", icon: KeyRound, word: "Login", hint: "People, API keys or a JWT" },
+      { choice: "geo", icon: Globe, word: "Countries", hint: "Keep some out, or let only some in" },
       { choice: "cache", icon: Database, word: "Cache", hint: "Keep answers for a while" },
+      { choice: "clean", icon: EyeOff, word: "Clean errors", hint: "Hide stack traces and secrets" },
       { choice: "waitroom", icon: Hourglass, word: "Waiting room", hint: "At most N at once" },
       { choice: "maintenance", icon: Construction, word: "Maintenance", hint: "A page, you still get in" },
     ],
@@ -128,6 +128,9 @@ export const stepIcon: Record<string, LucideIcon> = {
   cache: Database,
   maintenance: Construction,
   waitroom: Hourglass,
+  firewall: ShieldCheck,
+  geo: Globe,
+  clean: EyeOff,
 };
 /** A family's colours: the icon tile, and its name in the key. */
 export const familyTone: Record<StepFamily, { tile: string; dot: string; word: string }> = {
@@ -141,33 +144,6 @@ export const familyTone: Record<StepFamily, { tile: string; dot: string; word: s
 const choiceFamily = (c: StepChoice) => stepFamily(stepChoices[c].kind);
 
 export const matchIcon: Record<string, LucideIcon> = { header: Filter, path: Route, method: ArrowLeftRight, query: Search, ip: Network, country: Flag, schedule: Clock };
-
-const isOn = (site: ApiDomain, slot: Slot) => (slot === "tls" ? site.cert?.mode !== "none" : !!site.pipeline?.[slot]?.enabled);
-
-/** The site's six checks as tiles: dark when on. Each opens its settings. */
-export function CheckGrid({ site, onCheck }: { site: ApiDomain; onCheck: (slot: Slot) => void }) {
-  return (
-    <div className="grid grid-cols-3 gap-1.5">
-      {checkList.map((c) => {
-        const on = isOn(site, c.slot);
-        return (
-          <button
-            key={c.slot}
-            type="button"
-            onClick={() => onCheck(c.slot)}
-            className={cn(
-              "flex flex-col items-start gap-2 rounded-xl p-2.5 text-left transition-[background-color,transform] duration-150 hover:-translate-y-px",
-              on ? "bg-ink text-white" : "bg-surface text-ink-2 hover:bg-surface-2",
-            )}
-          >
-            <c.icon size={15} strokeWidth={1.7} className={on ? "" : "text-faint"} />
-            <span className="text-[12.5px] leading-tight font-medium">{c.word}</span>
-          </button>
-        );
-      })}
-    </div>
-  );
-}
 
 /** Every step, grouped. compact: icon and name only (the hint shows on hover), for menus. */
 export function StepGrid({ onAdd, compact }: { onAdd: (choice: StepChoice) => void; compact?: boolean }) {
@@ -234,11 +210,15 @@ const stepTitle: Record<string, string> = {
   failover: "Failover",
   balance: "Load balance",
   retry: "Retry",
-  limit: "Rate limit on this route",
-  login: "Login on this route",
-  cache: "Cache on this route",
+  limit: "Rate limit",
+  login: "Login",
+  cache: "Cache",
   maintenance: "Maintenance page",
   waitroom: "Waiting room",
+  firewall: "Firewall",
+  geo: "Countries",
+  clean: "Clean errors",
+  condition: "Condition",
 };
 
 /** A text or number field that commits when it loses focus or on Enter. */
@@ -300,6 +280,7 @@ export function StepPanel({
   onRemove,
   onBack,
   onPromote,
+  onSwap,
 }: {
   site: ApiDomain;
   node: ApiNode;
@@ -311,9 +292,17 @@ export function StepPanel({
   onBack: () => void;
   /** failover: make this cable the main one */
   onPromote?: (edgeId: string) => void;
+  /** a copy or a match further along: swap which of its two cables is which */
+  onSwap?: () => void;
 }) {
   const outs = site.routes.edges.filter((e) => e.from === node.id);
   const ins = site.routes.edges.filter((e) => e.to === node.id);
+  const mid = site.id !== "loose" && twoWay(site, node);
+  const front = site.id !== "loose" && frontOf(site).includes(node.id);
+  const where = site.id !== "loose" ? findStep(site, node.id) : undefined;
+  const holder = where?.parent;
+  // How this step can be off: a check in a rule only on/off; otherwise as the edge does it.
+  const ways: ApiStepState[] = where?.part === "match" ? ["pass"] : where?.part === "steps" ? ["pass", "block"] : offWays(site, node);
   const num = (s: string, fallback: number) => (Number.isFinite(Number(s)) && s.trim() !== "" ? Number(s) : fallback);
   const f = `step-${node.id}`;
 
@@ -326,9 +315,56 @@ export function StepPanel({
         <p className="label mt-3">Step</p>
         <h2 className="display mt-1 text-[22px]">{stepTitle[node.kind] ?? node.kind}</h2>
         <p className="mt-1 text-[13px] text-muted">
-          From {ins.map((e) => nodeName(site, e.from, services)).join(", ") || "nowhere yet"}
+          {holder ? (
+            <>
+              In {where?.rule ? ruleName(holder, where.rule) : "a rule"} of the condition, {where?.part === "match" ? "as something it checks" : "as something it does"}: drag it to move it, or out onto the map
+            </>
+          ) : front ? (
+            "In front of every route: every request passes it"
+          ) : (
+            <>From {ins.map((e) => nodeName(site, e.from, services)).join(", ") || "nowhere yet"}</>
+          )}
         </p>
       </div>
+
+      {site.id !== "loose" && (
+        <Choice
+          label="Switch"
+          value={node.state ?? ""}
+          onChange={(v) => !readOnly && onChange({ state: v || undefined }, v === "pass" ? "switched off (lets traffic through)" : v === "block" ? "switched off (stops traffic)" : "switched on")}
+          options={[
+            { value: "", label: "On", hint: "Does its work" },
+            ...(ways.includes("pass")
+              ? [
+                  {
+                    value: "pass" as const,
+                    label: ways.length === 1 ? "Off" : "Off · let through",
+                    hint:
+                      where?.part === "match"
+                        ? "Left out of its rule"
+                        : node.kind === "mirror"
+                          ? "No copies; visitors aren't affected"
+                          : node.kind === "maintenance"
+                            ? "No page; traffic goes on"
+                            : node.kind === "splitter" || node.kind === "balance"
+                              ? "Everything down one cable"
+                              : "As if it weren't there",
+                  },
+                ]
+              : []),
+            ...(ways.includes("block") ? [{ value: "block" as const, label: ways.length === 1 ? "Off" : "Off · stop", hint: ways.length === 1 ? "Gets nothing" : "Requests here get 503" }] : []),
+          ]}
+        />
+      )}
+
+      {site.id !== "loose" && node.state === "pass" && (node.kind === "splitter" || node.kind === "balance") && outs.length > 0 && (
+        <Choice
+          label="While off, everything goes to"
+          value={outs.find((e) => e.id === node.pass_to)?.id ?? passCable(site, node)?.id ?? ""}
+          onChange={(v) => !readOnly && onChange({ pass_to: v }, `off: all to ${nodeName(site, outs.find((e) => e.id === v)?.to ?? "", services)}`)}
+          options={outs.map((e) => ({ value: e.id, label: nodeName(site, e.to, services), hint: node.kind === "splitter" ? `${e.weight ?? 0}% when on` : "" }))}
+        />
+      )}
 
       {node.kind === "splitter" && (
         <div className="flex flex-col gap-4">
@@ -340,7 +376,60 @@ export function StepPanel({
         </div>
       )}
 
-      {node.kind === "match" && <MatchForm key={node.match_on ?? "header"} node={node} f={f} readOnly={readOnly} onChange={onChange} to={outs[0] ? nodeName(site, outs[0].to, services) : undefined} />}
+      {node.kind === "condition" && (
+        <>
+          <ol className="flex flex-col gap-1.5">
+            {(node.rules ?? []).map((r, i) => {
+              const out = outs.find((e) => e.branch === r.id);
+              return (
+                <li key={r.id} className={cn("rounded-xl bg-surface px-3 py-2.5", r.state && "opacity-60")}>
+                  <div className="flex items-center gap-2">
+                    <span className="num w-4 text-[11.5px] text-muted">{i + 1}</span>
+                    <input
+                      aria-label="Rule name"
+                      className="min-w-0 flex-1 bg-transparent text-[13px] font-semibold outline-none"
+                      defaultValue={r.name ?? ""}
+                      placeholder={`Rule ${i + 1}`}
+                      readOnly={readOnly}
+                      onBlur={(e) => e.target.value.trim() !== (r.name ?? "") && onChange({ rules: (node.rules ?? []).map((x) => (x.id === r.id ? { ...x, name: e.target.value.trim() || undefined } : x)) }, "rule renamed")}
+                    />
+                    {r.state && <span className="text-[11px] text-muted">off</span>}
+                  </div>
+                  <p className="mt-1 pl-6 text-[12px] text-muted">
+                    {r.match.length ? r.match.map((m) => matchLabelOf(m)).join(" and ") : "every request"}
+                    {r.steps.length ? ` · then ${r.steps.map((s) => stepLabel(s)).join(", ")}` : ""} → <span className="font-medium text-ink">{out ? nodeName(site, out.to, services) : "nowhere yet"}</span>
+                  </p>
+                </li>
+              );
+            })}
+            <li className="rounded-xl bg-surface px-3 py-2.5 text-[12.5px]">
+              <span className="font-semibold">Otherwise</span> →{" "}
+              <span className="font-medium">{(() => {
+                const e = outs.find((x) => x.branch === "else");
+                return e ? nodeName(site, e.to, services) : "nowhere yet";
+              })()}</span>
+            </li>
+          </ol>
+          <p className="text-[12.5px] text-muted">
+            Rules are tried top to bottom: a request takes the first one whose checks all match, runs its steps, and leaves down that rule&apos;s cable. Drag match steps (path, header, country…) into a rule to check them, other steps to run them; drag from a rule&apos;s dot on the map to give it its cable.
+          </p>
+        </>
+      )}
+
+      {node.kind === "match" && (
+        <MatchForm
+          key={node.match_on ?? "header"}
+          node={node}
+          f={f}
+          readOnly={readOnly}
+          onChange={onChange}
+          to={(() => {
+            const yes = outs.find((e) => !e.branch);
+            return yes ? nodeName(site, yes.to, services) : undefined;
+          })()}
+          mid={mid ? { else: (() => { const no = outs.find((e) => e.branch === "else"); return no ? nodeName(site, no.to, services) : undefined; })(), onSwap: readOnly ? undefined : onSwap } : undefined}
+        />
+      )}
 
       {node.kind !== "match" && node.kind in moreForms && (
         <StepForm site={site.id === "loose" ? undefined : site} node={node} f={f} readOnly={readOnly} onChange={onChange} outs={outs.map((e) => ({ id: e.id, name: nodeName(site, e.to, services) }))} onPromote={onPromote} />
@@ -349,7 +438,25 @@ export function StepPanel({
       {node.kind === "mirror" && (
         <>
           <Slider id={`${f}-r`} label="Copy this share of requests" value={node.sample_rate_pct ?? 0} readOnly={readOnly} onCommit={(v) => onChange({ sample_rate_pct: v }, `copy ${v}%`)} />
-          {outs[0] ? (
+          {mid ? (
+            // Further along a route: two cables, the copy and the way on.
+            (() => {
+              const copy = outs.find((e) => e.branch === "copy");
+              const on = outs.find((e) => !e.branch);
+              return (
+                <>
+                  <BranchRows
+                    rows={[
+                      { word: "Then on to", name: on ? nodeName(site, on.to, services) : undefined, hint: "drag from the step’s ON dot to where requests go next" },
+                      { word: "Copy to", name: copy ? nodeName(site, copy.to, services) : undefined, hint: "drag from the step’s COPY dot to a service, an address or a local tunnel", dashed: true },
+                    ]}
+                    onSwap={readOnly || !copy || !on ? undefined : onSwap}
+                  />
+                  <p className="text-[12.5px] text-muted">Every request goes on as usual; a copy of it is sent too, and its answer is thrown away.</p>
+                </>
+              );
+            })()
+          ) : outs[0] ? (
             <p className="text-[12.5px] text-muted">Copies go to {nodeName(site, outs[0].to, services)}. Visitors never see their answers.</p>
           ) : (
             <p className="text-[12.5px] text-warn">Not copying anywhere yet. Drag from this step’s dot to a service, an address or a local tunnel.</p>
@@ -502,7 +609,48 @@ const matchKinds: { value: MatchOn; label: string; choice: StepChoice }[] = [
   { value: "schedule", label: "Time", choice: "match_schedule" },
 ];
 
-function MatchForm({ node, f, readOnly, onChange, to }: { node: ApiNode; f: string; readOnly: boolean; onChange: Patch; to?: string }) {
+/** The two cables of a copy or a match further along a route, and a way to swap them. */
+function BranchRows({ rows, onSwap }: { rows: { word: string; name?: string; hint: string; dashed?: boolean }[]; onSwap?: () => void }) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      {rows.map((r) => (
+        <div key={r.word} className="flex items-center gap-3 rounded-xl bg-surface px-3 py-2">
+          <svg width="22" height="8" aria-hidden className="shrink-0">
+            <path d="M1 4H21" stroke="#9c9c96" strokeWidth="2" strokeDasharray={r.dashed ? "4 4" : undefined} strokeLinecap="round" />
+          </svg>
+          <span className="min-w-0 flex-1">
+            <span className="block text-[11.5px] text-muted">{r.word}</span>
+            {r.name ? <span className="block truncate text-[13px] font-medium">{r.name}</span> : <span className="block text-[12px] text-warn">nothing yet: {r.hint}</span>}
+          </span>
+        </div>
+      ))}
+      {onSwap && (
+        <button type="button" className="btn btn--quiet btn--sm self-start" onClick={onSwap}>
+          <ArrowLeftRight size={14} /> Swap the two cables
+        </button>
+      )}
+    </div>
+  );
+}
+
+function MatchForm({
+  node,
+  f,
+  readOnly,
+  onChange,
+  to,
+  mid,
+  condition,
+}: {
+  node: ApiNode;
+  f: string;
+  readOnly: boolean;
+  onChange: Patch;
+  to?: string;
+  mid?: { else?: string; onSwap?: () => void };
+  /** a condition compares the same things; what follows is its own */
+  condition?: boolean;
+}) {
   const on = node.match_on ?? "header";
   const set = (patch: Partial<ApiNode>, what: string) => onChange(patch, what);
   return (
@@ -595,14 +743,213 @@ function MatchForm({ node, f, readOnly, onChange, to }: { node: ApiNode; f: stri
         </>
       )}
 
-      <p className="text-[12.5px] text-muted">
-        Requests that match go to <span className="font-medium text-ink">{to ?? "nothing yet"}</span>; the rest take the everyday route. Matches are tried top to bottom, the first one wins.
-      </p>
+      {condition ? null : mid ? (
+        <>
+          <BranchRows
+            rows={[
+              { word: "If it matches", name: to, hint: "drag from the step’s YES dot to where matching requests go" },
+              { word: "Otherwise", name: mid.else, hint: "drag from the step’s ELSE dot to where the rest go" },
+            ]}
+            onSwap={to && mid.else ? mid.onSwap : undefined}
+          />
+          <p className="text-[12.5px] text-muted">Decided here, further along the route. Each dot has its own cable: drawing a new one from a dot replaces the cable it had. Until both are there, every request takes the one there is.</p>
+        </>
+      ) : (
+        <p className="text-[12.5px] text-muted">
+          Requests that match go to <span className="font-medium text-ink">{to ?? "nothing yet"}</span>; the rest take the everyday route. Matches are tried top to bottom, the first one wins.
+        </p>
+      )}
     </>
   );
 }
 
-const moreForms: Record<string, true> = { rewrite: true, headers: true, body_rewrite: true, failover: true, balance: true, retry: true, limit: true, login: true, cache: true, maintenance: true, waitroom: true };
+const moreForms: Record<string, true> = {
+  rewrite: true,
+  headers: true,
+  body_rewrite: true,
+  failover: true,
+  balance: true,
+  retry: true,
+  limit: true,
+  login: true,
+  cache: true,
+  maintenance: true,
+  waitroom: true,
+  firewall: true,
+  geo: true,
+  clean: true,
+};
+
+const emptyAuth = (kind: ApiAuth["kind"], was?: ApiAuth): ApiAuth => ({
+  kind,
+  realm: was?.realm ?? "Restricted",
+  users: was?.users ?? [],
+  api_header: was?.api_header ?? "X-API-Key",
+  api_keys: was?.api_keys ?? [],
+  jwt: was?.jwt ?? { jwks_url: "", issuer: "", audience: "", header: "Authorization" },
+  skip_paths: was?.skip_paths ?? [],
+});
+
+/** A new API key, made here and shown once: the edge keeps only its hash. */
+function newKey(): string {
+  const b = new Uint8Array(18);
+  crypto.getRandomValues(b);
+  return "ayk_" + [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * A login: people with passwords, API keys, or a JWT from your identity provider. Passwords and
+ * keys are sent once and kept on the edge as hashes; the dashboard never sees them again.
+ */
+function LoginForm({ node, f, readOnly, onChange, next }: { node: ApiNode; f: string; readOnly: boolean; onChange: Patch; next: string }) {
+  const a = node.auth;
+  const kind = a?.kind ?? "basic";
+  const [who, setWho] = useState("");
+  const [pw, setPw] = useState("");
+  const [label, setLabel] = useState("");
+  const [shown, setShown] = useState<string | null>(null);
+  const set = (patch: Partial<ApiAuth>, what: string) => onChange({ auth: { ...emptyAuth(kind, a), ...patch } }, what);
+  return (
+    <>
+      <Choice
+        label="Who gets in"
+        value={kind}
+        onChange={(v) => !readOnly && v !== kind && onChange({ auth: emptyAuth(v, a) }, `login by ${v === "basic" ? "password" : v === "api_key" ? "API key" : "JWT"}`)}
+        options={[
+          { value: "basic", label: "People", hint: "A name and a password" },
+          { value: "api_key", label: "API keys", hint: "Apps send a key" },
+          { value: "jwt", label: "JWT", hint: "From your sign-in provider" },
+        ]}
+      />
+
+      {kind === "basic" && !a && (
+        // One person, as login steps used to have.
+        <>
+          <Field id={`${f}-u`} label="Username" value={node.login_user ?? ""} readOnly={readOnly} onCommit={(v) => onChange({ login_user: v.trim() }, `login user ${v.trim()}`)} />
+          <Field
+            id={`${f}-pw`}
+            label={node.has_login || node.login_password ? "New password (empty: keep it)" : "Password"}
+            type="password"
+            value=""
+            readOnly={readOnly}
+            onCommit={(v) => v && onChange({ login_password: v }, "login password")}
+          />
+        </>
+      )}
+
+      {kind === "basic" && a && (
+        <>
+          <ul className="flex flex-col gap-1">
+            {a.users.map((u) => (
+              <li key={u.name} className="flex items-center gap-2 rounded-xl bg-surface px-3 py-2">
+                <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{u.name}</span>
+                <span className="text-[11.5px] text-muted">{u.password ? "new password, saved on Save" : "password set"}</span>
+                {!readOnly && (
+                  <button type="button" aria-label={`Remove ${u.name}`} className="grid size-7 place-items-center rounded-md text-muted hover:bg-err-soft hover:text-err" onClick={() => set({ users: a.users.filter((x) => x.name !== u.name) }, `login: removed ${u.name}`)}>
+                    <X size={14} />
+                  </button>
+                )}
+              </li>
+            ))}
+            {!a.users.length && <li className="text-[12.5px] text-warn">Nobody yet: add a person, or nobody gets in.</li>}
+          </ul>
+          {!readOnly && (
+            <div className="grid grid-cols-[1fr_1fr_auto] items-end gap-2">
+              <div className="field">
+                <label htmlFor={`${f}-nu`}>Name</label>
+                <input id={`${f}-nu`} className="input" value={who} onChange={(e) => setWho(e.target.value)} />
+              </div>
+              <div className="field">
+                <label htmlFor={`${f}-np`}>Password</label>
+                <input id={`${f}-np`} className="input" type="password" value={pw} onChange={(e) => setPw(e.target.value)} />
+              </div>
+              <button
+                type="button"
+                className="btn btn--secondary"
+                disabled={!who.trim() || pw.length < 8 || a.users.some((u) => u.name === who.trim())}
+                title={pw && pw.length < 8 ? "At least 8 characters" : undefined}
+                onClick={() => {
+                  set({ users: [...a.users, { name: who.trim(), password: pw }] }, `login: added ${who.trim()}`);
+                  setWho("");
+                  setPw("");
+                }}
+              >
+                Add
+              </button>
+            </div>
+          )}
+          <Field id={`${f}-realm`} label="Name on the sign-in prompt" value={a.realm ?? ""} readOnly={readOnly} onCommit={(v) => set({ realm: v.trim() || "Restricted" }, "login prompt name")} />
+        </>
+      )}
+
+      {kind === "api_key" && a && (
+        <>
+          <Field id={`${f}-ah`} label="Header that carries the key" value={a.api_header ?? "X-API-Key"} readOnly={readOnly} onCommit={(v) => set({ api_header: v.trim() || "X-API-Key" }, `login key header ${v.trim()}`)} />
+          <ul className="flex flex-col gap-1">
+            {a.api_keys.map((k) => (
+              <li key={k.id} className="flex items-center gap-2 rounded-xl bg-surface px-3 py-2">
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[13px] font-medium">{k.label}</span>
+                  <span className="block font-mono text-[11.5px] text-muted">{(k.prefix ?? k.key?.slice(0, 8) ?? "") + "…"}</span>
+                </span>
+                {!readOnly && (
+                  <button type="button" aria-label={`Remove ${k.label}`} className="grid size-7 place-items-center rounded-md text-muted hover:bg-err-soft hover:text-err" onClick={() => set({ api_keys: a.api_keys.filter((x) => x.id !== k.id) }, `login: removed key ${k.label}`)}>
+                    <X size={14} />
+                  </button>
+                )}
+              </li>
+            ))}
+            {!a.api_keys.length && <li className="text-[12.5px] text-warn">No keys yet: make one, or nobody gets in.</li>}
+          </ul>
+          {shown && (
+            <div className="rounded-xl border border-accent/30 bg-accent-soft px-3 py-2.5 text-[12.5px]">
+              <p className="font-medium">Copy this key now. After Save, only its start is shown.</p>
+              <p className="mt-1 font-mono break-all select-all">{shown}</p>
+            </div>
+          )}
+          {!readOnly && (
+            <div className="flex items-end gap-2">
+              <div className="field flex-1">
+                <label htmlFor={`${f}-kl`}>New key for</label>
+                <input id={`${f}-kl`} className="input" placeholder="Mobile app" value={label} onChange={(e) => setLabel(e.target.value)} />
+              </div>
+              <button
+                type="button"
+                className="btn btn--secondary"
+                onClick={() => {
+                  const key = newKey();
+                  const name = label.trim() || "Unnamed key";
+                  set({ api_keys: [...a.api_keys, { id: Math.random().toString(36).slice(2, 10), label: name, key, prefix: key.slice(0, 8) }] }, `login: new key ${name}`);
+                  setShown(key);
+                  setLabel("");
+                }}
+              >
+                Make a key
+              </button>
+            </div>
+          )}
+        </>
+      )}
+
+      {kind === "jwt" && a && (
+        <>
+          <Field id={`${f}-jw`} label="JWKS URL (the provider's public keys)" value={a.jwt?.jwks_url ?? ""} readOnly={readOnly} onCommit={(v) => set({ jwt: { ...(a.jwt ?? emptyAuth("jwt").jwt!), jwks_url: v.trim() } }, "login JWKS URL")} />
+          <div className="grid grid-cols-2 gap-3">
+            <Field id={`${f}-ji`} label="Issuer (optional)" value={a.jwt?.issuer ?? ""} readOnly={readOnly} onCommit={(v) => set({ jwt: { ...(a.jwt ?? emptyAuth("jwt").jwt!), issuer: v.trim() } }, "login issuer")} />
+            <Field id={`${f}-ja`} label="Audience (optional)" value={a.jwt?.audience ?? ""} readOnly={readOnly} onCommit={(v) => set({ jwt: { ...(a.jwt ?? emptyAuth("jwt").jwt!), audience: v.trim() } }, "login audience")} />
+          </div>
+          <Field id={`${f}-jh`} label="Header with the token" value={a.jwt?.header ?? "Authorization"} readOnly={readOnly} onCommit={(v) => set({ jwt: { ...(a.jwt ?? emptyAuth("jwt").jwt!), header: v.trim() || "Authorization" } }, "login token header")} />
+        </>
+      )}
+
+      {a && (
+        <LinesField id={`${f}-skip`} label="Paths anyone may open (end with * for a prefix)" rows={2} value={a.skip_paths} readOnly={readOnly} placeholder={"/health\n/public/*"} onCommit={(v) => set({ skip_paths: v }, "login: open paths")} />
+      )}
+      <LinesField id={`${f}-al`} label="Let these addresses in without a login" rows={2} value={node.allow_ips ?? []} readOnly={readOnly} placeholder={"10.0.0.0/8"} onCommit={(v) => onChange({ allow_ips: v }, "login: addresses let in")} />
+      <p className="text-[12.5px] text-muted">Checked before {next}. Passwords and keys are kept on the edge as hashes only.</p>
+    </>
+  );
+}
 
 function StepForm({
   site,
@@ -742,35 +1089,145 @@ function StepForm({
           {note(<>After a 502, 503, 504 or the time limit, {next} is asked again. Only GET, HEAD, OPTIONS, PUT and DELETE: a POST could be done twice.</>)}
         </>
       );
-    case "limit":
+    case "limit": {
+      const key = node.limit_key ?? "ip";
       return (
         <>
           <div className="grid grid-cols-2 gap-3">
-            <Field id={`${f}-r`} label="Requests a second" type="number" value={node.limit_rps ?? 1} readOnly={readOnly} onCommit={(v) => onChange({ limit_rps: Math.max(1, num(v, 5)) }, `route limit ${v}/s`)} />
-            <Field id={`${f}-b`} label="Burst" type="number" value={node.limit_burst ?? 0} readOnly={readOnly} onCommit={(v) => onChange({ limit_burst: Math.max(0, num(v, 0)) }, `route limit burst ${v}`)} />
+            <Field id={`${f}-r`} label="Requests a second" type="number" value={node.limit_rps ?? 1} readOnly={readOnly} onCommit={(v) => onChange({ limit_rps: Math.max(1, num(v, 5)) }, `limit ${v}/s`)} />
+            <Field id={`${f}-b`} label="Burst" type="number" value={node.limit_burst ?? 0} readOnly={readOnly} onCommit={(v) => onChange({ limit_burst: Math.max(0, num(v, 0)) }, `limit burst ${v}`)} />
           </div>
-          {note("Per visitor address, on this route only. Beyond it, visitors get 429 and try again a second later.")}
+          <Choice
+            label="Counted per"
+            value={key}
+            onChange={(v) => !readOnly && onChange({ limit_key: v === "ip" ? undefined : v, limit_header: v === "api_key" ? (node.limit_header ?? "X-API-Key") : v === "header" ? node.limit_header : undefined }, `limit counted per ${v.replace("_", " ")}`)}
+            options={[
+              { value: "ip", label: "Address", hint: "Each visitor address" },
+              { value: "api_key", label: "API key", hint: "Each key sent" },
+              { value: "header", label: "Header", hint: "Each value of a header" },
+            ]}
+          />
+          {key !== "ip" && (
+            <Field id={`${f}-kh`} label="Header" value={node.limit_header ?? (key === "api_key" ? "X-API-Key" : "")} readOnly={readOnly} onCommit={(v) => onChange({ limit_header: v.trim() || undefined }, `limit counted by ${v.trim()}`)} />
+          )}
+          <Choice
+            label="Over the limit, answer"
+            value={node.limit_status ?? 429}
+            onChange={(v) => !readOnly && onChange({ limit_status: v === 429 ? undefined : v }, `limit answers ${v}`)}
+            options={[
+              { value: 429, label: "429", hint: "Too many requests" },
+              { value: 503, label: "503", hint: "Busy, try later" },
+            ]}
+          />
+          <LinesField id={`${f}-al`} label="Never limit these addresses" rows={2} value={node.allow_ips ?? []} readOnly={readOnly} placeholder={"10.0.0.0/8"} onCommit={(v) => onChange({ allow_ips: v }, "limit: addresses it never counts")} />
+          {note(<>Beyond it, requests get {node.limit_status ?? 429} and try again a second later. Without the header, a visitor counts by address.</>)}
         </>
       );
+    }
     case "login":
+      return <LoginForm node={node} f={f} readOnly={readOnly} onChange={onChange} next={next} />;
+    case "firewall": {
+      const w = node.waf ?? { mode: "prevention", ruleset: "owasp-crs-v4", paranoia: 1, anomaly_threshold: 5, exclusions: [] };
+      const set = (patch: Partial<typeof w>, what: string) => onChange({ waf: { ...w, ...patch } }, what);
       return (
         <>
-          <Field id={`${f}-u`} label="Username" value={node.login_user ?? ""} readOnly={readOnly} onCommit={(v) => onChange({ login_user: v.trim() }, `route login user ${v.trim()}`)} />
-          <Field
-            id={`${f}-pw`}
-            label={node.has_login || node.login_password ? "New password (empty: keep it)" : "Password"}
-            type="password"
-            value=""
-            readOnly={readOnly}
-            onCommit={(v) => v && onChange({ login_password: v }, "route login password")}
+          <Choice
+            label="When a request looks like an attack"
+            value={w.mode}
+            onChange={(v) => !readOnly && set({ mode: v }, v === "prevention" ? "firewall blocks" : "firewall watches")}
+            options={[
+              { value: "prevention", label: "Block it", hint: "403, never reaches the service" },
+              { value: "detection", label: "Watch", hint: "Let it through, write it down" },
+            ]}
           />
-          {note(<>Visitors are asked for these before {next}. The password is kept on the edge as a hash only, and the service never sees it.</>)}
+          <Choice
+            label="How strict"
+            value={w.paranoia}
+            onChange={(v) => !readOnly && set({ paranoia: v }, `firewall strictness ${v}`)}
+            options={[
+              { value: 1, label: "1", hint: "Few false alarms" },
+              { value: 2, label: "2", hint: "More checks" },
+              { value: 3, label: "3", hint: "Strict" },
+              { value: 4, label: "4", hint: "Strictest" },
+            ]}
+          />
+          <Field id={`${f}-th`} label="Score that counts as an attack" type="number" value={w.anomaly_threshold} readOnly={readOnly} onCommit={(v) => set({ anomaly_threshold: Math.max(1, Math.min(100, num(v, 5))) }, `firewall threshold ${v}`)} />
+          <LinesField
+            id={`${f}-ex`}
+            label="Rules not to apply below a path (rule: /path)"
+            rows={2}
+            value={w.exclusions.map((x) => `${x.rule_id}: ${x.path}`)}
+            readOnly={readOnly}
+            placeholder={"942100: /api/search"}
+            onCommit={(v) =>
+              set(
+                {
+                  exclusions: v
+                    .map((l) => l.split(":").map((s) => s.trim()))
+                    .filter(([id, p]) => id && p)
+                    .map(([rule_id, path]) => ({ rule_id, path })),
+                },
+                "firewall exceptions",
+              )
+            }
+          />
+          <LinesField id={`${f}-al`} label="Never check these addresses" rows={2} value={node.allow_ips ?? []} readOnly={readOnly} placeholder={"10.0.0.0/8"} onCommit={(v) => onChange({ allow_ips: v }, "firewall: addresses it never checks")} />
+          {note(<>OWASP Core Rule Set: SQL injection, XSS, remote code, path tricks. What it stops or sees is on the site&apos;s Security tab, with a way to allow one rule on one path.</>)}
         </>
       );
+    }
+    case "geo": {
+      const g = node.geo ?? { mode: "block", block_countries: [], block_asn: [], allow_ips: [] };
+      const set = (patch: Partial<typeof g>, what: string) => onChange({ geo: { ...g, ...patch } }, what);
+      return (
+        <>
+          <Choice
+            label="Countries listed"
+            value={g.mode}
+            onChange={(v) => !readOnly && set({ mode: v }, v === "allow" ? "only listed countries come in" : "listed countries stay out")}
+            options={[
+              { value: "block", label: "Stay out", hint: "Everyone else comes in" },
+              { value: "allow", label: "Only these", hint: "Everyone else stays out" },
+            ]}
+          />
+          <LinesField id={`${f}-cc`} label="Countries (two-letter codes)" rows={2} value={g.block_countries} readOnly={readOnly} placeholder={"RU\nKP"} onCommit={(v) => set({ block_countries: v.map((x) => x.toUpperCase()) }, "countries")} />
+          <LinesField id={`${f}-asn`} label="Networks that stay out (AS numbers)" rows={2} value={g.block_asn} readOnly={readOnly} placeholder={"AS13335"} onCommit={(v) => set({ block_asn: v.map((x) => x.toUpperCase()) }, "networks")} />
+          <LinesField id={`${f}-ok`} label="Always let these addresses in" rows={2} value={g.allow_ips} readOnly={readOnly} placeholder={"203.0.113.7"} onCommit={(v) => set({ allow_ips: v }, "countries: always let in")} />
+          {note("Visitors kept out get 403. The country comes from Cloudflare, or from the GeoIP file when the edge has one; a visitor whose country is unknown is never kept out by it.")}
+        </>
+      );
+    }
+    case "clean": {
+      const m = node.masking ?? { mask_pii: false, mask_cards: false, mask_tokens: false };
+      const set = (patch: Partial<typeof m>, what: string) => onChange({ masking: { ...m, ...patch } }, what);
+      const rules = site?.response_sanitizer.length ?? 0;
+      return (
+        <>
+          <p className="text-[13px]">
+            {rules ? (
+              <>
+                The site&apos;s <span className="font-medium">{rules} cleaning {rules === 1 ? "rule" : "rules"}</span> run on what comes back from {next}.
+              </>
+            ) : (
+              <>The site has no cleaning rules yet: answers pass as they are.</>
+            )}{" "}
+            {site && (
+              <Link href={`/sites/${site.id}/sanitizer`} className="link">
+                Edit the rules
+              </Link>
+            )}
+          </p>
+          <ToggleRow label="Mask personal data" hint="Emails, phone numbers" checked={m.mask_pii} onChange={(v) => !readOnly && set({ mask_pii: v }, `mask personal data ${v ? "on" : "off"}`)} />
+          <ToggleRow label="Mask card numbers" hint="Leaves the last four" checked={m.mask_cards} onChange={(v) => !readOnly && set({ mask_cards: v }, `mask card numbers ${v ? "on" : "off"}`)} />
+          <ToggleRow label="Mask tokens" hint="Keys, bearer tokens, passwords" checked={m.mask_tokens} onChange={(v) => !readOnly && set({ mask_tokens: v }, `mask tokens ${v ? "on" : "off"}`)} />
+          {note("Masking applies to the answers a rule cleans. Put this step first in front of the routes to clean every answer, the edge's own errors too.")}
+        </>
+      );
+    }
     case "cache":
       return (
         <>
-          <Field id={`${f}-ttl`} label="Keep answers for" type="number" unit="seconds" value={node.cache_ttl_s ?? 60} readOnly={readOnly} onCommit={(v) => onChange({ cache_ttl_s: Math.max(1, num(v, 60)) }, `route cache ${v} s`)} />
+          <Field id={`${f}-ttl`} label="Keep answers for" type="number" unit="seconds" value={node.cache_ttl_s ?? 60} readOnly={readOnly} onCommit={(v) => onChange({ cache_ttl_s: Math.max(1, num(v, 60)) }, `cache ${v} s`)} />
           <div className="-mt-3 flex flex-wrap gap-1.5">
             {[
               [60, "1 min"],
@@ -778,11 +1235,19 @@ function StepForm({
               [3600, "1 hour"],
               [86400, "1 day"],
             ].map(([s, w]) => (
-              <button key={s} type="button" disabled={readOnly} onClick={() => onChange({ cache_ttl_s: s as number }, `route cache ${w}`)} className={cn("h-7 rounded-full px-2.5 text-[12px] font-medium", node.cache_ttl_s === s ? "bg-ink text-white" : "bg-surface text-ink-2 hover:bg-surface-2")}>
+              <button key={s} type="button" disabled={readOnly} onClick={() => onChange({ cache_ttl_s: s as number }, `cache ${w}`)} className={cn("h-7 rounded-full px-2.5 text-[12px] font-medium", node.cache_ttl_s === s ? "bg-ink text-white" : "bg-surface text-ink-2 hover:bg-surface-2")}>
                 {w}
               </button>
             ))}
           </div>
+          <LinesField id={`${f}-cp`} label="Only these paths (empty: every GET)" rows={2} value={node.cache_paths ?? []} readOnly={readOnly} placeholder={"/static\n/api/products"} onCommit={(v) => onChange({ cache_paths: v.length ? v : undefined }, "cache paths")} />
+          <Field id={`${f}-mx`} label="Largest answer kept" type="number" unit="KB" value={node.cache_max_kb || 512} readOnly={readOnly} onCommit={(v) => onChange({ cache_max_kb: Math.max(1, Math.min(10240, num(v, 512))) }, `cache up to ${v} KB`)} />
+          <ToggleRow
+            label="Share one call between identical requests"
+            hint="A burst of the same GET waits for the first answer"
+            checked={!!node.cache_coalesce}
+            onChange={(v) => !readOnly && onChange({ cache_coalesce: v || undefined }, `cache shares calls ${v ? "on" : "off"}`)}
+          />
           {note(<>GET answers from {next} are kept and given again without asking. Never for visitors with a cookie or a login, never answers that set a cookie.</>)}
         </>
       );
@@ -1099,33 +1564,11 @@ export function CheckPanel({
       }),
     [store],
   );
-  const live = checkLive[slot];
-  const n = live ? (site.stats?.checks?.[live.stat] ?? 0) : 0;
   return (
     <EditorContext.Provider value={store}>
-      {/* What this check did just now, before how it is set */}
-      {live && (
-        <div className="flex items-baseline gap-2 border-b border-line px-6 pt-4 pb-3 text-[13px]">
-          <span className={cn("figure text-[20px]", n > 0 && (live.stop ? "text-err" : "text-accent"))}>{n}</span>
-          <span className="text-muted">
-            {live.verb} in the last minute
-            {(site.stats?.rps ?? 0) > 0 ? ` · of ${Math.round((site.stats?.rps ?? 0) * 60)} requests` : ""}
-          </span>
-        </div>
-      )}
       <div className={cn("flex min-h-0 flex-1 flex-col", readOnly && "pointer-events-none opacity-70")}>
         <SlotPanel id={slot} />
       </div>
     </EditorContext.Provider>
   );
 }
-
-/** Which live count belongs to which check, and what it means (stats.checks from the engine). */
-const checkLive: Partial<Record<Slot, { stat: string; verb: string; stop?: boolean }>> = {
-  rate_limit: { stat: "rate_limit", verb: "requests slowed down", stop: true },
-  geo_ip: { stat: "geo_ip", verb: "requests blocked by country or network", stop: true },
-  waf: { stat: "waf", verb: "requests blocked by the firewall", stop: true },
-  auth: { stat: "auth", verb: "requests refused at the login wall", stop: true },
-  cache: { stat: "cache_hit", verb: "requests answered from the cache" },
-  sanitizer: { stat: "cleaned", verb: "error answers cleaned" },
-};

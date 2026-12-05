@@ -173,6 +173,10 @@ func run(ctx context.Context, log *slog.Logger, o options) error {
 		srv.Ingress = ing
 		rt.ServeHTTPS(ing.HTTPSPort())
 	}
+	// Sites saved while their checks ran in front of every route get them as steps, for good.
+	if err := srv.MoveChecksIntoSteps(ctx); err != nil {
+		return err
+	}
 	if err := srv.Reload(ctx); err != nil {
 		return err
 	}

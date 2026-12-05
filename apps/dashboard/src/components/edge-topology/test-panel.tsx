@@ -5,7 +5,7 @@ import { Check, CircleSlash, Loader2, Play, Send, X } from "lucide-react";
 import type { ApiDomain, ApiNode, ApiService } from "@/lib/api-types";
 import { api, apiEnabled, type ApiError } from "@/lib/api";
 import { cn } from "@/lib/format";
-import { rewritePath, stepLabel, type Trail } from "./model";
+import { frontOf, oneWay, passWay, rewritePath, ruleName, stepLabel, twoWay, type Trail } from "./model";
 
 /*
   Send a test request from the map, like a test packet in a network simulator: a real request
@@ -29,15 +29,6 @@ type TraceResult = {
 };
 
 type Step = { word: string; detail?: string; state: "pass" | "stop" | "skip" | "info" | "end" };
-
-const checkOrder: { key: "tls" | "rate_limit" | "geo_ip" | "waf" | "auth" | "cache"; word: string; blocked?: string }[] = [
-  { key: "tls", word: "HTTPS" },
-  { key: "rate_limit", word: "Rate limit", blocked: "rate_limit" },
-  { key: "geo_ip", word: "Countries", blocked: "geo_ip" },
-  { key: "waf", word: "Firewall", blocked: "waf" },
-  { key: "auth", word: "Login", blocked: "auth" },
-  { key: "cache", word: "Cache" },
-];
 
 /** What a route step is called on the map. */
 export function stepName(site: ApiDomain, id: string, services: ApiService[]): string {
@@ -128,11 +119,117 @@ export function dryRun(site: ApiDomain, req: Req, services: ApiService[]): { edg
   const router = site.routes.nodes.find((n) => n.kind === "router");
   if (!router) return { edges, steps: [{ word: "No route yet", detail: `Visitors see the ${site.placeholder.kind === "404" ? "404" : site.placeholder.kind} page`, state: "end" }] };
 
+  /**
+   * A one-way step, on the routes or inside a condition: what it does to this request. false
+   * when the request stops there.
+   */
+  const oneStep = (n: ApiNode): boolean => {
+    if (n.state === "block") {
+      steps.push({ word: stepLabel(n), detail: "switched off, stopping traffic: 503", state: "stop" });
+      return false;
+    }
+    if (n.state === "pass") {
+      steps.push({ word: stepLabel(n), detail: "switched off: passed by", state: "skip" });
+      return true;
+    }
+    switch (n.kind) {
+      case "chaos":
+        steps.push({ word: "Fault", detail: `+${n.latency_ms ?? 0} ms, ${n.error_rate_pct ?? 0}% fail with ${n.error_status ?? 503}`, state: "info" });
+        return true;
+      case "rewrite": {
+        const p = rewritePath(path, n.strip_prefix, n.add_prefix);
+        steps.push({ word: "Rewrite path", detail: `${path} → ${p}`, state: "info" });
+        path = p;
+        return true;
+      }
+      case "headers":
+        steps.push({ word: stepLabel(n), detail: "headers set and removed on the way", state: "info" });
+        return true;
+      case "body_rewrite":
+        steps.push({ word: stepLabel(n), detail: "the answer is rewritten on its way back, if it is text; a real send counts the replacements", state: "info" });
+        return true;
+      case "retry":
+        steps.push({ word: stepLabel(n), detail: `${n.timeout_ms ? `${n.timeout_ms} ms per try` : "no time limit"}`, state: "info" });
+        return true;
+      case "limit":
+        steps.push({ word: stepLabel(n), detail: `over it: ${n.limit_status ?? 429}`, state: "info" });
+        return true;
+      case "login": {
+        const sent = n.auth?.kind === "api_key" ? headerOf(req.headers, n.auth.api_header || "X-API-Key") : headerOf(req.headers, n.auth?.kind === "jwt" ? n.auth.jwt?.header || "Authorization" : "Authorization");
+        const open = n.auth?.skip_paths.some((p) => p === path || (p.endsWith("*") && path.startsWith(p.slice(0, -1))));
+        steps.push({ word: stepLabel(n), detail: open ? `${path} is open to anyone` : sent ? "a login was sent; the edge checks it" : "no login sent: 401", state: open || sent ? "pass" : "stop" });
+        return !!(open || sent);
+      }
+      case "cache":
+        steps.push({ word: stepLabel(n), detail: req.method === "GET" ? "kept after the first answer" : `${req.method} is never cached`, state: "info" });
+        return true;
+      case "firewall":
+        steps.push({ word: stepLabel(n), detail: n.waf?.mode === "detection" ? "looks for attacks and writes them down" : "an attack is stopped here: 403", state: "info" });
+        return true;
+      case "geo":
+        steps.push({ word: stepLabel(n), detail: "the edge decides from the visitor's country; a real send shows it", state: "info" });
+        return true;
+      case "clean":
+        steps.push({ word: stepLabel(n), detail: `${site.response_sanitizer.length} cleaning rules on the answer`, state: "info" });
+        return true;
+      case "maintenance":
+        steps.push({ word: "Maintenance", detail: n.allow_ips?.length && outs(n.id).length ? `503 page, except for ${n.allow_ips.join(", ")}` : "503 page", state: "end" });
+        return false;
+      case "waitroom":
+        steps.push({ word: stepLabel(n), detail: "in, unless it is full", state: "info" });
+        return true;
+    }
+    return true;
+  };
+
   const follow = (id: string, depth = 0) => {
     const n: ApiNode | undefined = nodes.get(id);
-    if (!n || depth > 20) return;
+    if (!n || depth > 30) return;
     const next = outs(id);
+    if (n.kind === "router") return atRouter(n);
+    if (oneWay(n.kind)) {
+      if (!oneStep(n)) return;
+      if (!next[0]) return void steps.push({ word: "Nowhere to go on", detail: "the request stops here: 502", state: "stop" });
+      edges.push(next[0].id);
+      return follow(next[0].to, depth + 1);
+    }
+    if (n.state === "block") return void steps.push({ word: stepName(site, id, services), detail: "switched off, stopping traffic: 503", state: "stop" });
+    if (n.state === "pass") {
+      // Passed by, as the edge does (steps.go, passBy).
+      const way = passWay(site, n);
+      steps.push({ word: stepLabel(n), detail: "switched off: passed by", state: "skip" });
+      if (!way) return void steps.push({ word: "Nowhere to go on", detail: "the request stops here: 502", state: "stop" });
+      edges.push(way.id);
+      return follow(way.to, depth + 1);
+    }
     switch (n.kind) {
+      case "condition": {
+        // The first rule whose checks all match, its steps, then its cable (steps.go, condition).
+        for (const r of n.rules ?? []) {
+          if (r.state) {
+            steps.push({ word: ruleName(n, r), detail: "switched off: skipped", state: "skip" });
+            continue;
+          }
+          const checks = r.match.filter((m) => !m.state).map((m) => matchOnPaper(m, { ...req, path }));
+          const miss = checks.find((c) => c.hit === false);
+          if (miss) {
+            steps.push({ word: ruleName(n, r), detail: miss.why, state: "skip" });
+            continue;
+          }
+          const unsure = checks.some((c) => c.hit === null);
+          steps.push({ word: ruleName(n, r), detail: `${checks.length ? (unsure ? "only the edge can tell; shown as matching" : "every check matches") : "takes every request"}: this request takes it`, state: "pass" });
+          for (const s of r.steps) if (!oneStep(s)) return;
+          const out = next.find((e) => e.branch === r.id);
+          if (!out) return void steps.push({ word: "Nowhere to go on", detail: "this rule has no cable yet: 502", state: "stop" });
+          edges.push(out.id);
+          return follow(out.to, depth + 1);
+        }
+        const rest = next.find((e) => e.branch === "else");
+        steps.push({ word: "Otherwise", detail: "no rule takes it", state: "info" });
+        if (!rest) return void steps.push({ word: "Nowhere to go on", detail: "no else cable yet: 502", state: "stop" });
+        edges.push(rest.id);
+        return follow(rest.to, depth + 1);
+      }
       case "splitter": {
         const total = next.reduce((a, e) => a + (e.weight ?? 0), 0) || 1;
         steps.push({ word: "Split", detail: next.map((e) => `${Math.round(((e.weight ?? 0) / total) * 100)}% → ${stepName(site, e.to, services)}`).join(" · "), state: "info" });
@@ -142,24 +239,32 @@ export function dryRun(site: ApiDomain, req: Req, services: ApiService[]): { edg
         }
         return;
       }
-      case "chaos":
-        steps.push({ word: "Fault", detail: `+${n.latency_ms ?? 0} ms, ${n.error_rate_pct ?? 0}% fail with ${n.error_status ?? 503}`, state: "info" });
-        break;
-      case "match":
-      case "mirror":
-        break;
-      case "rewrite": {
-        const p = rewritePath(path, n.strip_prefix, n.add_prefix);
-        steps.push({ word: "Rewrite path", detail: `${path} → ${p}`, state: "info" });
-        path = p;
-        break;
+      case "match": {
+        if (!twoWay(site, n)) break;
+        // Further along a route: decided here, like the edge does (steps.go, matchStep).
+        const yes = next.find((e) => !e.branch);
+        const no = next.find((e) => e.branch === "else");
+        const m = yes && no ? matchOnPaper(n, { ...req, path }) : null;
+        const take = !yes ? no : !no ? yes : m?.hit === false ? no : yes;
+        steps.push({ word: stepLabel(n), detail: !yes || !no ? "only one cable: every request takes it" : m?.hit === null ? `${m.why}; shown as matching` : (m?.why ?? ""), state: take === yes && yes && no ? "pass" : "info" });
+        if (take) {
+          edges.push(take.id);
+          follow(take.to, depth + 1);
+        }
+        return;
       }
-      case "headers":
-        steps.push({ word: stepLabel(n), detail: "headers set and removed on the way", state: "info" });
-        break;
-      case "body_rewrite":
-        steps.push({ word: stepLabel(n), detail: "the answer is rewritten on its way back, if it is text; a real send counts the replacements", state: "info" });
-        break;
+      case "mirror": {
+        if (!twoWay(site, n)) break;
+        const copy = next.find((e) => e.branch === "copy");
+        const on = next.find((e) => !e.branch);
+        steps.push({ word: stepLabel(n), detail: copy ? `a copy goes to ${stepName(site, copy.to, services)}; its answer is thrown away` : "no copy cable yet", state: "info" });
+        if (copy) edges.push(copy.id);
+        if (on) {
+          edges.push(on.id);
+          follow(on.to, depth + 1);
+        } else steps.push({ word: "Nowhere to go on", detail: "the request stops here: 502", state: "stop" });
+        return;
+      }
       case "failover":
         steps.push({ word: "Failover", detail: next.length ? `main: ${stepName(site, next[0].to, services)}${next.length > 1 ? `, then ${next.slice(1).map((e) => stepName(site, e.to, services)).join(", ")}` : ""}` : "no cables yet", state: "info" });
         if (next[0]) {
@@ -174,25 +279,6 @@ export function dryRun(site: ApiDomain, req: Req, services: ApiService[]): { edg
           follow(next[0].to, depth + 1);
         }
         return;
-      case "retry":
-        steps.push({ word: stepLabel(n), detail: `${n.timeout_ms ? `${n.timeout_ms} ms per try` : "no time limit"}`, state: "info" });
-        break;
-      case "limit":
-        steps.push({ word: stepLabel(n), detail: "per visitor; over it: 429", state: "info" });
-        break;
-      case "login":
-        steps.push({ word: "Login", detail: headerOf(req.headers, "Authorization") ? "a login was sent; the edge checks it" : "no login sent: 401", state: headerOf(req.headers, "Authorization") ? "pass" : "stop" });
-        if (!headerOf(req.headers, "Authorization")) return;
-        break;
-      case "cache":
-        steps.push({ word: stepLabel(n), detail: req.method === "GET" ? "kept after the first answer" : `${req.method} is never cached`, state: "info" });
-        break;
-      case "maintenance":
-        steps.push({ word: "Maintenance", detail: n.allow_ips?.length && next.length ? `503 page, except for ${n.allow_ips.join(", ")}` : "503 page", state: "end" });
-        return;
-      case "waitroom":
-        steps.push({ word: stepLabel(n), detail: "in, unless it is full", state: "info" });
-        break;
       case "upstream":
       case "tunnel":
       case "mock":
@@ -206,63 +292,69 @@ export function dryRun(site: ApiDomain, req: Req, services: ApiService[]): { edg
     }
   };
 
-  let matched = false;
-  for (const e of outs(router.id)) {
-    const n = nodes.get(e.to);
-    if (n?.kind !== "match" || matched) continue;
-    const m = matchOnPaper(n, req);
-    if (m.hit) {
-      matched = true;
-      steps.push({ word: stepLabel(n), detail: `${m.why}: this request takes the branch`, state: "pass" });
+  /** The router: matches tried in order, copies sent, then the everyday route. */
+  function atRouter(r: ApiNode) {
+    let matched = false;
+    for (const e of outs(r.id)) {
+      const n = nodes.get(e.to);
+      if (n?.kind !== "match" || matched) continue;
+      if (n.state === "pass") {
+        steps.push({ word: stepLabel(n), detail: "switched off: matches nothing", state: "skip" });
+        continue;
+      }
+      const m = matchOnPaper(n, { ...req, path });
+      if (m.hit) {
+        matched = true;
+        edges.push(e.id);
+        if (n.state === "block") {
+          steps.push({ word: stepLabel(n), detail: "matches, but it is switched off and stops traffic: 503", state: "stop" });
+          continue;
+        }
+        steps.push({ word: stepLabel(n), detail: `${m.why}: this request takes the branch`, state: "pass" });
+        const to = outs(n.id)[0];
+        if (to) {
+          edges.push(to.id);
+          follow(to.to, 1);
+        }
+      } else steps.push({ word: stepLabel(n), detail: m.why, state: m.hit === null ? "info" : "skip" });
+    }
+    for (const e of outs(r.id)) {
+      const n = nodes.get(e.to);
+      if (n?.kind !== "mirror" || n.state) continue;
+      const to = outs(n.id)[0];
+      steps.push({ word: `Shadow copy ${n.sample_rate_pct ?? 0}%`, detail: to ? `a copy goes to ${stepName(site, to.to, services)}; its answer is thrown away` : "copies to nothing yet", state: "info" });
       edges.push(e.id);
-      follow(e.to);
-    } else steps.push({ word: stepLabel(n), detail: m.why, state: m.hit === null ? "info" : "skip" });
+      if (to) edges.push(to.id);
+    }
+    if (!matched) {
+      const main = outs(r.id).find((e) => !["match", "mirror"].includes(nodes.get(e.to)?.kind ?? ""));
+      if (main) {
+        edges.push(main.id);
+        follow(main.to, 1);
+      } else steps.push({ word: "No everyday route", detail: `Visitors see the ${site.placeholder.kind === "404" ? "404" : site.placeholder.kind} page`, state: "end" });
+    }
   }
-  for (const e of outs(router.id)) {
-    const n = nodes.get(e.to);
-    if (n?.kind !== "mirror") continue;
-    const to = outs(n.id)[0];
-    steps.push({ word: `Shadow copy ${n.sample_rate_pct ?? 0}%`, detail: to ? `a copy goes to ${stepName(site, to.to, services)}; its answer is thrown away` : "copies to nothing yet", state: "info" });
-    edges.push(e.id);
-    if (to) edges.push(to.id);
-  }
-  if (!matched) {
-    const main = outs(router.id).find((e) => !["match", "mirror"].includes(nodes.get(e.to)?.kind ?? ""));
-    if (main) {
-      edges.push(main.id);
-      follow(main.to);
-    } else steps.push({ word: "No everyday route", detail: `Visitors see the ${site.placeholder.kind === "404" ? "404" : site.placeholder.kind} page`, state: "end" });
-  }
+
+  // Every request passes the steps in front of the router first.
+  const front = frontOf(site);
+  follow(front[0] ?? router.id);
   return { edges, steps };
 }
 
 /** Steps of a real request, from what the edge says happened to it. */
 function realSteps(site: ApiDomain, r: TraceResult, services: ApiService[]): Step[] {
-  const steps: Step[] = [];
-  let stopped = false;
-  for (const c of checkOrder) {
-    const on = c.key === "tls" ? site.cert?.mode !== "none" : !!site.pipeline?.[c.key]?.enabled;
-    if (stopped) break;
-    if (!on) {
-      steps.push({ word: c.word, detail: "off", state: "skip" });
-      continue;
-    }
-    // Stopped by the site's check, not by a limit or login step on the route (those come after cables).
-    if (c.blocked && r.blocked === c.blocked && !r.edges.length) {
-      steps.push({ word: c.word, detail: `stopped it: ${r.status}`, state: "stop" });
-      stopped = true;
-    } else if (c.key === "cache") {
-      steps.push({ word: "Cache", detail: r.cache === "HIT" || r.cache === "COALESCED" ? "answered from the cache" : r.cache ? "not cached yet: asked the service" : "not used", state: r.cache === "HIT" ? "end" : "pass" });
-      if (r.cache === "HIT") stopped = true;
-    } else steps.push({ word: c.word, detail: c.key === "tls" ? "the edge does HTTPS" : "passed", state: "pass" });
-  }
+  const steps: Step[] = [{ word: "HTTPS", detail: site.cert?.mode && site.cert.mode !== "none" ? "the edge does HTTPS" : "plain HTTP here", state: site.cert?.mode && site.cert.mode !== "none" ? "pass" : "skip" }];
   if (r.blocked === "loop") steps.push({ word: "Loop", detail: "it came back to this edge: 508", state: "stop" });
-  if (!stopped && r.blocked !== "loop") {
+  if (r.blocked !== "loop") {
+    // The first step in front of the router has no cable into it: it is where requests start.
+    const head = frontOf(site)[0];
+    if (head) steps.push({ word: stepName(site, head, services), detail: "every request starts here", state: "pass" });
     for (const id of r.edges) {
       const e = site.routes.edges.find((x) => x.id === id);
-      if (e) steps.push({ word: stepName(site, e.to, services), detail: `from ${stepName(site, e.from, services)}`, state: "pass" });
+      if (e && site.routes.nodes.find((n) => n.id === e.to)?.kind !== "router") steps.push({ word: stepName(site, e.to, services), detail: `from ${stepName(site, e.from, services)}`, state: "pass" });
     }
-    const why = r.blocked === "rate_limit" ? " · the route's rate limit" : r.blocked === "auth" ? " · the route's login" : "";
+    if (r.cache === "HIT" || r.cache === "COALESCED") steps.push({ word: "Cache", detail: "answered from the cache", state: "end" });
+    const why = { rate_limit: " · a rate limit", auth: " · a login", waf: " · the firewall", geo_ip: " · a countries step", off: " · a step switched off" }[r.blocked] ?? "";
     steps.push({ word: r.upstream || "Answer", detail: `${r.status} in ${r.ms} ms${why}`, state: r.status >= 500 || why ? "stop" : "end" });
     if (r.rewrites) steps.push({ word: "Rewrite body", detail: `${r.rewrites} ${r.rewrites === 1 ? "replacement" : "replacements"} in the answer`, state: "info" });
     if (r.sanitized) steps.push({ word: "Clean errors", detail: "cleaned the answer before it left", state: "info" });

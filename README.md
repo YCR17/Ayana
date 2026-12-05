@@ -264,10 +264,15 @@ curl -H "Authorization: Bearer ayt_…" http://127.0.0.1:9090/v1/domains
 ## Development
 
 ```bash
-go vet ./... && go test ./...                 # engine (pnpm test)
+pnpm test                                     # go vet, every Go test, and the dashboard's map logic
+pnpm test:dashboard                           # tests/dashboard: wiring, conditions, switching steps off, the rewrite warning
 pnpm --filter dashboard lint                  # dashboard lint
 cd apps/dashboard && npx tsc --noEmit         # dashboard types
 ```
+
+Tests live in `tests/`: `tests/e2e` (the engine from the outside, with real traffic) and
+`tests/dashboard` (the map's logic). Unit tests that need a package's insides stay beside it, as
+Go requires.
 
 **End-to-end, with real traffic.** Every route step is tested the way it runs in production:
 routes are saved through the same API the dashboard uses, requests go through the proxy port to
@@ -275,16 +280,19 @@ real HTTP services, and each request is checked on three sides: what the visitor
 service received (path, query, headers, body), and what the edge recorded about it.
 
 ```bash
-pnpm test:e2e        # go test ./internal/e2e/: the whole engine in process, ~20 s (skipped with -short)
+pnpm test:e2e        # go test ./tests/e2e/: the whole engine in process, ~20 s (skipped with -short)
 pnpm test:traffic    # builds bin/ayana, starts a throwaway edge and runs tests/e2e/traffic.mjs, ~45 s
 ```
 
 They cover every match (path, header or cookie, method, query, visitor address, country, time of
 day), path rewrite, headers, body rewrite (text and regex, gzip, redirects and cookies), failover (a service killed mid-traffic and brought back, bodies kept),
 load balance (in turn, least busy, sticky, random, a service dying), retry (bodies, POST never
-repeated, time limit), and the route's rate limit, login, cache, maintenance page and waiting
-room. Plus: 1500 requests while the route is changed 15 times (none may fail), the per-cable
-numbers the map shows, and the values the API must refuse.
+repeated, time limit), a match and a shadow copy further along a route, a condition's rules
+(each with its own cable), the rate limit, login (people, API keys), cache (paths, merged
+requests), firewall, countries, clean errors, maintenance page and waiting room, steps in front
+of every route, and every kind of step switched off (passing traffic on, or stopping it). Plus:
+1500 requests while the route is changed 15 times (none may fail), the per-cable numbers the
+map shows, and the values the API must refuse.
 
 ## Status
 

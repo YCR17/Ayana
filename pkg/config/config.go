@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"net"
 	"regexp"
 	"strings"
@@ -143,8 +144,9 @@ type Auth struct {
 }
 
 type BasicUser struct {
-	Name string `json:"name"`
-	Hash string `json:"hash,omitempty"` // bcrypt; stripped before leaving the edge
+	Name     string `json:"name"`
+	Hash     string `json:"hash,omitempty"`     // bcrypt; stripped before leaving the edge
+	Password string `json:"password,omitempty"` // write-only: a new password, hashed on save
 }
 
 type APIKey struct {
@@ -152,6 +154,7 @@ type APIKey struct {
 	Label    string     `json:"label"`
 	Prefix   string     `json:"prefix"`
 	Hash     string     `json:"hash,omitempty"` // sha256 of the full key; stripped before leaving the edge
+	Key      string     `json:"key,omitempty"`  // write-only: a new key, hashed on save
 	Created  time.Time  `json:"created"`
 	LastUsed *time.Time `json:"last_used,omitempty"`
 }
@@ -196,12 +199,48 @@ const (
 	NodeBalance  NodeKind = "balance"  // spread over every cable: round robin, least busy, sticky
 	NodeRetry    NodeKind = "retry"    // try again on 502/503/504, with a time limit per try
 
-	// Steps that guard one route rather than the whole site.
+	// Steps that guard what comes after them: one route, or (in front of the router) the site.
 	NodeLimit       NodeKind = "limit"       // requests per second per visitor
-	NodeLogin       NodeKind = "login"       // a username and password
+	NodeLogin       NodeKind = "login"       // passwords, API keys or a JWT
 	NodeCache       NodeKind = "cache"       // keep GET answers for a while
 	NodeMaintenance NodeKind = "maintenance" // a maintenance page, except for listed addresses
 	NodeWaitroom    NodeKind = "waitroom"    // at most N visitors at once, the rest wait
+	NodeFirewall    NodeKind = "firewall"    // OWASP CRS on Coraza
+	NodeGeo         NodeKind = "geo"         // countries and networks: block some, or allow only some
+	NodeClean       NodeKind = "clean"       // clean error answers (the site's rules) and mask what leaks
+
+	// A condition holds rules, tried top to bottom; each has its own cable out (Edge.Branch is
+	// the rule's id). A request takes the first rule whose match steps all match, runs that
+	// rule's steps in order, and leaves down its cable; one that matches none leaves down the
+	// "else" cable.
+	NodeCondition NodeKind = "condition"
+)
+
+// Rule is one row of a condition: what it checks, what it does, and (by its id) its cable.
+type Rule struct {
+	ID    string `json:"id"`
+	Name  string `json:"name,omitempty"`
+	State string `json:"state,omitempty"` // "pass": switched off, skipped
+	Match []Node `json:"match,omitempty"` // match steps; all must match (none: every request)
+	Steps []Node `json:"steps,omitempty"` // one-way steps run, in order, before it leaves
+}
+
+// EachNode calls fn for every node, those inside conditions too, so it can change them.
+func EachNode(nodes []Node, fn func(n *Node)) {
+	for i := range nodes {
+		fn(&nodes[i])
+		for j := range nodes[i].Rules {
+			EachNode(nodes[i].Rules[j].Match, fn)
+			EachNode(nodes[i].Rules[j].Steps, fn)
+		}
+	}
+}
+
+// Step states (Node.State): a step can be switched off without taking it off the map.
+const (
+	StateOn    = ""
+	StatePass  = "pass"  // off: requests go on as if the step weren't there
+	StateBlock = "block" // off: requests stop there with 503
 )
 
 // What a match step compares. Empty is a header (or cookie), as before.
@@ -232,6 +271,8 @@ type RouteGraph struct {
 type Node struct {
 	ID   string   `json:"id"`
 	Kind NodeKind `json:"kind"`
+	// State: "" on, "pass" off and passing requests on, "block" off and stopping them.
+	State string `json:"state,omitempty"`
 	// upstream: a registered service, or a one-off address
 	ServiceID string   `json:"service_id,omitempty"`
 	Address   string   `json:"address,omitempty"`
@@ -267,16 +308,34 @@ type Node struct {
 	Retries   int `json:"retries,omitempty"`
 	TimeoutMs int `json:"timeout_ms,omitempty"`
 	// limit
-	LimitRPS   int `json:"limit_rps,omitempty"`
-	LimitBurst int `json:"limit_burst,omitempty"`
-	// login: the password arrives once and is kept only as a bcrypt hash
+	LimitRPS    int    `json:"limit_rps,omitempty"`
+	LimitBurst  int    `json:"limit_burst,omitempty"`
+	LimitKey    string `json:"limit_key,omitempty"`    // who counts as one: ip (empty) | api_key | header
+	LimitHeader string `json:"limit_header,omitempty"` // the header for api_key (X-API-Key) and header
+	LimitStatus int    `json:"limit_status,omitempty"` // 429 (empty) | 503
+	// login: with Auth, people with passwords, API keys or a JWT (Auth.Enabled is not used).
+	// Without it, one person: the password arrives once and is kept only as a bcrypt hash.
+	Auth          *Auth  `json:"auth,omitempty"`
 	LoginUser     string `json:"login_user,omitempty"`
 	LoginPassword string `json:"login_password,omitempty"` // write-only
 	LoginHash     string `json:"login_hash,omitempty"`     // never leaves the edge
 	HasLogin      bool   `json:"has_login,omitempty"`      // in answers: a password is set
 	// cache
-	CacheTTLS int `json:"cache_ttl_s,omitempty"`
-	// maintenance (MockBody is the message) and waiting room
+	CacheTTLS     int      `json:"cache_ttl_s,omitempty"`
+	CacheMaxKB    int      `json:"cache_max_kb,omitempty"`   // bigger answers pass uncached (0 = 512)
+	CachePaths    []string `json:"cache_paths,omitempty"`    // path prefixes; empty = every GET/HEAD
+	CacheCoalesce bool     `json:"cache_coalesce,omitempty"` // identical GETs at once share one call
+	// firewall, countries, clean errors (Enabled in these is not used: the step is the switch)
+	WAF     *WAF     `json:"waf,omitempty"`
+	Geo     *GeoIP   `json:"geo,omitempty"`
+	Masking *Masking `json:"masking,omitempty"` // clean: the site's rules (response_sanitizer), masked
+	// condition: its rules, each with its own cable (and one more, "else", for the rest)
+	Rules []Rule `json:"rules,omitempty"`
+	// split, balance switched off and passing: the cable every request takes (its edge id;
+	// empty: a split's biggest share, a balancer's first cable)
+	PassTo string `json:"pass_to,omitempty"`
+	// maintenance: addresses that still get through; limit, login, firewall: addresses they let
+	// pass unchecked. Waiting room: MaxActive.
 	AllowIPs  []string `json:"allow_ips,omitempty"`
 	MaxActive int      `json:"max_active,omitempty"`
 	// mirror
@@ -343,7 +402,18 @@ type Edge struct {
 	From   string `json:"from"`
 	To     string `json:"to"`
 	Weight *int   `json:"weight,omitempty"` // only on edges leaving a splitter
+	// Branch tells the two cables of a match or a shadow copy in the middle of a route apart:
+	// "else" is a match's way for requests that don't match, "copy" is where a shadow copy's
+	// copy goes. Empty is the other cable: a match's "matches" way, a copy's "go on" way.
+	// Straight off the router a match has its one cable and a copy its copy, as always.
+	Branch string `json:"branch,omitempty"`
 }
+
+// Cable branches (Edge.Branch).
+const (
+	BranchElse = "else"
+	BranchCopy = "copy"
+)
 
 /* ---------------- Response sanitizer ---------------- */
 
@@ -504,6 +574,131 @@ func (d *Domain) Defaults() {
 	if d.Sanitizer == nil {
 		d.Sanitizer = []SanitizerRule{}
 	}
+	d.GuardsAsSteps()
+}
+
+// GuardsAsSteps moves the checks that used to run in front of every route (clean errors, rate
+// limit, countries, firewall, login, cache) into steps in front of the router, in the order a
+// request met them, with the same settings, so the site behaves as before. HTTPS stays with
+// the site: it happens before a request is read. A check is moved when its switch is on, and
+// the switch goes off: the steps are what counts. Running it again changes nothing.
+func (d *Domain) GuardsAsSteps() {
+	p := &d.Pipeline
+	allow := append([]string(nil), p.GeoIP.AllowIP...)
+	var chain []Node
+	add := func(n Node) { chain = append(chain, n) }
+	// The cleaner wrapped every answer, the checks' own too: it goes first.
+	if p.Sanitizer.Enabled {
+		m := p.Sanitizer
+		add(Node{ID: "guard-clean", Kind: NodeClean, Masking: &m})
+	}
+	if rl := p.RateLimit; rl.Enabled {
+		n := Node{ID: "guard-limit", Kind: NodeLimit, LimitRPS: rl.RPS, LimitBurst: rl.Burst, LimitStatus: rl.Status, AllowIPs: allow}
+		switch rl.Key {
+		case "api_key":
+			n.LimitKey, n.LimitHeader = "api_key", p.Auth.APIHeader
+		case "header":
+			n.LimitKey, n.LimitHeader = "header", rl.KeyHeader
+		}
+		add(n)
+	}
+	if p.GeoIP.Enabled {
+		g := p.GeoIP
+		add(Node{ID: "guard-geo", Kind: NodeGeo, Geo: &g})
+	}
+	if p.WAF.Enabled {
+		w := p.WAF
+		add(Node{ID: "guard-firewall", Kind: NodeFirewall, WAF: &w, AllowIPs: allow})
+	}
+	if p.Auth.Enabled {
+		a := p.Auth
+		add(Node{ID: "guard-login", Kind: NodeLogin, Auth: &a, AllowIPs: allow})
+	}
+	if c := p.Cache; c.Enabled {
+		n := Node{ID: "guard-cache", Kind: NodeCache, CacheTTLS: c.TTLS, CacheMaxKB: c.MaxBodyKB, CachePaths: c.Paths, CacheCoalesce: c.Coalesce}
+		if p.Auth.Enabled {
+			n.State = StatePass // a site behind its login was never cached: kept, but off
+		}
+		add(n)
+	}
+	p.Sanitizer.Enabled, p.RateLimit.Enabled, p.GeoIP.Enabled, p.WAF.Enabled, p.Auth.Enabled, p.Cache.Enabled = false, false, false, false, false, false
+	if len(chain) == 0 {
+		return
+	}
+	router := ""
+	taken := map[string]bool{}
+	for _, n := range d.Routes.Nodes {
+		taken[n.ID] = true
+		if n.Kind == NodeRouter {
+			router = n.ID
+		}
+	}
+	if router == "" {
+		router = "router"
+		d.Routes.Nodes = append([]Node{{ID: router, Kind: NodeRouter}}, d.Routes.Nodes...)
+	}
+	fresh := func(id string) string {
+		for i := 2; taken[id]; i++ {
+			id = fmt.Sprintf("%s-%d", strings.TrimRight(id, "-0123456789"), i)
+		}
+		taken[id] = true
+		return id
+	}
+	for i := range chain {
+		chain[i].ID = fresh(chain[i].ID)
+	}
+	edgeTaken := map[string]bool{}
+	for _, e := range d.Routes.Edges {
+		edgeTaken[e.ID] = true
+	}
+	edge := func(from, to string) Edge {
+		id := "guard-e-" + from
+		for i := 2; edgeTaken[id]; i++ {
+			id = fmt.Sprintf("guard-e-%s-%d", from, i)
+		}
+		edgeTaken[id] = true
+		return Edge{ID: id, From: from, To: to}
+	}
+	// A request that reached the router before now passes these first.
+	if head := d.Routes.Front(); len(head) > 0 {
+		d.Routes.Edges = append(d.Routes.Edges, edge(chain[len(chain)-1].ID, head[0]))
+	} else {
+		d.Routes.Edges = append(d.Routes.Edges, edge(chain[len(chain)-1].ID, router))
+	}
+	for i := 0; i+1 < len(chain); i++ {
+		d.Routes.Edges = append(d.Routes.Edges, edge(chain[i].ID, chain[i+1].ID))
+	}
+	d.Routes.Nodes = append(d.Routes.Nodes, chain...)
+}
+
+// Front is the chain of steps in front of the router, from where requests come in to the one
+// that hands them to the router: every request passes them, whatever route it takes after.
+// Empty when requests start at the router. A chain that is not a plain line (a step with two
+// ways in, a loop) stops where it stops being one; validation says what is wrong.
+func (g RouteGraph) Front() []string {
+	router := ""
+	for _, n := range g.Nodes {
+		if n.Kind == NodeRouter {
+			router = n.ID
+		}
+	}
+	var chain []string
+	seen := map[string]bool{router: true}
+	for at := router; ; {
+		var in []Edge
+		for _, e := range g.Edges {
+			if e.To == at {
+				in = append(in, e)
+			}
+		}
+		if len(in) != 1 || seen[in[0].From] {
+			break
+		}
+		at = in[0].From
+		seen[at] = true
+		chain = append([]string{at}, chain...)
+	}
+	return chain
 }
 
 func orEmpty(s *[]string) {

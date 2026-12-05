@@ -22,7 +22,44 @@ export type ApiNodeKind =
   | "login"
   | "cache"
   | "maintenance"
-  | "waitroom";
+  | "waitroom"
+  | "firewall"
+  | "geo"
+  | "clean"
+  | "condition";
+
+/** A step switched off: "pass" lets requests through as if it weren't there, "block" stops them (503). */
+export type ApiStepState = "" | "pass" | "block";
+
+/** A login step's people, API keys or token (pkg/config Auth). Hashes never come back. */
+export interface ApiAuth {
+  kind: "basic" | "api_key" | "jwt";
+  realm?: string;
+  /** password: write-only, sent once and hashed on the edge */
+  users: { name: string; password?: string }[];
+  api_header?: string;
+  /** key: write-only, sent once and hashed on the edge; prefix is its start, to tell keys apart */
+  api_keys: { id: string; label: string; prefix?: string; key?: string; created?: string; last_used?: string }[];
+  jwt?: { jwks_url: string; issuer: string; audience: string; header: string };
+  skip_paths: string[];
+}
+
+export interface ApiWafSettings {
+  enabled?: boolean;
+  mode: "detection" | "prevention";
+  ruleset: string;
+  paranoia: number;
+  anomaly_threshold: number;
+  exclusions: { rule_id: string; path: string }[];
+}
+
+export interface ApiGeoSettings {
+  enabled?: boolean;
+  mode: "block" | "allow";
+  block_countries: string[];
+  block_asn: string[];
+  allow_ips: string[];
+}
 
 /** One find and replace of a body rewrite. With regex, find is RE2 and replace may use $1 or ${name}. */
 export interface BodyRule {
@@ -38,6 +75,8 @@ export type MatchOn = "header" | "path" | "method" | "query" | "ip" | "country" 
 export interface ApiNode {
   id: string;
   kind: ApiNodeKind;
+  /** missing or "": on */
+  state?: ApiStepState;
   service_id?: string;
   address?: string;
   drain_timeout_sec?: number;
@@ -70,12 +109,34 @@ export interface ApiNode {
   timeout_ms?: number;
   limit_rps?: number;
   limit_burst?: number;
+  /** who counts as one: their address (default), an API key header or another header */
+  limit_key?: "ip" | "api_key" | "header";
+  limit_header?: string;
+  /** 429 (default) or 503 */
+  limit_status?: number;
+  /** a login with people, API keys or a JWT; without it, one person (login_user) */
+  auth?: ApiAuth;
   login_user?: string;
   /** write-only: sent once, hashed on the edge */
   login_password?: string;
   /** in answers: a password is set */
   has_login?: boolean;
   cache_ttl_s?: number;
+  /** bigger answers pass uncached (0: 512) */
+  cache_max_kb?: number;
+  /** path prefixes it keeps; empty: every GET */
+  cache_paths?: string[];
+  /** identical GETs at once share one call to the service */
+  cache_coalesce?: boolean;
+  waf?: ApiWafSettings;
+  geo?: ApiGeoSettings;
+  /** clean: what it masks in answers its rules clean (the rules are the site's response_sanitizer) */
+  masking?: { mask_pii: boolean; mask_cards: boolean; mask_tokens: boolean };
+  /** condition: its rules, tried top to bottom; each has its own cable (edge branch = the rule's id), the rest take "else" */
+  rules?: ApiRule[];
+  /** split, balance switched off and letting traffic through: the cable everything takes (empty: the biggest share, the first) */
+  pass_to?: string;
+  /** maintenance: who still gets through; limit, login, firewall: who skips the check */
   allow_ips?: string[];
   max_active?: number;
   sample_rate_pct?: number;
@@ -93,11 +154,23 @@ export interface ApiNode {
   y: number;
 }
 
+/** One row of a condition: what it checks (match steps, all must match), what it does, and its own cable. */
+export interface ApiRule {
+  id: string;
+  name?: string;
+  /** "pass": switched off, skipped */
+  state?: "" | "pass";
+  match: ApiNode[];
+  steps: ApiNode[];
+}
+
 export interface ApiEdge {
   id: string;
   from: string;
   to: string;
   weight?: number;
+  /** a match's or a condition's "else" cable, a shadow copy's "copy" cable, or a condition rule's id */
+  branch?: string;
 }
 
 export interface ApiSanitizerRule {

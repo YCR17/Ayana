@@ -7,6 +7,7 @@
   kept in memory that behaves the same way, so every button works in both.
 */
 
+import { useMemo } from "react";
 import { create } from "zustand";
 import { api, apiEnabled } from "./api";
 import type { ApiBackup, ApiChange, ApiDomain, ApiEdgeSnapshot, ApiEdgeState, ApiService } from "./api-types";
@@ -14,6 +15,7 @@ import { useEdgeData } from "./edge-data";
 import { domains as mockDomains, services as mockServices } from "./mock";
 import { toApiPipeline } from "./adapt";
 import { buildGraph, toRoutes } from "@/components/topology/graph";
+import { guardsAsSteps } from "@/components/edge-topology/model";
 
 export const BACKUP_FORMAT = "ayana-backup/1";
 
@@ -37,7 +39,7 @@ function sampleState(): ApiEdgeState {
   }));
   const sites: ApiDomain[] = mockDomains.map((d, i) => {
     const g = buildGraph(d);
-    return {
+    return guardsAsSteps({
       id: d.id,
       host: d.host,
       access: i % 3 === 0 ? "tunnel" : "direct",
@@ -50,7 +52,7 @@ function sampleState(): ApiEdgeState {
       version: 1,
       updated_at: now,
       stats: { rps: d.stats.rps, p95_ms: d.stats.p95_ms, error_pct: d.stats.error_pct, series: d.stats.series },
-    };
+    });
   });
   return { sites, services };
 }
@@ -91,8 +93,11 @@ export function useEdgeState(): { state: ApiEdgeState; loaded: boolean } {
   const liveServices = useEdgeData((s) => s.services);
   const loaded = useEdgeData((s) => s.loaded);
   const sample = useSampleEdge((s) => s.state);
+  // Checks an edge has not turned into steps yet (it runs an older Ayana) are shown as the
+  // steps they become; the engine does the same when it is updated.
+  const sites = useMemo(() => liveSites.map(guardsAsSteps), [liveSites]);
   if (!apiEnabled) return { state: sample, loaded: true };
-  return { state: { sites: liveSites, services: liveServices }, loaded };
+  return { state: { sites, services: liveServices }, loaded };
 }
 
 /* ---------------- diff, the same rules as the engine ---------------- */

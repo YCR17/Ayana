@@ -5,8 +5,9 @@
     "dev": "pnpm --filter dashboard dev",
     "build": "pnpm --filter dashboard build",
     "lint": "pnpm --filter dashboard lint",
-    "test": "go vet ./... && go test ./...",
-    "test:e2e": "go test -count=1 -v ./internal/e2e/",
+    "test": "go vet ./... && go test ./... && node --test \"tests/dashboard/*.test.mts\"",
+    "test:e2e": "go test -count=1 -v ./tests/e2e/",
+    "test:dashboard": "node --test \"tests/dashboard/*.test.mts\"",
     "test:traffic": "node tests/e2e/traffic.mjs --build"
   }
 }

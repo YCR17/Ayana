@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -71,6 +72,32 @@ func (s *Server) Reload(ctx context.Context) error {
 		s.tlsMu.Lock()
 		s.tlsErr = msg
 		s.tlsMu.Unlock()
+	}
+	return nil
+}
+
+// MoveChecksIntoSteps stores, once, every site saved while its checks (rate limit, countries,
+// firewall, login, cache, clean errors) still ran in front of every route, with those checks
+// as steps in front of its router (config.GuardsAsSteps), as the site's next version. The
+// edge already runs such a site that way; this makes it so on disk and in the history too.
+// Call it at start-up, before Reload.
+func (s *Server) MoveChecksIntoSteps(ctx context.Context) error {
+	ds, err := s.Store.ListDomains(ctx)
+	if err != nil {
+		return err
+	}
+	for _, d := range ds {
+		p := d.Pipeline
+		if !p.RateLimit.Enabled && !p.GeoIP.Enabled && !p.WAF.Enabled && !p.Auth.Enabled && !p.Cache.Enabled && !p.Sanitizer.Enabled {
+			continue
+		}
+		d = withSteps(d)
+		if _, err := s.Store.ApplyDomain(ctx, d, "ayana", "Site checks are steps now: moved in front of the routes"); err != nil {
+			return err
+		}
+		if s.Log != nil {
+			s.Log.Info("site checks moved into steps", "domain", d.Host)
+		}
 	}
 	return nil
 }
@@ -360,14 +387,44 @@ func (s *Server) addExclusion(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	for _, x := range d.Pipeline.WAF.Exclusions {
-		if x == b {
-			reply(w, 200, public(d))
-			return
+	// Every firewall step on the site learns it: the event came from one of them.
+	d = withSteps(d)
+	found, changed := false, false
+	for i, n := range d.Routes.Nodes {
+		if n.Kind != config.NodeFirewall || n.WAF == nil {
+			continue
+		}
+		found = true
+		if slices.Contains(n.WAF.Exclusions, b) {
+			continue
+		}
+		w := *n.WAF
+		w.Exclusions = append(append([]config.WAFExclusion(nil), w.Exclusions...), b)
+		d.Routes.Nodes[i].WAF = &w
+		changed = true
+	}
+	if !found {
+		reply(w, http.StatusConflict, apiError{Error: "This site has no firewall step"})
+		return
+	}
+	if !changed {
+		reply(w, 200, public(d))
+		return
+	}
+	s.save(w, r, d, fmt.Sprintf("Firewall: allowed rule %s on %s", b.RuleID, b.Path), http.StatusOK)
+}
+
+// loginStep is the site's first login step of that kind (basic, api_key), for adding people
+// and keys from outside the map.
+func loginStep(d *config.Domain, kind string) *config.Auth {
+	for i, n := range d.Routes.Nodes {
+		if n.Kind == config.NodeLogin && n.Auth != nil && (n.Auth.Kind == kind || kind == "basic" && n.Auth.Kind == "") {
+			a := *n.Auth
+			d.Routes.Nodes[i].Auth = &a
+			return &a
 		}
 	}
-	d.Pipeline.WAF.Exclusions = append(d.Pipeline.WAF.Exclusions, b)
-	s.save(w, r, d, fmt.Sprintf("Firewall: allowed rule %s on %s", b.RuleID, b.Path), http.StatusOK)
+	return nil
 }
 
 // save validates d, stores it as the next version and swaps the router.
@@ -442,34 +499,74 @@ func (s *Server) applyDomain(w http.ResponseWriter, r *http.Request) {
 	s.save(w, r, b.Config, b.Summary, http.StatusOK)
 }
 
-// public strips password and API-key hashes before a domain leaves the edge.
-func public(d config.Domain) config.Domain {
-	a := &d.Pipeline.Auth
+// stripAuth keeps password and API-key hashes (and anything write-only) on the edge.
+func stripAuth(a config.Auth) config.Auth {
 	users := make([]config.BasicUser, len(a.Users))
 	for i, u := range a.Users {
 		users[i] = config.BasicUser{Name: u.Name}
 	}
 	keys := make([]config.APIKey, len(a.APIKeys))
 	for i, k := range a.APIKeys {
-		k.Hash = ""
+		k.Hash, k.Key = "", ""
 		keys[i] = k
 	}
 	a.Users, a.APIKeys = users, keys
+	return a
+}
+
+// public strips password and API-key hashes before a domain leaves the edge. A site stored
+// before its checks became steps is shown with its steps, as the edge runs it.
+func public(d config.Domain) config.Domain {
+	d = withSteps(d)
+	d.Pipeline.Auth = stripAuth(d.Pipeline.Auth)
 	// A login step's password hash stays as well; the dashboard learns only that one is set.
-	nodes := make([]config.Node, len(d.Routes.Nodes))
-	for i, n := range d.Routes.Nodes {
-		n.HasLogin = n.LoginHash != ""
-		n.LoginHash, n.LoginPassword = "", ""
-		nodes[i] = n
-	}
-	d.Routes.Nodes = nodes
+	d.Routes.Nodes = publicNodes(d.Routes.Nodes)
 	// Certificate secrets stay too; the dashboard only learns that they exist.
 	d.Cert.HasKey, d.Cert.HasToken = d.Cert.KeyPEM != "", d.Cert.DNSToken != ""
 	d.Cert.KeyPEM, d.Cert.DNSToken = "", ""
 	return d
 }
 
+// publicNodes copies nodes (and the steps inside conditions) without login secrets.
+func publicNodes(ns []config.Node) []config.Node {
+	if ns == nil {
+		return nil
+	}
+	out := make([]config.Node, len(ns))
+	for i, n := range ns {
+		n.HasLogin = n.LoginHash != ""
+		n.LoginHash, n.LoginPassword = "", ""
+		if n.Auth != nil {
+			for _, u := range n.Auth.Users {
+				n.HasLogin = n.HasLogin || u.Hash != ""
+			}
+			a := stripAuth(*n.Auth)
+			n.Auth = &a
+		}
+		if n.Rules != nil {
+			rules := make([]config.Rule, len(n.Rules))
+			for j, r := range n.Rules {
+				r.Match, r.Steps = publicNodes(r.Match), publicNodes(r.Steps)
+				rules[j] = r
+			}
+			n.Rules = rules
+		}
+		out[i] = n
+	}
+	return out
+}
+
+// withSteps is d with its site-wide checks moved into steps (config.GuardsAsSteps), on copies
+// of its lists so the original is untouched.
+func withSteps(d config.Domain) config.Domain {
+	d.Routes.Nodes = append([]config.Node(nil), d.Routes.Nodes...)
+	d.Routes.Edges = append([]config.Edge(nil), d.Routes.Edges...)
+	d.GuardsAsSteps()
+	return d
+}
+
 func keepSecrets(next *config.Domain, cur config.Domain) {
+	cur = withSteps(cur) // the steps the dashboard was shown
 	// An empty key or token means "keep what is stored"; a new certificate needs its own key.
 	if next.Cert.KeyPEM == "" && next.Cert.Mode == "upload" && (next.Cert.CertPEM == "" || next.Cert.CertPEM == cur.Cert.CertPEM) {
 		next.Cert.KeyPEM = cur.Cert.KeyPEM
@@ -499,23 +596,66 @@ func keepSecrets(next *config.Domain, cur config.Domain) {
 		}
 	}
 	// A login step sent back without a new password keeps its hash, while its user is the same.
+	// Steps inside conditions too.
 	logins := map[string]config.Node{}
-	for _, n := range cur.Routes.Nodes {
+	config.EachNode(cur.Routes.Nodes, func(n *config.Node) {
 		if n.Kind == config.NodeLogin {
-			logins[n.ID] = n
+			logins[n.ID] = *n
 		}
-	}
-	for i, n := range next.Routes.Nodes {
-		if c, ok := logins[n.ID]; ok && n.Kind == config.NodeLogin && n.LoginPassword == "" && n.LoginHash == "" && n.LoginUser == c.LoginUser {
-			next.Routes.Nodes[i].LoginHash = c.LoginHash
+	})
+	config.EachNode(next.Routes.Nodes, func(at *config.Node) {
+		n := *at
+		c, ok := logins[n.ID]
+		if !ok || n.Kind != config.NodeLogin {
+			return
 		}
-	}
+		if n.LoginPassword == "" && n.LoginHash == "" && n.LoginUser == c.LoginUser {
+			at.LoginHash = c.LoginHash
+		}
+		// People and keys sent back without a new password or key keep what is stored.
+		if n.Auth != nil && c.Auth != nil {
+			a := *n.Auth
+			users := map[string]string{}
+			for _, u := range c.Auth.Users {
+				users[u.Name] = u.Hash
+			}
+			a.Users = append([]config.BasicUser(nil), a.Users...)
+			for j, u := range a.Users {
+				if u.Hash == "" && u.Password == "" {
+					a.Users[j].Hash = users[u.Name]
+				}
+			}
+			keys := map[string]string{}
+			for _, k := range c.Auth.APIKeys {
+				keys[k.ID] = k.Hash
+			}
+			a.APIKeys = append([]config.APIKey(nil), a.APIKeys...)
+			for j, k := range a.APIKeys {
+				if k.Hash == "" && k.Key == "" {
+					a.APIKeys[j].Hash = keys[k.ID]
+				}
+			}
+			at.Auth = &a
+		}
+	})
 }
 
 // sealRouteSecrets turns a login step's new password into a bcrypt hash; the password itself
 // is never stored. Call it after keepSecrets and validation.
 func sealRouteSecrets(d *config.Domain) error {
-	for i, n := range d.Routes.Nodes {
+	var failed error
+	config.EachNode(d.Routes.Nodes, func(at *config.Node) {
+		if err := seal(at); err != nil && failed == nil {
+			failed = err
+		}
+	})
+	return failed
+}
+
+// seal hashes one step's new password and keys (write-only fields).
+func seal(at *config.Node) error {
+	{
+		n := *at
 		n.HasLogin = false
 		if n.LoginPassword != "" {
 			h, err := auth.HashPassword(n.LoginPassword)
@@ -524,7 +664,33 @@ func sealRouteSecrets(d *config.Domain) error {
 			}
 			n.LoginHash, n.LoginPassword = h, ""
 		}
-		d.Routes.Nodes[i] = n
+		if n.Auth != nil {
+			a := *n.Auth
+			a.Users = append([]config.BasicUser(nil), a.Users...)
+			for j, u := range a.Users {
+				if u.Password != "" {
+					h, err := auth.HashPassword(u.Password)
+					if err != nil {
+						return err
+					}
+					a.Users[j].Hash, a.Users[j].Password = h, ""
+				}
+			}
+			a.APIKeys = append([]config.APIKey(nil), a.APIKeys...)
+			for j, k := range a.APIKeys {
+				if k.Key != "" {
+					a.APIKeys[j].Hash, a.APIKeys[j].Key = auth.HashKey(k.Key), ""
+					if a.APIKeys[j].Prefix == "" {
+						a.APIKeys[j].Prefix = k.Key[:min(8, len(k.Key))]
+					}
+					if a.APIKeys[j].Created.IsZero() {
+						a.APIKeys[j].Created = time.Now().UTC()
+					}
+				}
+			}
+			n.Auth = &a
+		}
+		*at = n
 	}
 	return nil
 }
@@ -616,7 +782,13 @@ func (s *Server) createAPIKey(w http.ResponseWriter, r *http.Request) {
 	if label == "" {
 		label = "Unnamed key"
 	}
-	d.Pipeline.Auth.APIKeys = append(d.Pipeline.Auth.APIKeys, config.APIKey{ID: randomID("", 4), Label: label, Prefix: key[:8], Hash: auth.HashKey(key), Created: time.Now().UTC()})
+	d = withSteps(d)
+	a := loginStep(&d, "api_key")
+	if a == nil {
+		reply(w, http.StatusConflict, apiError{Error: "This site has no login step that takes API keys"})
+		return
+	}
+	a.APIKeys = append(append([]config.APIKey(nil), a.APIKeys...), config.APIKey{ID: randomID("", 4), Label: label, Prefix: key[:8], Hash: auth.HashKey(key), Created: time.Now().UTC()})
 	s.mu.Lock()
 	saved, err := s.Store.ApplyDomain(r.Context(), d, author(r), "Created key "+label)
 	if err == nil {
@@ -651,7 +823,13 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	for _, u := range d.Pipeline.Auth.Users {
+	d = withSteps(d)
+	a := loginStep(&d, "basic")
+	if a == nil {
+		reply(w, http.StatusConflict, apiError{Error: "This site has no login step for people with passwords"})
+		return
+	}
+	for _, u := range a.Users {
 		if u.Name == b.Name {
 			reply(w, http.StatusConflict, apiError{Error: b.Name + " already exists"})
 			return
@@ -662,7 +840,7 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	d.Pipeline.Auth.Users = append(d.Pipeline.Auth.Users, config.BasicUser{Name: b.Name, Hash: hash})
+	a.Users = append(append([]config.BasicUser(nil), a.Users...), config.BasicUser{Name: b.Name, Hash: hash})
 	s.save(w, r, d, "Added login "+b.Name, http.StatusCreated)
 }
 

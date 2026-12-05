@@ -87,10 +87,14 @@ func TestFirewallSurvivesRouteChanges(t *testing.T) {
 	b := backend(t, "abc", 200, nil)
 	d := wafSite(b.URL, "prevention")
 	rt, _ := setup(t, d)
-	before := rt.table.Load().hosts["shop.example.com"].firewall
+	fw := func() any { return rt.table.Load().hosts["shop.example.com"].root.fw }
+	before := fw()
+	if before == nil {
+		t.Fatal("the firewall step must be in front of the routes")
+	}
 	d.Routes.Nodes[1].Address = b.URL + "/v2"
 	rt.Swap([]config.Domain{d}, nil)
-	if after := rt.table.Load().hosts["shop.example.com"].firewall; after != before {
+	if after := fw(); after != before {
 		t.Fatal("changing routes must reuse the compiled rules")
 	}
 }

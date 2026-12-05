@@ -38,9 +38,9 @@ func (rt *Router) serveTunnelConnect(w http.ResponseWriter, r *http.Request) boo
 	return true
 }
 
-// geoBlocked applies the site's country and network filter. It fills in the visitor's
-// country from the database when no trusted proxy told us.
-func (rt *Router) geoBlocked(x *exchange) bool {
+// locate fills in the visitor's country (when no trusted proxy told us) and network from the
+// database, for matches on country and the countries step.
+func (rt *Router) locate(x *exchange) {
 	if db := rt.ext.geo.Load(); db != nil {
 		country, asn := db.Lookup(x.rec.ClientIP)
 		if x.rec.Country == "" {
@@ -48,11 +48,17 @@ func (rt *Router) geoBlocked(x *exchange) bool {
 		}
 		x.asn = asn
 	}
-	p := x.site.d.Pipeline.GeoIP
-	if !p.Enabled || x.site.allow.Contains(x.rec.ClientIP) {
+}
+
+// geoBlocked applies a countries step: its always-allowed addresses pass, the rest by country
+// and network.
+func (rt *Router) geoBlocked(x *exchange, n *node) bool {
+	if n.cfg.Geo == nil || n.ips.Contains(x.rec.ClientIP) {
 		return false
 	}
-	block, _ := geoip.Decide(p, x.rec.Country, x.asn)
+	g := *n.cfg.Geo
+	g.Enabled = true // the step is the switch
+	block, _ := geoip.Decide(g, x.rec.Country, x.asn)
 	if !block {
 		return false
 	}

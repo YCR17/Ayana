@@ -1,6 +1,7 @@
 package router
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -13,8 +14,11 @@ import (
 	"strings"
 	"time"
 
+	"ayana/internal/dataplane/auth"
 	"ayana/internal/dataplane/cache"
 	"ayana/internal/dataplane/edgeguard"
+	"ayana/internal/dataplane/sanitizer"
+	"ayana/internal/dataplane/waf"
 	"ayana/pkg/config"
 
 	"golang.org/x/crypto/bcrypt"
@@ -33,9 +37,22 @@ import (
 */
 
 // prepare compiles what a step needs once per swap, so serving does no parsing.
-func prepare(n *node, limiter func(nodeID string, rps, burst int) *edgeguard.Limiter) {
+func prepare(n *node, p prep) {
 	c := n.cfg
 	switch c.Kind {
+	case config.NodeLogin:
+		n.ips = edgeguard.ParseIPList(c.AllowIPs)
+	case config.NodeFirewall:
+		n.ips = edgeguard.ParseIPList(c.AllowIPs)
+		if c.WAF != nil && p.firewall != nil && c.State == config.StateOn {
+			w := *c.WAF
+			w.Enabled = true
+			n.fw = p.firewall(w)
+		}
+	case config.NodeGeo:
+		if c.Geo != nil {
+			n.ips = edgeguard.ParseIPList(c.Geo.AllowIP)
+		}
 	case config.NodeMatch:
 		switch c.MatchOn {
 		case config.MatchPath:
@@ -66,11 +83,95 @@ func prepare(n *node, limiter func(nodeID string, rps, burst int) *edgeguard.Lim
 	case config.NodeBodyRewrite:
 		prepareBody(n) // body.go
 	case config.NodeLimit:
-		if c.LimitRPS > 0 && limiter != nil {
+		n.ips = edgeguard.ParseIPList(c.AllowIPs)
+		if c.LimitRPS > 0 && p.limiter != nil {
 			burst := max(c.LimitBurst, c.LimitRPS)
-			n.limiter = limiter(c.ID, c.LimitRPS, burst)
+			n.limiter = p.limiter(c.ID, c.LimitRPS, burst)
 		}
 	}
+}
+
+func isEnd(k config.NodeKind) bool {
+	return k == config.NodeUpstream || k == config.NodeTunnel || k == config.NodeMock || k == config.NodeRedirect
+}
+
+/* ---------------- a step switched off ---------------- */
+
+// switchedOff ends a request at a step that is off and blocks: 503, unless something further
+// up can still try another way (a failover, a split), which it then does.
+func (rt *Router) switchedOff(x *exchange, n *node, retryable bool) bool {
+	if !retryable {
+		x.rec.Blocked = "off"
+		x.w.Header().Set("Retry-After", "60")
+		writeJSON(x.w, http.StatusServiceUnavailable, map[string]string{"error": "step_off", "step": n.cfg.ID, "ray_id": x.rec.RayID})
+	}
+	return true
+}
+
+// passBy sends a request past a step that is off and lets traffic through, as if the step
+// were not there: a one-way step's cable; a match's or a condition's way for everything
+// else; a copy's way on, without copying; for a split or a balancer, the cable picked for
+// that (PassTo), else a split's biggest share or a balancer's first cable; a failover's main.
+func (rt *Router) passBy(x *exchange, n *node, retryable bool) bool {
+	switch n.cfg.Kind {
+	case config.NodeMatch:
+		if l := branchOf(n, config.BranchElse); l != nil {
+			return rt.follow(x, l, retryable)
+		}
+	case config.NodeCondition:
+		return rt.follow(x, branchOf(n, config.BranchElse), retryable)
+	case config.NodeMirror:
+		if l := branchOf(n, ""); l != nil {
+			return rt.follow(x, l, retryable)
+		}
+		return rt.follow(x, nil, retryable)
+	case config.NodeSplitter, config.NodeBalance:
+		var pick *link
+		for _, l := range n.out {
+			if l.id == n.cfg.PassTo {
+				pick = l
+				break
+			}
+		}
+		if pick == nil {
+			for _, l := range n.out {
+				if pick == nil || n.cfg.Kind == config.NodeSplitter && l.weight > pick.weight {
+					pick = l
+				}
+			}
+		}
+		return rt.follow(x, pick, retryable)
+	}
+	return rt.next(x, n, retryable)
+}
+
+// condition sends a request down the cable of the first rule it fits, after that rule's
+// steps; one that fits none goes down the "else" cable. A match step switched off inside a
+// rule is left out of it; a rule switched off is skipped.
+func (rt *Router) condition(x *exchange, n *node, retryable bool) bool {
+	now := time.Now()
+	for _, r := range n.rows {
+		if r.cfg.State != config.StateOn || !rt.fits(x, r, now) {
+			continue
+		}
+		if r.first != nil {
+			return rt.walk(x, r.first, retryable)
+		}
+		return rt.follow(x, branchOf(n, r.cfg.ID), retryable)
+	}
+	return rt.follow(x, branchOf(n, config.BranchElse), retryable)
+}
+
+func (rt *Router) fits(x *exchange, r *rule, now time.Time) bool {
+	for _, m := range r.match {
+		if m.cfg.State != config.StateOn {
+			continue
+		}
+		if !rt.matches(x, m, now) {
+			return false
+		}
+	}
+	return true
 }
 
 func splitList(s string) []string {
@@ -175,10 +276,64 @@ func (n *node) inWindow(now time.Time) bool {
 	return m >= n.from || m < n.to
 }
 
+/* ---------------- a match or a copy in the middle of a route ---------------- */
+
+// branchOf is the step's cable with that branch ("" = the plain one).
+func branchOf(n *node, branch string) *link {
+	for _, l := range n.out {
+		if l.branch == branch {
+			return l
+		}
+	}
+	return nil
+}
+
+// follow sends the request down one cable, or fails it when there is none.
+func (rt *Router) follow(x *exchange, l *link, retryable bool) bool {
+	if l == nil {
+		if !retryable {
+			rt.fail(x, http.StatusBadGateway, "no_route")
+		}
+		return true
+	}
+	x.rec.Edges = append(x.rec.Edges, l.id)
+	return rt.walk(x, l.to, retryable)
+}
+
+// matchStep: a match further along a route decides there. Requests that match take its plain
+// cable; the rest take its "else" cable. While it has only one of them, it is the way for all.
+func (rt *Router) matchStep(x *exchange, n *node, retryable bool) bool {
+	yes, no := branchOf(n, ""), branchOf(n, config.BranchElse)
+	switch {
+	case yes == nil:
+		return rt.follow(x, no, retryable)
+	case no == nil:
+		return rt.follow(x, yes, retryable)
+	case rt.matches(x, n, time.Now()):
+		return rt.follow(x, yes, retryable)
+	default:
+		return rt.follow(x, no, retryable)
+	}
+}
+
+// mirrorStep: a shadow copy further along a route copies the request down its "copy" cable,
+// then sends it on down its plain cable.
+func (rt *Router) mirrorStep(x *exchange, n *node, retryable bool) bool {
+	if c := branchOf(n, config.BranchCopy); c != nil {
+		x.rec.Edges = append(x.rec.Edges, c.id)
+		rt.mirror(x, n, c)
+	}
+	return rt.follow(x, branchOf(n, ""), retryable)
+}
+
 /* ---------------- the other steps ---------------- */
 
 // next sends the request down a one-cable step's cable.
 func (rt *Router) next(x *exchange, n *node, retryable bool) bool {
+	if len(n.out) == 0 && n.exitOf != nil {
+		// The last step of a condition's rule: out down that rule's cable.
+		return rt.follow(x, branchOf(n.exitOf, n.exitBranch), retryable)
+	}
 	if len(n.out) == 0 {
 		if !retryable {
 			rt.fail(x, http.StatusBadGateway, "no_route")
@@ -234,16 +389,65 @@ func (rt *Router) step(x *exchange, n *node, retryable bool) bool {
 		return rt.retry(x, n, retryable)
 
 	case config.NodeLimit:
-		if n.limiter != nil && !n.limiter.Allow(x.rec.ClientIP, time.Now()) {
+		if n.limiter != nil && !n.ips.Contains(x.rec.ClientIP) && !n.limiter.Allow(limitKey(x, c), time.Now()) {
+			status := c.LimitStatus
+			if status == 0 {
+				status = http.StatusTooManyRequests
+			}
 			x.rec.Blocked = "rate_limit"
 			x.w.Header().Set("Retry-After", "1")
-			writeJSON(x.w, http.StatusTooManyRequests, map[string]string{"error": "rate_limited", "ray_id": x.rec.RayID})
+			writeJSON(x.w, status, map[string]string{"error": "rate_limited", "ray_id": x.rec.RayID})
 			return false
 		}
 		return rt.next(x, n, retryable)
 
+	case config.NodeGeo:
+		if rt.geoBlocked(x, n) { // extensions.go
+			return false
+		}
+		return rt.next(x, n, retryable)
+
+	case config.NodeFirewall:
+		return rt.firewall(x, n, retryable)
+
+	case config.NodeClean:
+		// Cleans what comes back through it: the site's rules, masking what leaks.
+		m := config.Masking{}
+		if c.Masking != nil {
+			m = *c.Masking
+		}
+		origW := x.w
+		sw := sanitizer.Wrap(origW, x.site.d.Sanitizer, m, x.rec.RayID)
+		x.w = sw
+		failed := rt.next(x, n, retryable)
+		x.w = origW
+		sw.Finish()
+		if sw.Sanitized {
+			x.rec.Sanitized, x.rec.RawResponse, x.rec.SanitizedResponse = true, clip(sw.Raw), clip(sw.Clean)
+		}
+		return failed
+
 	case config.NodeLogin:
-		if !n.signedIn(x.r) {
+		if c.Auth != nil {
+			if n.ips.Contains(x.rec.ClientIP) {
+				return rt.next(x, n, retryable)
+			}
+			a := *c.Auth
+			a.Enabled = true // the step is the switch
+			if a.Kind == "" {
+				a.Kind = "basic"
+			}
+			if res := auth.Check(x.r, a); !res.OK {
+				x.rec.Blocked = "auth"
+				if res.Challenge != "" {
+					x.w.Header().Set("WWW-Authenticate", res.Challenge)
+				}
+				writeJSON(x.w, res.Status, map[string]string{"error": "unauthorized", "ray_id": x.rec.RayID})
+				return false
+			}
+			return rt.next(x, n, retryable)
+		}
+		if !n.ips.Contains(x.rec.ClientIP) && !n.signedIn(x.r) {
 			x.rec.Blocked = "auth"
 			x.w.Header().Set("WWW-Authenticate", `Basic realm="Restricted", charset="UTF-8"`)
 			writeJSON(x.w, http.StatusUnauthorized, map[string]string{"error": "unauthorized", "ray_id": x.rec.RayID})
@@ -435,19 +639,76 @@ func (n *node) signedIn(r *http.Request) bool {
 	return true
 }
 
+// limitKey is who counts as one visitor for a rate limit: their address, or a header they send
+// (an API key); without that header, their address.
+func limitKey(x *exchange, c config.Node) string {
+	if c.LimitKey == "api_key" || c.LimitKey == "header" {
+		h := c.LimitHeader
+		if h == "" {
+			h = "X-API-Key"
+		}
+		if v := x.r.Header.Get(h); v != "" {
+			return c.LimitKey + ":" + v
+		}
+	}
+	return x.rec.ClientIP
+}
+
+// firewall inspects the request with the OWASP CRS. Watching mode records what it would have
+// stopped; blocking mode stops it. Listed addresses pass unchecked.
+func (rt *Router) firewall(x *exchange, n *node, retryable bool) bool {
+	if n.fw == nil || n.ips.Contains(x.rec.ClientIP) {
+		return rt.next(x, n, retryable)
+	}
+	r := x.r
+	if x.body != nil {
+		// The body was read to be kept; the firewall reads it again from here.
+		r = x.r.Clone(x.r.Context())
+		r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(x.body)), int64(len(x.body))
+	}
+	res, err := waf.Inspect(n.fw, r, x.rec.ClientIP, x.rec.RayID)
+	if len(res.Matches) > 0 {
+		rt.hub.ObserveWAF(wafEvent(x.rec, x.site.d.ID, res))
+	}
+	if err != nil {
+		writeJSON(x.w, http.StatusBadRequest, map[string]string{"error": "bad_request", "ray_id": x.rec.RayID})
+		return false
+	}
+	if res.Blocked {
+		x.rec.Blocked = "waf"
+		writeJSON(x.w, res.Status, map[string]string{"error": "blocked", "ray_id": x.rec.RayID})
+		return false
+	}
+	return rt.next(x, n, retryable)
+}
+
 // cacheStep keeps the answers that come back through it, for GET and HEAD from visitors who
-// are not signed in, the same way the site cache does.
+// are not signed in: a fresh copy answers at once, and identical GETs that arrive together can
+// wait for the first one (coalesce) so a burst costs the service one call.
 func (rt *Router) cacheStep(x *exchange, n *node, retryable bool) bool {
-	if !cache.Eligible(x.r, nil) {
+	c := n.cfg
+	if !cache.Eligible(x.r, c.CachePaths) {
 		return rt.next(x, n, retryable)
 	}
 	siteID := x.site.d.ID
-	key := cache.Key(siteID+"#"+n.cfg.ID, x.origin.Host, x.r)
+	key := cache.Key(siteID+"#"+c.ID, x.origin.Host, x.r)
 	if e, ok := rt.cache.Get(key); ok {
 		rt.replay(x, e, "HIT")
 		return false
 	}
-	limit := x.site.d.Pipeline.Cache.MaxBodyKB << 10
+	lead := false
+	if x.r.Method == http.MethodGet && c.CacheCoalesce {
+		l, wait := rt.cache.Join(key)
+		if !l {
+			if e := wait(x.r.Context().Done()); e != nil {
+				rt.replay(x, e, "COALESCED")
+				return false
+			}
+			// The first answer couldn't be shared (a cookie, no-store, too big): ask ourselves.
+		}
+		lead = l
+	}
+	limit := c.CacheMaxKB << 10
 	if limit <= 0 {
 		limit = 512 << 10
 	}
@@ -462,10 +723,14 @@ func (rt *Router) cacheStep(x *exchange, n *node, retryable bool) bool {
 	x.w = capture
 	failed := rt.next(x, n, retryable)
 	x.w = origW
+	var e *cache.Entry
 	if !failed {
-		if e := capture.Entry(); e != nil {
-			rt.cache.Put(siteID, key, x.r.URL.RequestURI(), e, time.Duration(n.cfg.CacheTTLS)*time.Second)
+		if e = capture.Entry(); e != nil {
+			rt.cache.Put(siteID, key, x.r.URL.RequestURI(), e, time.Duration(c.CacheTTLS)*time.Second)
 		}
+	}
+	if lead {
+		rt.cache.Finish(key, e)
 	}
 	return failed
 }

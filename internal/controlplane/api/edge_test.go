@@ -85,8 +85,13 @@ func TestEdgeTimelineChangesetBackupRestore(t *testing.T) {
 		t.Fatalf("a refused changeset must not touch shop: %q", got)
 	}
 
-	// A login, so we can check that backups never carry its hash but restore keeps it.
-	e.do("POST", "/v1/domains/shop-example-com/users", map[string]string{"name": "qa", "password": "correct horse battery"})
+	// A login step (not on a route yet), so we can check that backups never carry its hash but
+	// restore keeps it.
+	withLogin := config.Domain{Host: "shop.example.com", Routes: routeTo(svcID)}
+	withLogin.Routes.Nodes = append(withLogin.Routes.Nodes, config.Node{ID: "staff", Kind: config.NodeLogin, Auth: &config.Auth{Kind: "basic", Users: []config.BasicUser{{Name: "qa", Password: "correct horse battery"}}}})
+	if rec, _ := e.do("PUT", "/v1/domains/shop-example-com", map[string]any{"config": withLogin}); rec.Code != 200 {
+		t.Fatalf("login step: %d %s", rec.Code, rec.Body.String())
+	}
 
 	rec, _ = e.do("GET", "/v1/backup", nil)
 	if rec.Code != 200 || !strings.Contains(rec.Header().Get("Content-Disposition"), "attachment") {
@@ -102,7 +107,7 @@ func TestEdgeTimelineChangesetBackupRestore(t *testing.T) {
 
 	// Break shop, then restore: shop routes again, blog keeps its version, qa keeps the hash.
 	broken, _ := e.store.GetDomain(context.Background(), "shop-example-com")
-	broken.Routes = config.RouteGraph{}
+	broken.Routes.Edges = nil // every step stays, nothing is connected
 	e.do("PUT", "/v1/domains/shop-example-com", map[string]any{"config": public(broken)})
 	blogBefore, _ := e.store.GetDomain(context.Background(), "blog-example-com")
 
@@ -130,8 +135,14 @@ func TestEdgeTimelineChangesetBackupRestore(t *testing.T) {
 		t.Fatalf("an unchanged site keeps its version: %d -> %d", blogBefore.Version, blogAfter.Version)
 	}
 	shop, _ := e.store.GetDomain(context.Background(), "shop-example-com")
-	if len(shop.Pipeline.Auth.Users) != 1 || !strings.HasPrefix(shop.Pipeline.Auth.Users[0].Hash, "$2a$") {
-		t.Fatalf("restore must keep the stored password hash: %+v", shop.Pipeline.Auth.Users)
+	var people []config.BasicUser
+	for _, n := range shop.Routes.Nodes {
+		if n.ID == "staff" && n.Auth != nil {
+			people = n.Auth.Users
+		}
+	}
+	if len(people) != 1 || !strings.HasPrefix(people[0].Hash, "$2a$") {
+		t.Fatalf("restore must keep the stored password hash: %+v", people)
 	}
 
 	// Preview, then roll the whole edge back to start-up: no sites, no services.

@@ -4,7 +4,7 @@
 // carries X-Req-Id, so it is followed from the client, through the edge (its ray record), to
 // the backend that answered it.
 //
-// go test ./internal/e2e/ runs it; -short skips it.
+// go test ./tests/e2e/ runs it; -short skips it.
 package e2e
 
 import (
@@ -139,10 +139,64 @@ func (b *backend) page(w http.ResponseWriter, r *http.Request) bool {
 		h.Add("Set-Cookie", "sid=1; Path=/app; HttpOnly")
 		h.Set("Location", "/app/dashboard")
 		w.WriteHeader(302)
+	case strings.HasPrefix(r.URL.Path, "/text"):
+		b.text(w, r)
 	default:
 		return false
 	}
 	return true
+}
+
+// text answers exactly what the query asks for, so a test can make any answer:
+//
+//	body=…  the body (repeat=N repeats it)   ct=…  Content-Type (text/plain)
+//	status=N                                 enc=gzip|br  packed (br: bytes nobody can read)
+//	stream=1  flush before the body, so there is no Content-Length
+//	etag=1    ETag and Last-Modified, and 304 to a request that has them
+func (b *backend) text(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	h := w.Header()
+	body := q.Get("body")
+	if n, _ := strconv.Atoi(q.Get("repeat")); n > 1 {
+		body = strings.Repeat(body, n)
+	}
+	if q.Get("etag") == "1" {
+		h.Set("ETag", `"v1"`)
+		h.Set("Last-Modified", "Mon, 01 Jun 2026 00:00:00 GMT")
+		if r.Header.Get("If-None-Match") == `"v1"` || r.Header.Get("If-Modified-Since") != "" {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+	}
+	ct := q.Get("ct")
+	if ct == "" {
+		ct = "text/plain"
+	}
+	h.Set("Content-Type", ct)
+	out := []byte(body)
+	switch q.Get("enc") {
+	case "gzip":
+		var buf bytes.Buffer
+		zw := gzip.NewWriter(&buf)
+		io.WriteString(zw, body)
+		zw.Close()
+		out = buf.Bytes()
+		h.Set("Content-Encoding", "gzip")
+	case "br":
+		out = []byte("\x1b\x00opaque")
+		h.Set("Content-Encoding", "br")
+	}
+	status, _ := strconv.Atoi(q.Get("status"))
+	if status == 0 {
+		status = 200
+	}
+	if q.Get("stream") == "1" {
+		w.WriteHeader(status)
+		w.(http.Flusher).Flush()
+	} else {
+		w.WriteHeader(status)
+	}
+	w.Write(out)
 }
 
 func (b *backend) start(t *testing.T) {
@@ -199,6 +253,7 @@ func (b *backend) url() string { return "http://" + b.addr }
 // registered as services (health checked every 2 s).
 type edge struct {
 	t      *testing.T
+	store  *store.Store // what the edge keeps, to check what it stores (never what it answers)
 	api    *httptest.Server
 	proxy  *httptest.Server
 	client *http.Client
@@ -230,6 +285,7 @@ func newEdge(t *testing.T) *edge {
 	}
 	e := &edge{
 		t:      t,
+		store:  st,
 		api:    httptest.NewServer(srv.Handler()),
 		proxy:  httptest.NewServer(rt),
 		client: &http.Client{

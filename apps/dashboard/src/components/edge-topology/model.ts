@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import type { Edge, Node } from "@xyflow/react";
-import type { ApiDomain, ApiEdge, ApiEdgeState, ApiNode, ApiService } from "@/lib/api-types";
+import type { ApiAuth, ApiDomain, ApiEdge, ApiEdgeState, ApiNode, ApiRule, ApiService, ApiStepState } from "@/lib/api-types";
 
 /*
   The edge-wide topology: every site on the left, every place traffic ends on the right
@@ -106,31 +106,37 @@ export function analyse(state: ApiEdgeState, tunnels?: TunnelInfo): { targets: M
     const out = (id: string) => site.routes.edges.filter((e) => e.from === id);
     const found = new Map<string, Link>();
     const seen = new Set<string>();
+    /** The destination an end step stands for, put on the list once. */
+    const targetOf = (n: ApiNode): string => {
+      const key = targetKeyOf(site, n)!;
+      if (!targets.has(key) && n.kind === "tunnel" && n.tunnel_id) targets.set(key, tunnelTarget(n.tunnel_id, tunnels));
+      if (!targets.has(key)) {
+        targets.set(key, {
+          key,
+          kind: n.kind === "upstream" ? "address" : (n.kind as TargetKind),
+          label:
+            n.kind === "upstream"
+              ? strip(n.address ?? "").split("/")[0]
+              : n.kind === "tunnel"
+                ? `Local tunnel · ${(n.tunnel_id ?? "").replace(/^tun_/, "")}`
+                : n.kind === "mock"
+                  ? `Fixed ${n.mock_status ?? 200}`
+                  : `Redirect ${n.redirect_code ?? 301}`,
+          sub: n.kind === "upstream" ? (n.address ?? "") : n.kind === "redirect" ? strip(n.redirect_url ?? "") : `on ${site.host}`,
+          health: n.kind === "upstream" ? "unknown" : "healthy",
+          address: n.address,
+          tags: [],
+        });
+      }
+      return key;
+    };
     const walk = (id: string, share: number, shadow: boolean, match: string | undefined, weight: number | undefined) => {
       const n = nodes.get(id);
       if (!n || seen.has(id + share + shadow + match)) return;
       seen.add(id + share + shadow + match);
       if (isEnd(n.kind)) {
-        const key = targetKeyOf(site, n)!;
-        if (!targets.has(key) && n.kind === "tunnel" && n.tunnel_id) targets.set(key, tunnelTarget(n.tunnel_id, tunnels));
-        if (!targets.has(key)) {
-          targets.set(key, {
-            key,
-            kind: n.kind === "upstream" ? "address" : (n.kind as TargetKind),
-            label:
-              n.kind === "upstream"
-                ? strip(n.address ?? "").split("/")[0]
-                : n.kind === "tunnel"
-                  ? `Local tunnel · ${(n.tunnel_id ?? "").replace(/^tun_/, "")}`
-                  : n.kind === "mock"
-                    ? `Fixed ${n.mock_status ?? 200}`
-                    : `Redirect ${n.redirect_code ?? 301}`,
-            sub: n.kind === "upstream" ? (n.address ?? "") : n.kind === "redirect" ? strip(n.redirect_url ?? "") : `on ${site.host}`,
-            health: n.kind === "upstream" ? "unknown" : "healthy",
-            address: n.address,
-            tags: [],
-          });
-        }
+        const key = targetOf(n);
+        if (n.state) share = 0; // switched off: it gets nothing
         const prev = found.get(key);
         if (prev) {
           prev.share = Math.min(1, prev.share + share);
@@ -139,9 +145,23 @@ export function analyse(state: ApiEdgeState, tunnels?: TunnelInfo): { targets: M
         return;
       }
       const kids = out(id);
+      // Switched off: nothing goes on (block), or everything takes one cable (pass).
+      if (n.state === "block") return;
+      if (n.state === "pass") {
+        const way = passWay(site, n);
+        if (way) walk(way.to, share, shadow, match, undefined);
+        return;
+      }
+      if (n.kind === "condition") {
+        for (const e of kids) walk(e.to, e.branch === "else" ? share : 0, shadow, e.branch === "else" ? match : `rule ${ruleName(n, n.rules?.find((r) => r.id === e.branch) ?? { id: "", match: [], steps: [] })}`, undefined);
+        return;
+      }
+      const mid = twoWay(site, n); // a copy or a match further along: two cables
       kids.forEach((e, i) => {
         if (n.kind === "splitter") walk(e.to, share * ((e.weight ?? 0) / 100), shadow, match, e.weight);
-        else if (n.kind === "mirror") walk(e.to, share * ((n.sample_rate_pct ?? 0) / 100), true, match, undefined);
+        else if (n.kind === "mirror" && (!mid || e.branch === "copy")) walk(e.to, share * ((n.sample_rate_pct ?? 0) / 100), true, match, undefined);
+        else if (n.kind === "mirror") walk(e.to, share, shadow, match, undefined);
+        else if (n.kind === "match" && mid && (e.branch === "else" || kids.length === 1)) walk(e.to, share, shadow, match, undefined);
         else if (n.kind === "match") walk(e.to, 0, shadow, matchLabel(n), undefined);
         // Backups wait; a balancer shares evenly; past a maintenance page only listed addresses go.
         else if (n.kind === "failover") walk(e.to, i === 0 ? share : 0, shadow, match, undefined);
@@ -152,15 +172,114 @@ export function analyse(state: ApiEdgeState, tunnels?: TunnelInfo): { targets: M
     };
     const router = site.routes.nodes.find((n) => n.kind === "router");
     if (router) for (const e of out(router.id)) walk(e.to, 1, false, undefined, undefined);
+    // An end nothing reaches any more stays on the map, not connected, until it is removed.
+    for (const n of site.routes.nodes) if (isEnd(n.kind)) targetOf(n);
     links.push(...found.values());
   }
   return { targets, links };
 }
 
+/**
+ * The steps in front of the router, from where requests come in to the one that hands them to
+ * the router: every request passes them, whatever route it takes after (pkg/config Front).
+ */
+export function frontOf(site: ApiDomain): string[] {
+  const router = site.routes.nodes.find((n) => n.kind === "router");
+  const chain: string[] = [];
+  if (!router) return chain;
+  const seen = new Set([router.id]);
+  for (let at = router.id; ; ) {
+    const ins = site.routes.edges.filter((e) => e.to === at);
+    if (ins.length !== 1 || seen.has(ins[0].from)) break;
+    at = ins[0].from;
+    seen.add(at);
+    chain.unshift(at);
+  }
+  return chain;
+}
+
+/**
+ * The checks a site used to run in front of every route (clean errors, rate limit, countries,
+ * firewall, login, cache), as steps in front of its router, in the order a request met them.
+ * The same as the engine does (pkg/config GuardsAsSteps), so a site saved before checks were
+ * steps, or an edge that has not moved them yet, shows them where they are. Ids are fixed, so
+ * doing it twice gives the same steps.
+ */
+export function guardsAsSteps(site: ApiDomain): ApiDomain {
+  const p = site.pipeline;
+  if (!p) return site;
+  const on = (k: keyof typeof p) => !!(p[k] as { enabled?: boolean } | undefined)?.enabled;
+  if (!(["sanitizer", "rate_limit", "geo_ip", "waf", "auth", "cache"] as const).some(on)) return site;
+  const d = clone(site);
+  const q = d.pipeline;
+  const allow = [...(q.geo_ip?.allow_ips ?? [])];
+  const chain: ApiNode[] = [];
+  const at = (id: string, kind: ApiNode["kind"], props: Partial<ApiNode>) => chain.push({ id, kind, x: 0, y: 0, ...props });
+  if (q.sanitizer?.enabled) at("guard-clean", "clean", { masking: { mask_pii: q.sanitizer.mask_pii, mask_cards: q.sanitizer.mask_cards, mask_tokens: q.sanitizer.mask_tokens } });
+  if (q.rate_limit?.enabled) {
+    const rl = q.rate_limit;
+    at("guard-limit", "limit", {
+      limit_rps: rl.rps,
+      limit_burst: rl.burst,
+      limit_status: rl.status,
+      allow_ips: allow,
+      ...(rl.key === "api_key" ? { limit_key: "api_key" as const, limit_header: q.auth?.api_header } : rl.key === "header" ? { limit_key: "header" as const, limit_header: rl.key_header } : {}),
+    });
+  }
+  if (q.geo_ip?.enabled) at("guard-geo", "geo", { geo: { mode: q.geo_ip.mode === "allow" ? "allow" : "block", block_countries: q.geo_ip.block_countries ?? [], block_asn: q.geo_ip.block_asn ?? [], allow_ips: q.geo_ip.allow_ips ?? [] } });
+  if (q.waf?.enabled) {
+    const w = q.waf;
+    at("guard-firewall", "firewall", { waf: { mode: w.mode === "prevention" ? "prevention" : "detection", ruleset: w.ruleset, paranoia: w.paranoia, anomaly_threshold: w.anomaly_threshold, exclusions: w.exclusions ?? [] }, allow_ips: allow });
+  }
+  if (q.auth?.enabled) {
+    const a = q.auth;
+    at("guard-login", "login", {
+      auth: {
+        kind: (a.kind as ApiAuth["kind"]) || "basic",
+        realm: a.realm,
+        users: (a.users ?? []).map((u) => ({ name: u.name })),
+        api_header: a.api_header,
+        api_keys: (a.api_keys ?? []).map((k) => ({ ...k })),
+        jwt: a.jwt,
+        skip_paths: a.skip_paths ?? [],
+      },
+      has_login: !!a.users?.length,
+      allow_ips: allow,
+    });
+  }
+  if (q.cache?.enabled) {
+    const c = q.cache;
+    at("guard-cache", "cache", { cache_ttl_s: c.ttl_s, cache_max_kb: c.max_body_kb, cache_paths: c.paths?.length ? c.paths : undefined, cache_coalesce: c.coalesce || undefined, ...(q.auth?.enabled ? { state: "pass" as const } : {}) });
+  }
+  for (const k of ["sanitizer", "rate_limit", "geo_ip", "waf", "auth", "cache"] as const) if (q[k]) (q[k] as { enabled: boolean }).enabled = false;
+  const router = routerOf(d);
+  const taken = new Set(d.routes.nodes.map((n) => n.id));
+  for (const n of chain) {
+    const base = n.id;
+    for (let i = 2; taken.has(n.id); i++) n.id = `${base}-${i}`;
+    taken.add(n.id);
+  }
+  const edgeTaken = new Set(d.routes.edges.map((e) => e.id));
+  const edge = (from: string, to: string): ApiEdge => {
+    let id = `guard-e-${from}`;
+    for (let i = 2; edgeTaken.has(id); i++) id = `guard-e-${from}-${i}`;
+    edgeTaken.add(id);
+    return { id, from, to };
+  };
+  const head = frontOf(d)[0];
+  d.routes.edges.push(edge(chain[chain.length - 1].id, head ?? router.id));
+  for (let i = 0; i + 1 < chain.length; i++) d.routes.edges.push(edge(chain[i].id, chain[i + 1].id));
+  d.routes.nodes.push(...chain);
+  return d;
+}
+
+/** The step that hands requests to the router: cables leaving the router are drawn from it. */
+export const lastFront = (site: ApiDomain): string | undefined => frontOf(site).at(-1);
+
 /* ---------------- layout ---------------- */
 
 export const SITE_W = 250;
-const SITE_H = 118; // the site card: header, check cable, numbers (views.tsx)
+const SITE_H = 84; // the site card: header and numbers (views.tsx)
 const INNER_X = SITE_W + 70;
 const COL = 190;
 const ROW = 62;
@@ -189,6 +308,12 @@ export type TopoNodeData = {
   maxH?: number;
   /** a loose step, not part of any site yet */
   draft?: boolean;
+  /** a step in front of the router: every request of its site passes it */
+  front?: boolean;
+  /** a copy or a match further along: its two ways out, each with its own handle */
+  ways?: "copy" | "match";
+  /** how this step can be switched off, and what its being off means (offWays, offWord) */
+  off?: { ways: ApiStepState[]; cables?: { id: string; label: string }[]; word?: string };
   /** visitors: requests a second across every site on screen */
   rps?: number;
   site?: ApiDomain;
@@ -242,12 +367,15 @@ function depths(site: ApiDomain): Map<string, number> {
   const out = new Map<string, number>();
   const router = site.routes.nodes.find((n) => n.kind === "router");
   if (!router) return out;
-  const q: [string, number][] = [[router.id, 0]];
+  // Steps in front of the router come first, in their line; the routes after them.
+  const front = frontOf(site);
+  front.forEach((id, i) => out.set(id, i + 1));
+  const q: [string, number][] = [[router.id, front.length]];
   const visit = () => {
     while (q.length) {
       const [id, d] = q.shift()!;
       for (const e of site.routes.edges.filter((x) => x.from === id)) {
-        if (out.has(e.to)) continue;
+        if (out.has(e.to) || e.to === router.id) continue;
         out.set(e.to, d + 1);
         q.push([e.to, d + 1]);
       }
@@ -409,6 +537,7 @@ function layoutInner(state: ApiEdgeState, opts: Parameters<typeof layout>[1]): {
 
     // Route steps of an expanded site, in columns, centred on the site's row.
     if (ds) {
+      const frontIds = new Set(frontOf(s));
       const cols = new Map<number, string[]>();
       for (const [nid, d] of ds) {
         const n = s.routes.nodes.find((x) => x.id === nid);
@@ -423,7 +552,31 @@ function layoutInner(state: ApiEdgeState, opts: Parameters<typeof layout>[1]): {
             id: iid,
             type: "inner",
             position: placeAt(iid, { x: INNER_X + (d - 1) * COL, y: top }),
-            data: { role: "inner", inner: n, siteId: s.id, dim: fp ? dimmed(iid) : dimmed(id), hot: opts.selected === iid || opts.focus === iid, readOnly: opts.readOnly, warn: stepWarning(s, n) },
+            data: {
+              role: "inner",
+              inner: n,
+              siteId: s.id,
+              dim: fp ? dimmed(iid) : dimmed(id),
+              hot: opts.selected === iid || opts.focus === iid,
+              readOnly: opts.readOnly,
+              warn: stepWarning(s, n),
+              front: frontIds.has(nid),
+              ways: twoWay(s, n) ? (n.kind === "mirror" ? "copy" : "match") : undefined,
+              off: {
+                ways: offWays(s, n),
+                // a split or a balancer off: which cable everything takes
+                cables:
+                  n.kind === "splitter" || n.kind === "balance"
+                    ? s.routes.edges
+                        .filter((e) => e.from === n.id)
+                        .map((e) => {
+                          const t = s.routes.nodes.find((x) => x.id === e.to);
+                          return { id: e.id, label: `${t ? stepLabelShort(s, t) : e.to}${n.kind === "splitter" ? ` (${e.weight ?? 0}%)` : ""}` };
+                        })
+                    : undefined,
+                word: offWord(s, n) || undefined,
+              },
+            },
           });
         });
       }
@@ -498,10 +651,13 @@ function layoutInner(state: ApiEdgeState, opts: Parameters<typeof layout>[1]): {
       // The site's own route edges; the router is the site card, end steps are shared targets.
       const kinds = new Map(s.routes.nodes.map((n) => [n.id, n]));
       const router = s.routes.nodes.find((n) => n.kind === "router");
+      // With steps in front of the router, the routes fan out from the last of them.
+      const front = frontOf(s);
+      const fanOut = front.length ? `in:${s.id}:${front[front.length - 1]}` : `site:${s.id}`;
       const nodeId = (nid: string) => {
         const n = kinds.get(nid);
         if (!n) return null;
-        if (n.id === router?.id) return `site:${s.id}`;
+        if (n.id === router?.id) return fanOut;
         if (isEnd(n.kind)) {
           const k = targetKeyOf(s, n)!;
           return opts.visibleTargets.has(k) ? `t:${k}` : null;
@@ -513,21 +669,50 @@ function layoutInner(state: ApiEdgeState, opts: Parameters<typeof layout>[1]): {
       const guess = !!opts.whatIf?.size && s.routes.nodes.some((n) => isEnd(n.kind) && opts.whatIf!.has(targetKeyOf(s, n) ?? ""));
       const live = guess ? undefined : opts.edgeStats?.[s.id];
       const onTrail = opts.trail?.site === s.id ? new Set(opts.trail.edges.slice(0, opts.trail.upto ?? opts.trail.edges.length)) : null;
+      // Into the first step in front: from the site card, carrying all of the site's traffic.
+      if (front.length) {
+        const head = `in:${s.id}:${front[0]}`;
+        const on = !!onTrail || (fp ? fp.canvas.has(head) : opts.focus === `site:${s.id}`);
+        edges.push({
+          id: `front:${s.id}`,
+          source: `site:${s.id}`,
+          target: head,
+          type: "topo",
+          selectable: false,
+          reconnectable: false,
+          data: { rps: siteRps, err, idle: siteRps === 0, siteId: s.id, dim: opts.trail ? !onTrail : fp ? !on : dimmed(`site:${s.id}`), hot: on, trail: !!onTrail },
+        });
+      }
       for (const e of s.routes.edges) {
+        if (e.to === router?.id) continue; // the last step in front hands over to the router: drawn as the fan-out
         const from = nodeId(e.from);
         const to = nodeId(e.to);
         if (!from || !to) continue;
         const src = kinds.get(e.from);
         const dest = kinds.get(e.to);
-        const shadow = src?.kind === "mirror";
+        const shadow = isCopyCable(s, e); // dashed: a copy; a copy's way on is a plain cable
         // Real numbers when the edge reports this cable; otherwise the site's traffic times its share.
         const st = live?.[e.id];
         const r = st ? st.rps : siteRps * (share.get(e.to) ?? 0);
         const eErr = st ? st.error_pct : err;
         // A failover's cables are its order: main, then backups.
         const order = src?.kind === "failover" ? s.routes.edges.filter((x) => x.from === src.id).indexOf(e) : -1;
+        // A match further along says which cable is which.
+        const rule = src?.kind === "condition" ? src.rules?.find((r) => r.id === e.branch) : undefined;
+        const branchWord =
+          src?.kind === "condition"
+            ? rule
+              ? ruleName(src, rule)
+              : "otherwise"
+            : src && src.kind === "match" && twoWay(s, src)
+              ? e.branch === "else"
+                ? "otherwise"
+                : "if matches"
+              : src?.kind === "mirror" && twoWay(s, src) && e.branch === "copy"
+                ? "copy"
+                : "";
         const parts = [
-          src?.kind === "splitter" ? `${e.weight ?? 0}%` : order === 0 ? "main" : order > 0 ? `backup ${order}` : "",
+          src?.kind === "splitter" ? `${e.weight ?? 0}%` : order === 0 ? "main" : order > 0 ? `backup ${order}` : branchWord,
           r > 0 ? `${guess ? "≈ " : ""}${fmtRate(r)}` : "",
           eErr >= 5 ? `${eErr.toFixed(0)}% err` : "",
         ].filter(Boolean);
@@ -552,6 +737,7 @@ function layoutInner(state: ApiEdgeState, opts: Parameters<typeof layout>[1]): {
         edges.push({
           id: `x:${s.id}:${e.id}`,
           source: from,
+          sourceHandle: src?.kind === "condition" ? e.branch : src && twoWay(s, src) ? handleOf(src, e) : undefined,
           target: to,
           type: "topo",
           reconnectable: !opts.readOnly && !!src && forwards(src.kind) ? "target" : false,
@@ -713,12 +899,33 @@ export function focusPath(sites: ApiDomain[], focus: string | null | undefined):
 /** What is wrong with a step, worth saying on the map itself. */
 function stepWarning(site: ApiDomain, n: ApiNode): string | undefined {
   const outs = site.routes.edges.filter((e) => e.from === n.id);
-  if (n.kind !== "router" && !site.routes.edges.some((e) => e.to === n.id)) return "not connected: draw a cable to it";
+  if (n.kind !== "router" && !site.routes.edges.some((e) => e.to === n.id) && !frontOf(site).includes(n.id)) return "not connected: draw a cable to it";
   if (n.kind === "maintenance") return outs.length ? undefined : "everyone sees the page";
+  // A copy or a match further along needs both of its cables.
+  if (twoWay(site, n) && outs.length) {
+    const plain = outs.some((e) => !e.branch);
+    const other = outs.some((e) => !!e.branch);
+    if (n.kind === "mirror" && !plain) return "requests stop here: add the way on";
+    if (n.kind === "mirror" && !other) return "add the copy cable";
+    if (n.kind === "match" && !plain) return "add where matches go";
+    if (n.kind === "match" && !other) return "everything goes this way: add one for the rest";
+  }
   if (forwards(n.kind) && n.kind !== "router" && outs.length === 0) return n.kind === "mirror" ? "copies to nothing" : "sends nowhere";
   if (n.kind === "failover" && outs.length === 1) return "add a backup cable";
   if (n.kind === "balance" && outs.length === 1) return "add a second cable";
-  if (n.kind === "login" && !n.has_login && !n.login_password) return "set a password";
+  if (n.kind === "login" && n.auth) {
+    if (n.auth.kind === "basic" && !n.auth.users.length) return "add a person";
+    if (n.auth.kind === "api_key" && !n.auth.api_keys.length) return "make a key";
+    if (n.auth.kind === "jwt" && !n.auth.jwt?.jwks_url) return "add the JWKS URL";
+  } else if (n.kind === "login" && !n.has_login && !n.login_password) return "set a password";
+  if (n.kind === "geo" && n.geo?.mode === "allow" && !n.geo.block_countries.length) return "lets nobody in: list countries";
+  if (n.kind === "condition") {
+    if (!n.rules?.length) return "add a rule";
+    const lost = n.rules.find((r) => !r.state && !outs.some((e) => e.branch === r.id));
+    if (lost) return `${ruleName(n, lost)} goes nowhere: draw its cable`;
+    if (!outs.some((e) => e.branch === "else")) return "the rest go nowhere: draw the else cable";
+    return undefined;
+  }
   if (n.kind === "rewrite") {
     const miss = rewriteMiss(site, n);
     if (miss) return `never sees ${miss.strip}`;
@@ -861,32 +1068,53 @@ function shareMap(site: ApiDomain, down?: Set<string>): Map<string, number> {
   const nodes = new Map(site.routes.nodes.map((n) => [n.id, n]));
   const router = site.routes.nodes.find((n) => n.kind === "router");
   if (!router) return m;
+  // A destination pretended down, or switched off: a split or a balancer leaves it out.
   const isDown = (id: string) => {
     const n = nodes.get(id);
-    return !!down?.size && !!n && isEnd(n.kind) && down.has(targetKeyOf(site, n) ?? "");
+    return !!n && (n.state === "block" || (isEnd(n.kind) && (!!n.state || (!!down?.size && down.has(targetKeyOf(site, n) ?? "")))));
   };
   const go = (id: string, share: number, depth: number) => {
     if (depth > 32) return;
     m.set(id, Math.min(1, (m.get(id) ?? 0) + share));
     const n = nodes.get(id)!;
     const outs = site.routes.edges.filter((x) => x.from === id);
+    // Switched off: nothing goes on (block), or everything takes one cable (pass).
+    if (n.kind !== "router" && n.state === "block") return;
+    if (n.kind !== "router" && n.state === "pass") {
+      const way = passWay(site, n);
+      for (const e of outs) go(e.to, e === way ? share : 0, depth + 1);
+      return;
+    }
+    if (n.kind === "condition") {
+      // Which rule a request fits is only known on the edge: the rules' cables are drawn idle.
+      for (const e of outs) go(e.to, e.branch === "else" ? share : 0, depth + 1);
+      return;
+    }
     const upWeight = n.kind === "splitter" ? outs.filter((e) => !isDown(e.to)).reduce((a, e) => a + (e.weight ?? 0), 0) : 0;
     // Failover: the first cable whose end is up takes it all. Balance: the ones up share it.
     const live = outs.filter((e) => !isDown(e.to));
     const firstUp = live[0]?.id;
+    const mid = twoWay(site, n);
     for (const e of outs) {
-      // Only requests that carry the header take a match branch: unknown, so drawn idle.
-      const into = nodes.get(e.to)?.kind;
+      // Only requests that carry the header take a match branch: unknown, so drawn idle. Further
+      // along a route, a match's else cable and a copy's way on carry what came in.
+      const intoMatchOffRouter = nodes.get(e.to)?.kind === "match" && n.kind === "router";
       const next =
-        into === "match" || n.kind === "match" || n.kind === "maintenance"
+        intoMatchOffRouter || n.kind === "maintenance"
           ? 0
-          : n.kind === "splitter"
-            ? isDown(e.to) || upWeight === 0
-              ? 0
-              : share * ((e.weight ?? 0) / upWeight)
-            : n.kind === "mirror"
-              ? share * ((n.sample_rate_pct ?? 0) / 100)
-              : n.kind === "failover"
+          : n.kind === "match"
+            ? mid && (e.branch === "else" || outs.length === 1)
+              ? share
+              : 0
+            : n.kind === "splitter"
+              ? isDown(e.to) || upWeight === 0
+                ? 0
+                : share * ((e.weight ?? 0) / upWeight)
+              : n.kind === "mirror"
+                ? mid && e.branch !== "copy"
+                  ? share
+                  : share * ((n.sample_rate_pct ?? 0) / 100)
+                : n.kind === "failover"
                 ? e.id === firstUp
                   ? share
                   : 0
@@ -898,6 +1126,8 @@ function shareMap(site: ApiDomain, down?: Set<string>): Map<string, number> {
       go(e.to, next, depth + 1);
     }
   };
+  // Every request passes the steps in front of the router.
+  for (const id of frontOf(site)) m.set(id, 1);
   go(router.id, 1, 0);
   return m;
 }
@@ -968,14 +1198,31 @@ export function connect(site: ApiDomain, t: Target): { site: ApiDomain } | { err
   return { error: `${site.host} has a custom route here. Open its routes to connect ${t.label}.` };
 }
 
-/** Stop sending a site's traffic to a target; tidy splits and steps left with nothing to do. */
+/**
+ * Stop sending a site's traffic to a target: its cables there go, and nothing else. The steps
+ * that sent there stay, waiting for a new cable (the map says they send nowhere).
+ */
 export function disconnect(site: ApiDomain, targetKey: string): ApiDomain {
   const d = clone(site);
-  const drop = new Set(d.routes.nodes.filter((n) => isEnd(n.kind) && targetKeyOf(d, n) === targetKey).map((n) => n.id));
-  const touched = new Set(d.routes.edges.filter((e) => drop.has(e.to)).map((e) => e.from));
-  d.routes.nodes = d.routes.nodes.filter((n) => !drop.has(n.id));
-  d.routes.edges = d.routes.edges.filter((e) => !drop.has(e.to));
-  return tidy(d, touched);
+  const ends = new Set(d.routes.nodes.filter((n) => isEnd(n.kind) && targetKeyOf(d, n) === targetKey).map((n) => n.id));
+  d.routes.edges = d.routes.edges.filter((e) => !ends.has(e.to));
+  dropUnusedServiceEnds(d, ends);
+  rebalance(d);
+  return d;
+}
+
+/**
+ * Of these ends, those that point at a registered service and that nothing reaches any more
+ * leave the routes: the service itself stays on the map, shared, so nothing visible goes. Every
+ * other end (an address, a tunnel, a fixed answer, a redirect) stays, not connected.
+ */
+function dropUnusedServiceEnds(d: ApiDomain, ids: Iterable<string>) {
+  const gone = new Set<string>();
+  for (const id of ids) {
+    const n = d.routes.nodes.find((x) => x.id === id);
+    if (n?.kind === "upstream" && n.service_id && !d.routes.edges.some((e) => e.to === id || e.from === id)) gone.add(id);
+  }
+  if (gone.size) d.routes.nodes = d.routes.nodes.filter((n) => !gone.has(n.id));
 }
 
 /* ---------------- route steps, edited on the main map ---------------- */
@@ -998,9 +1245,17 @@ export type StepKind =
   | "login"
   | "cache"
   | "maintenance"
-  | "waitroom";
+  | "waitroom"
+  | "firewall"
+  | "geo"
+  | "clean"
+  | "condition";
 
 export const stepDefaults: Record<StepKind, Partial<ApiNode>> = {
+  condition: { rules: [{ id: "r1", match: [], steps: [] }] },
+  firewall: { waf: { mode: "prevention", ruleset: "owasp-crs-v4", paranoia: 1, anomaly_threshold: 5, exclusions: [] } },
+  geo: { geo: { mode: "block", block_countries: [], block_asn: [], allow_ips: [] } },
+  clean: { masking: { mask_pii: true, mask_cards: true, mask_tokens: true } },
   body_rewrite: { body_rules: [] },
   tunnel: { tunnel_id: "tun_dev" },
   splitter: {},
@@ -1015,7 +1270,7 @@ export const stepDefaults: Record<StepKind, Partial<ApiNode>> = {
   balance: { balance: "round_robin" },
   retry: { retries: 2, timeout_ms: 5000 },
   limit: { limit_rps: 5, limit_burst: 10 },
-  login: { login_user: "admin" },
+  login: { auth: { kind: "basic", realm: "Restricted", users: [], api_header: "X-API-Key", api_keys: [], skip_paths: [] } },
   cache: { cache_ttl_s: 300 },
   maintenance: { mock_body: "We are doing some maintenance and will be back shortly.", allow_ips: [] },
   waitroom: { max_active: 200 },
@@ -1035,11 +1290,15 @@ export const stepWord: Record<StepKind, string> = {
   failover: "a failover",
   balance: "a load balancer",
   retry: "a retry",
-  limit: "a route rate limit",
-  login: "a route login",
-  cache: "a route cache",
+  limit: "a rate limit",
+  login: "a login",
+  cache: "a cache",
   maintenance: "a maintenance page",
   waitroom: "a waiting room",
+  firewall: "a firewall",
+  geo: "a countries step",
+  clean: "a clean-errors step",
+  condition: "a condition",
 };
 
 /**
@@ -1069,9 +1328,17 @@ export type StepChoice =
   | "login"
   | "cache"
   | "maintenance"
-  | "waitroom";
+  | "waitroom"
+  | "firewall"
+  | "geo"
+  | "clean"
+  | "condition";
 
 export const stepChoices: Record<StepChoice, { kind: StepKind; props: Partial<ApiNode> }> = {
+  condition: { kind: "condition", props: {} },
+  firewall: { kind: "firewall", props: {} },
+  geo: { kind: "geo", props: {} },
+  clean: { kind: "clean", props: {} },
   splitter: { kind: "splitter", props: {} },
   match: { kind: "match", props: { match_on: "header", header: "X-Dev-Route", value: "dev" } },
   match_path: { kind: "match", props: { match_on: "path", header: undefined, value: "/api" } },
@@ -1167,9 +1434,27 @@ export function stepLabel(n: ApiNode): string {
     case "retry":
       return `Retry ×${n.retries ?? 0}`;
     case "limit":
-      return `Limit ${n.limit_rps ?? 0}/s`;
-    case "login":
-      return `Login · ${n.login_user ?? ""}`;
+      return `Limit ${n.limit_rps ?? 0}/s${n.limit_key === "api_key" ? " per key" : n.limit_key === "header" ? ` per ${n.limit_header ?? "header"}` : ""}`;
+    case "login": {
+      const a = n.auth;
+      if (!a) return `Login · ${n.login_user ?? ""}`;
+      if (a.kind === "api_key") return `Login · ${a.api_keys.length} ${a.api_keys.length === 1 ? "key" : "keys"}`;
+      if (a.kind === "jwt") return "Login · JWT";
+      return `Login · ${a.users.length === 1 ? a.users[0].name : `${a.users.length} people`}`;
+    }
+    case "firewall":
+      return `Firewall · ${n.waf?.mode === "detection" ? "watching" : "blocking"}`;
+    case "geo": {
+      const cs = n.geo?.block_countries ?? [];
+      const list = cs.length > 3 ? `${cs.slice(0, 3).join(", ")} +${cs.length - 3}` : cs.join(", ");
+      return n.geo?.mode === "allow" ? `Only ${list || "…"}` : cs.length || n.geo?.block_asn.length ? `Not ${list || `${n.geo?.block_asn.length} networks`}` : "Countries";
+    }
+    case "clean":
+      return "Clean errors";
+    case "condition": {
+      const k = n.rules?.length ?? 0;
+      return `Condition · ${k} ${k === 1 ? "rule" : "rules"}`;
+    }
     case "cache":
       return `Cache ${ttlText(n.cache_ttl_s ?? 0)}`;
     case "maintenance":
@@ -1186,6 +1471,7 @@ export type StepFamily = "route" | "share" | "change" | "guard" | "fault" | "ans
 export function stepFamily(kind: ApiNode["kind"]): StepFamily {
   switch (kind) {
     case "match":
+    case "condition":
       return "route";
     case "splitter":
     case "balance":
@@ -1202,6 +1488,9 @@ export function stepFamily(kind: ApiNode["kind"]): StepFamily {
     case "cache":
     case "waitroom":
     case "maintenance":
+    case "firewall":
+    case "geo":
+    case "clean":
       return "guard";
     case "chaos":
       return "fault";
@@ -1211,7 +1500,71 @@ export function stepFamily(kind: ApiNode["kind"]): StepFamily {
 }
 
 /** Steps put in front of the everyday route when added (they pass traffic on). */
-const inFront: StepKind[] = ["splitter", "chaos", "rewrite", "headers", "body_rewrite", "failover", "balance", "retry", "limit", "login", "cache", "maintenance", "waitroom"];
+const inFront: StepKind[] = ["splitter", "chaos", "rewrite", "headers", "body_rewrite", "failover", "balance", "retry", "limit", "login", "cache", "maintenance", "waitroom", "firewall", "geo", "clean", "condition"];
+/** Steps added from a site's menu in front of the router, for every request of the site. */
+const siteWide: StepKind[] = ["limit", "login", "cache", "firewall", "geo", "clean"];
+export const isSiteWide = (k: StepKind) => siteWide.includes(k);
+/** One-way steps: one cable out; only these may stand in front of the router (validate.go oneWay). */
+export const oneWay = (k: ApiNode["kind"]) =>
+  ["chaos", "rewrite", "headers", "body_rewrite", "retry", "limit", "login", "cache", "maintenance", "waitroom", "firewall", "geo", "clean"].includes(k);
+
+/**
+ * How a step can be switched off, as the edge does it (steps.go, passBy and switchedOff):
+ * "pass" lets requests through as if it weren't there, "block" stops them with 503. Some have
+ * one way only: a copy straight off the router is not on the request's way (off: no copies),
+ * a maintenance page off is just no page, an end has nothing after it to pass to.
+ */
+export function offWays(site: ApiDomain, n: ApiNode): ApiStepState[] {
+  if (isEnd(n.kind)) return ["block"];
+  if (n.kind === "maintenance") return ["pass"];
+  if (n.kind === "mirror" && offRouter(site, n.id)) return ["pass"];
+  return ["pass", "block"];
+}
+
+/** What "off" means for one step, in a few words, for its caption on the map. */
+export function offWord(site: ApiDomain, n: ApiNode): string {
+  if (n.state === "block") return isEnd(n.kind) ? "off · gets nothing" : "off · stops traffic";
+  if (n.state !== "pass") return "";
+  if (n.kind === "mirror") return "off · no copies";
+  if (n.kind === "maintenance") return "off · no page";
+  if (n.kind === "condition") return "off · all take else";
+  if (n.kind === "match") return "off · matches nothing";
+  if (n.kind === "splitter" || n.kind === "balance") {
+    const to = passCable(site, n);
+    const t = to && site.routes.nodes.find((x) => x.id === to.to);
+    return t ? `off · all to ${stepLabelShort(site, t)}` : "off · lets traffic through";
+  }
+  return "off · lets traffic through";
+}
+
+/**
+ * The one cable everything takes past a step switched off and passing (steps.go, passBy);
+ * undefined when nothing goes on (a copy straight off the router: it only stops copying).
+ */
+export function passWay(site: ApiDomain, n: ApiNode): ApiEdge | undefined {
+  const outs = site.routes.edges.filter((e) => e.from === n.id);
+  switch (n.kind) {
+    case "match":
+      return outs.find((e) => e.branch === "else") ?? outs[0];
+    case "condition":
+      return outs.find((e) => e.branch === "else");
+    case "mirror":
+      return offRouter(site, n.id) ? undefined : outs.find((e) => !e.branch);
+    case "splitter":
+    case "balance":
+      return passCable(site, n);
+  }
+  return outs[0];
+}
+
+/** The cable a split or a balancer switched off (passing) sends everything down. */
+export function passCable(site: ApiDomain, n: ApiNode): ApiEdge | undefined {
+  const outs = site.routes.edges.filter((e) => e.from === n.id);
+  return outs.find((e) => e.id === n.pass_to) ?? (n.kind === "splitter" ? [...outs].sort((a, b) => (b.weight ?? 0) - (a.weight ?? 0))[0] : outs[0]);
+}
+
+const stepLabelShort = (site: ApiDomain, n: ApiNode) =>
+  n.kind === "upstream" ? (n.service_id ?? strip(n.address ?? "").split("/")[0]) : n.kind === "tunnel" ? (n.tunnel_id ?? "tunnel") : stepLabel(n);
 /** Steps with several cables out, every one a way the request can go. */
 export const manyOut = (k: ApiNode["kind"]) => k === "splitter" || k === "failover" || k === "balance";
 
@@ -1230,6 +1583,16 @@ export interface Draft {
 export function newDraft(choice: StepChoice): Draft {
   const { kind, props } = stepChoices[choice];
   return { id: uid("draft"), kind, props: { ...stepDefaults[kind], ...props }, outs: [] };
+}
+
+/** A step's settings without what makes it this step on the map (its id, kind and place): a loose step's props. */
+export function propsOf(n: ApiNode): Partial<ApiNode> {
+  const p: Partial<ApiNode> = { ...n };
+  delete p.id;
+  delete p.kind;
+  delete p.x;
+  delete p.y;
+  return p;
 }
 
 /** The route node a draft becomes, for showing and editing it like any other step. */
@@ -1297,12 +1660,23 @@ export function addStep(site: ApiDomain, choice: StepChoice): { site: ApiDomain;
   const x = Math.max(0, ...d.routes.nodes.map((n) => n.x)) + 240;
   const node: ApiNode = { id: uid(kind === "splitter" ? "split" : kind), kind, x, y: router.y, ...stepDefaults[kind], ...props };
 
+  // A rate limit, a login, a cache, a firewall, countries, cleaning errors: for the whole site,
+  // at the end of the line in front of the router (what is already there runs first).
+  if (siteWide.includes(kind)) {
+    d.routes.nodes.push(node);
+    const into = d.routes.edges.find((e) => e.to === router.id);
+    if (into) into.to = node.id;
+    d.routes.edges.push({ id: uid("e"), from: node.id, to: router.id });
+    return { site: d, nodeId: node.id };
+  }
+
   if (inFront.includes(kind)) {
     if (main?.n.kind === kind && manyOut(kind)) return { error: `${site.host} already has ${stepWord[kind]} up front. Drag a cable from it to add a branch.` };
     d.routes.nodes.push(node);
     if (main) {
       main.e.to = node.id;
-      d.routes.edges.push({ id: uid("e"), from: node.id, to: main.n.id, weight: kind === "splitter" ? 100 : undefined });
+      // What went on before is the condition's "else": the rest keep going there.
+      d.routes.edges.push({ id: uid("e"), from: node.id, to: main.n.id, weight: kind === "splitter" ? 100 : undefined, ...(kind === "condition" ? { branch: "else" } : {}) });
     } else d.routes.edges.push({ id: uid("e"), from: router.id, to: node.id });
     return { site: d, nodeId: node.id };
   }
@@ -1325,10 +1699,11 @@ export function addStep(site: ApiDomain, choice: StepChoice): { site: ApiDomain;
     case "redirect":
       d.routes.nodes.push(node);
       if (main) {
-        // The old everyday route stays only if something else still uses it.
+        // It takes everyday traffic; the old route stays on the map, not connected.
         d.routes.edges = d.routes.edges.filter((e) => e !== main.e);
         d.routes.edges.push({ id: uid("e"), from: router.id, to: node.id });
-        return { site: dropOrphans(d, new Set([main.n.id])), nodeId: node.id };
+        dropUnusedServiceEnds(d, [main.n.id]);
+        return { site: d, nodeId: node.id };
       }
       d.routes.edges.push({ id: uid("e"), from: router.id, to: node.id });
       return { site: d, nodeId: node.id };
@@ -1341,34 +1716,258 @@ export function addStep(site: ApiDomain, choice: StepChoice): { site: ApiDomain;
 
 export function updateStep(site: ApiDomain, nodeId: string, patch: Partial<ApiNode>): ApiDomain {
   const d = clone(site);
-  d.routes.nodes = d.routes.nodes.map((n) => (n.id === nodeId ? { ...n, ...patch } : n));
+  const edit = (ns: ApiNode[]): ApiNode[] =>
+    ns.map((n) => {
+      const m = n.id === nodeId ? { ...n, ...patch } : n;
+      return m.rules ? { ...m, rules: m.rules.map((r) => ({ ...r, match: edit(r.match), steps: edit(r.steps) })) } : m;
+    });
+  d.routes.nodes = edit(d.routes.nodes);
   return d;
 }
 
-/** Take a step out. A step with one way in and one way out is bridged, so traffic keeps flowing. */
+/* ---------------- a condition: rules, each with its own cable ---------------- */
+
+/** Where a step sits inside a condition: which rule, and whether it is what the rule checks or what it does. */
+export type Part = "match" | "steps";
+/** Which part of a rule a step goes in: match steps are what it checks; one-way steps what it does. */
+export const partFor = (k: ApiNode["kind"]): Part | null => (k === "match" ? "match" : oneWay(k) ? "steps" : null);
+
+/** Every step of a site, those inside conditions too, with the condition and rule each is in. */
+export function eachStep(site: ApiDomain): { node: ApiNode; parent?: ApiNode; rule?: ApiRule; part?: Part }[] {
+  const out: { node: ApiNode; parent?: ApiNode; rule?: ApiRule; part?: Part }[] = [];
+  for (const n of site.routes.nodes) {
+    out.push({ node: n });
+    for (const r of n.rules ?? []) {
+      for (const m of r.match) out.push({ node: m, parent: n, rule: r, part: "match" });
+      for (const s of r.steps) out.push({ node: s, parent: n, rule: r, part: "steps" });
+    }
+  }
+  return out;
+}
+
+/** A step by id, wherever it is: on the routes or inside a condition's rule. */
+export const findStep = (site: ApiDomain, id: string) => eachStep(site).find((x) => x.node.id === id);
+
+/** Take a step out of the rule it is in. */
+function pluck(d: ApiDomain, id: string): ApiNode | undefined {
+  const at = findStep(d, id);
+  if (!at?.rule || !at.part) return undefined;
+  const list = at.rule[at.part];
+  list.splice(list.indexOf(at.node), 1);
+  return at.node;
+}
+
+const ruleOf = (d: ApiDomain, condId: string, ruleId: string) => findStep(d, condId)?.node.rules?.find((r) => r.id === ruleId);
+
+/**
+ * Put a step into one of a condition's rules, at position `index` of its part: a match step
+ * becomes something the rule checks, a one-way step something it does. A step from the routes
+ * leaves its place there the way removing it does (bridged, so traffic keeps flowing); one in
+ * another rule moves.
+ */
+export function putInside(site: ApiDomain, condId: string, ruleId: string, stepId: string, index?: number): { site: ApiDomain } | { error: string } {
+  if (condId === stepId) return { error: "A condition can't go inside itself." };
+  const at = findStep(site, stepId);
+  if (!at) return { error: "That step is gone." };
+  const part = partFor(at.node.kind);
+  if (!part) return { error: notInRule(at.node.kind) };
+  let d = clone(site);
+  let node: ApiNode | undefined;
+  let from: { rule: string; index: number } | undefined;
+  if (at.rule) {
+    from = { rule: at.rule.id, index: at.rule[at.part!].findIndex((x) => x.id === stepId) };
+    node = pluck(d, stepId);
+  } else {
+    node = JSON.parse(JSON.stringify(at.node)) as ApiNode;
+    d = removeStep(d, stepId);
+  }
+  const rule = ruleOf(d, condId, ruleId);
+  if (!node || !rule) return { error: "That rule is gone." };
+  const list = rule[part];
+  let i = index ?? list.length;
+  // Moving down within the same list: the gap it left shifts the place by one.
+  if (from && from.rule === ruleId && at.parent?.id === condId && from.index < i) i -= 1;
+  list.splice(Math.max(0, Math.min(i, list.length)), 0, node);
+  return { site: d };
+}
+
+const notInRule = (k: ApiNode["kind"]) =>
+  `${stepWord[k as StepKind] ?? "That step"} can't go in a rule: a rule checks match steps (a path, a header, a country…) and does steps with one way on (headers, a limit, a login…). Its cable is where it goes.`;
+
+/** A step from inside a condition back on the routes, not connected yet. */
+export function takeOut(site: ApiDomain, stepId: string): { site: ApiDomain } | { error: string } {
+  const d = clone(site);
+  const node = pluck(d, stepId);
+  if (!node) return { error: "That step is not inside a condition." };
+  d.routes.nodes.push(node);
+  return { site: d };
+}
+
+/** Put a step (one that belongs nowhere now) into a condition's rule, in the part its kind goes in. */
+export function insertStep(site: ApiDomain, condId: string, ruleId: string, node: ApiNode, index?: number): { site: ApiDomain } | { error: string } {
+  const part = partFor(node.kind);
+  if (!part) return { error: notInRule(node.kind) };
+  const d = clone(site);
+  const rule = ruleOf(d, condId, ruleId);
+  if (!rule) return { error: "That rule is gone." };
+  rule[part].splice(Math.max(0, Math.min(index ?? rule[part].length, rule[part].length)), 0, node);
+  return { site: d };
+}
+
+/** A new step, made straight inside a rule (its "+" buttons). */
+export function newInside(site: ApiDomain, condId: string, ruleId: string, choice: StepChoice): { site: ApiDomain } | { error: string } {
+  const { kind, props } = stepChoices[choice];
+  return insertStep(site, condId, ruleId, { id: uid(kind), kind, x: 0, y: 0, ...stepDefaults[kind], ...props });
+}
+
+/** A new, empty rule at the bottom of a condition (above "else"). */
+export function addRule(site: ApiDomain, condId: string): ApiDomain {
+  const d = clone(site);
+  const c = findStep(d, condId)?.node;
+  if (!c) return d;
+  const taken = new Set((c.rules ?? []).map((r) => r.id));
+  let i = (c.rules?.length ?? 0) + 1;
+  while (taken.has(`r${i}`)) i++;
+  c.rules = [...(c.rules ?? []), { id: `r${i}`, match: [], steps: [] }];
+  return d;
+}
+
+/** Take a rule out of a condition, with what is in it; its cable goes too (what it led to stays). */
+export function removeRule(site: ApiDomain, condId: string, ruleId: string): ApiDomain {
+  const d = clone(site);
+  const c = findStep(d, condId)?.node;
+  if (!c?.rules) return d;
+  c.rules = c.rules.filter((r) => r.id !== ruleId);
+  const cut = d.routes.edges.filter((e) => e.from === condId && e.branch === ruleId).map((e) => e.to);
+  d.routes.edges = d.routes.edges.filter((e) => !(e.from === condId && e.branch === ruleId));
+  dropUnusedServiceEnds(d, cut);
+  return d;
+}
+
+/** Move a rule up or down: rules are tried top to bottom. */
+export function moveRule(site: ApiDomain, condId: string, ruleId: string, to: number): ApiDomain {
+  const d = clone(site);
+  const c = findStep(d, condId)?.node;
+  if (!c?.rules) return d;
+  const from = c.rules.findIndex((r) => r.id === ruleId);
+  if (from < 0) return d;
+  const [r] = c.rules.splice(from, 1);
+  c.rules.splice(Math.max(0, Math.min(to > from ? to - 1 : to, c.rules.length)), 0, r);
+  return d;
+}
+
+/** Change one rule (its name, or switch it off). */
+export function updateRule(site: ApiDomain, condId: string, ruleId: string, patch: Partial<ApiRule>): ApiDomain {
+  const d = clone(site);
+  const r = ruleOf(d, condId, ruleId);
+  if (r) Object.assign(r, patch);
+  if (r && !r.state) delete r.state;
+  return d;
+}
+
+/** What a rule is called on the map: its name, or "Rule 2". */
+export const ruleName = (c: ApiNode, r: ApiRule) => r.name || `Rule ${(c.rules ?? []).indexOf(r) + 1}`;
+
+/** Take a step out of a site for good (to move it elsewhere): bridged on the routes, or plucked from a condition. */
+export function detachStep(site: ApiDomain, id: string): { site: ApiDomain; node: ApiNode } | null {
+  const at = findStep(site, id);
+  if (!at || at.node.kind === "router") return null;
+  return { site: removeStep(site, id), node: JSON.parse(JSON.stringify(at.node)) as ApiNode };
+}
+
+/* ---------------- a match or a copy, off the router or further along ---------------- */
+
+/** A step hanging straight off the site's router: a match there is tried first, a copy there copies everything. */
+export function offRouter(d: ApiDomain, id: string): boolean {
+  const r = d.routes.nodes.find((n) => n.kind === "router");
+  return !!r && d.routes.edges.some((e) => e.from === r.id && e.to === id);
+}
+
+/** A match or a copy further along a route: it has two cables (engine: steps.go, matchStep/mirrorStep). */
+export function twoWay(d: ApiDomain, n: ApiNode): boolean {
+  return (n.kind === "match" || n.kind === "mirror") && !offRouter(d, n.id);
+}
+
+/** Where a cable of a copy or a match further along leaves it: a copy's "copy" or "on", a match's "yes" or "else". */
+export type WayHandle = "copy" | "on" | "yes" | "else";
+export function handleOf(n: ApiNode, e: ApiEdge): WayHandle {
+  if (n.kind === "mirror") return e.branch === "copy" ? "copy" : "on";
+  return e.branch === "else" ? "else" : "yes";
+}
+const branchOfHandle = (h: WayHandle): ApiEdge["branch"] => (h === "copy" ? "copy" : h === "else" ? "else" : undefined);
+
+/** The cable that carries a shadow copy's copy: its "copy" cable, or its only cable off the router. */
+export function isCopyCable(d: ApiDomain, e: ApiEdge): boolean {
+  const f = d.routes.nodes.find((n) => n.id === e.from);
+  return f?.kind === "mirror" && (e.branch === "copy" || offRouter(d, f.id));
+}
+
+const copyable = (n?: ApiNode) => n?.kind === "upstream" || n?.kind === "tunnel";
+
+/** Switch a step on (""), or off: "pass" lets requests through as if it weren't there, "block" stops them. */
+export function setStepState(site: ApiDomain, nodeId: string, state: ApiStepState): ApiDomain {
+  const d = clone(site);
+  const n = findStep(d, nodeId)?.node;
+  if (n) {
+    if (state) n.state = state;
+    else delete n.state;
+  }
+  return d;
+}
+
+/** Ends can only be switched off by blocking: there is nothing after them to pass requests on to. */
+export const canPass = (k: ApiNode["kind"]) => !isEnd(k) && k !== "router";
+
+/**
+ * Take one step out, and only that step: everything after it stays on the map. A step with one
+ * way in and one way on is bridged, so traffic keeps flowing (a copy or a match further along
+ * is bridged through its usual way on: a copy's plain cable, a match's "otherwise").
+ */
 export function removeStep(site: ApiDomain, nodeId: string): ApiDomain {
   const d = clone(site);
+  if (pluck(d, nodeId)) return d; // a step inside a condition: just that step
   const n = d.routes.nodes.find((x) => x.id === nodeId);
   if (!n || n.kind === "router") return d;
   const ins = d.routes.edges.filter((e) => e.to === nodeId);
   const outs = d.routes.edges.filter((e) => e.from === nodeId);
-  const touched = new Set(ins.map((e) => e.from));
-  if (inFront.includes(n.kind as StepKind) && outs.length === 1 && ins.length === 1) {
-    ins[0].to = outs[0].to;
-    d.routes.edges = d.routes.edges.filter((e) => e !== outs[0]);
-  } else {
-    d.routes.edges = d.routes.edges.filter((e) => e.to !== nodeId && e.from !== nodeId);
-  }
+  const usual = n.kind === "condition"
+    ? outs.find((e) => e.branch === "else")
+    : twoWay(d, n)
+    ? n.kind === "mirror"
+      ? outs.find((e) => !e.branch)
+      : (outs.find((e) => e.branch === "else") ?? (outs.length === 1 ? outs[0] : undefined))
+    : outs.length === 1 && !manyOut(n.kind) && n.kind !== "mirror" && n.kind !== "match"
+      ? outs[0]
+      : undefined;
+  if (usual && ins.length === 1) ins[0].to = usual.to;
+  else d.routes.edges = d.routes.edges.filter((e) => e.to !== nodeId);
+  const after = outs.map((e) => e.to);
+  d.routes.edges = d.routes.edges.filter((e) => e.from !== nodeId);
   d.routes.nodes = d.routes.nodes.filter((x) => x.id !== nodeId);
-  return tidy(d, touched);
+  dropUnusedServiceEnds(d, after);
+  rebalance(d);
+  return d;
 }
 
 /**
  * Draw a cable inside a site: from the router or a step to another step of the same site or
- * to a shared target. A split gains a branch; the router behaves as connect(); a single-way
- * step (match, copy, fault) is re-pointed.
+ * to a shared target. It never takes a step away, and never joins two routes into one:
+ *
+ * - from the router (or the last step in front of it): as connect(); a match or a copy
+ *   branches off beside the everyday route
+ * - from a split, a failover or a balance: one more branch
+ * - from a copy or a match further along: from one of its two handles (`handle`), that cable;
+ *   the one it had there is cut
+ * - from a one-way step that already sends somewhere: the new cable takes the old one's place;
+ *   what the old one led to stays on the map, not connected
  */
-export function wire(site: ApiDomain, fromId: string, to: { nodeId: string } | { target: Target }): { site: ApiDomain } | { error: string } {
+export function wire(site: ApiDomain, fromId: string, to: { nodeId: string } | { target: Target }, handle?: string | null): { site: ApiDomain } | { error: string } {
+  // From the step that hands requests to the router: a cable out of the router.
+  const into = site.routes.edges.find((e) => e.from === fromId && site.routes.nodes.find((n) => n.id === e.to)?.kind === "router");
+  if (into) {
+    if (fromId !== lastFront(site)) return { error: "This step is in front of every route. Drag from the last step in front to add a route." };
+    return wire(site, into.to, to);
+  }
   const d = clone(site);
   const from = d.routes.nodes.find((n) => n.id === fromId);
   if (!from || !forwards(from.kind)) return { error: "Cables leave the site or one of its steps." };
@@ -1389,33 +1988,76 @@ export function wire(site: ApiDomain, fromId: string, to: { nodeId: string } | {
       d.routes.nodes.push(dest);
     }
   }
-  if (d.routes.edges.some((e) => e.from === fromId && e.to === dest!.id)) return { error: "That cable is already there." };
-  if (from.kind === "mirror" && dest.kind !== "upstream" && dest.kind !== "tunnel")
-    return { error: "A shadow copy goes to a service, an address or a local tunnel." };
+  // Two rules of a condition may well go to the same place; anything else has one cable there.
+  if (from.kind !== "condition" && d.routes.edges.some((e) => e.from === fromId && e.to === dest!.id)) return { error: "That cable is already there." };
+  if (frontOf(d).includes(dest.id)) return { error: "That step is in front of every route already." };
+  if (from.kind === "mirror" && offRouter(d, fromId) && !copyable(dest)) return { error: "A shadow copy goes to a service, an address or a local tunnel." };
   if (from.kind === "router") {
-    // A site has one everyday route; matches and copies branch off beside it.
+    // A site has one everyday route; matches and copies branch off beside it. A new everyday
+    // route takes the old one's place, which stays on the map, not connected. A one-way step
+    // with nothing in or out yet (a limit, a firewall…) goes in front of every route instead.
     const main = mainOf(d, from);
-    if (main && dest.kind !== "match" && dest.kind !== "mirror")
-      return { error: `${site.host} already has an everyday route. Drag the end of its cable onto this step to put it in the way.` };
-    d.routes.edges.push({ id: uid("e"), from: fromId, to: dest.id });
+    const empty = !d.routes.edges.some((e) => e.from === dest!.id || e.to === dest!.id);
+    if (oneWay(dest.kind) && empty) {
+      const into = d.routes.edges.find((e) => e.to === from.id);
+      if (into) into.to = dest.id;
+      d.routes.edges.push({ id: uid("e"), from: dest.id, to: from.id });
+    } else if (main && dest.kind !== "match" && dest.kind !== "mirror") {
+      main.e.to = dest.id;
+      dropUnusedServiceEnds(d, [main.n.id]);
+    } else d.routes.edges.push({ id: uid("e"), from: fromId, to: dest.id });
   } else if (from.kind === "splitter") {
     d.routes.edges.push({ id: uid("e"), from: fromId, to: dest.id, weight: 0 });
     evenWeights(d.routes.edges.filter((e) => e.from === fromId));
   } else if (manyOut(from.kind)) {
     // Failover: the new cable is the next backup. Balance: one more to share the load.
     d.routes.edges.push({ id: uid("e"), from: fromId, to: dest.id });
+  } else if (from.kind === "condition") {
+    // One cable per rule, and one for the rest: drawn from that rule's dot. A new one replaces it.
+    const rules = from.rules ?? [];
+    const outs = d.routes.edges.filter((e) => e.from === fromId);
+    const free = rules.find((r) => !outs.some((e) => e.branch === r.id))?.id ?? (outs.some((e) => e.branch === "else") ? undefined : "else");
+    const branch = handle ?? free;
+    if (!branch) return { error: "Every rule of this condition has its cable. Drag from a rule's dot to change where it goes." };
+    if (branch !== "else" && !rules.some((r) => r.id === branch)) return { error: "That rule is gone." };
+    const was = outs.find((e) => e.branch === branch);
+    if (was) {
+      const old = was.to;
+      was.to = dest.id;
+      dropUnusedServiceEnds(d, [old]);
+    } else d.routes.edges.push({ id: uid("e"), from: fromId, to: dest.id, branch });
+  } else if (twoWay(d, from)) {
+    const outs = d.routes.edges.filter((e) => e.from === fromId);
+    // Which of its two cables: the handle it was drawn from, or the one it doesn't have yet.
+    const plain = from.kind === "mirror" ? "on" : "yes";
+    const other = from.kind === "mirror" ? "copy" : "else";
+    const h: WayHandle = (handle as WayHandle | null | undefined) ?? (!outs.some((e) => !e.branch) ? plain : other);
+    const branch = branchOfHandle(h);
+    if (branch === "copy" && !copyable(dest)) return { error: "The copy goes to a service, an address or a local tunnel. Drag from the copy handle to one of those." };
+    const was = outs.find((e) => (e.branch ?? undefined) === branch);
+    if (was) {
+      const old = was.to;
+      was.to = dest.id; // the cable it had there is cut; what it led to stays
+      dropUnusedServiceEnds(d, [old]);
+    } else d.routes.edges.push({ id: uid("e"), from: fromId, to: dest.id, ...(branch ? { branch } : {}) });
   } else {
-    const old = new Set(d.routes.edges.filter((e) => e.from === fromId).map((e) => e.to));
-    d.routes.edges = d.routes.edges.filter((e) => e.from !== fromId);
-    d.routes.edges.push({ id: uid("e"), from: fromId, to: dest.id });
-    return { site: dropOrphans(d, old) };
+    const outs = d.routes.edges.filter((e) => e.from === fromId);
+    if (outs.length) {
+      // One way out: the new cable takes the old one's place. What it led to stays.
+      const old = outs[0].to;
+      outs[0].to = dest.id;
+      dropUnusedServiceEnds(d, [old]);
+    } else d.routes.edges.push({ id: uid("e"), from: fromId, to: dest.id });
   }
+  // A shadow copy now further along: what it already sent to is its copy (then add the way on).
+  if (dest.kind === "mirror" && !offRouter(d, dest.id))
+    for (const o of d.routes.edges) if (o.from === dest.id && !o.branch && copyable(d.routes.nodes.find((n) => n.id === o.to))) o.branch = "copy";
   return { site: d };
 }
 
 /**
  * Move the far end of a cable: drag it from abc-1 onto abc-2 and that branch now goes there,
- * keeping its weight. Whatever the old end was is removed if nothing else reaches it.
+ * keeping its weight. What it led to before stays on the map, not connected.
  */
 export function reroute(site: ApiDomain, edgeId: string, to: { nodeId: string } | { target: Target }): { site: ApiDomain } | { error: string } {
   const d = clone(site);
@@ -1439,12 +2081,30 @@ export function reroute(site: ApiDomain, edgeId: string, to: { nodeId: string } 
   }
   if (dest.id === e.to) return { site: d };
   if (d.routes.edges.some((x) => x !== e && x.from === e.from && x.to === dest!.id)) return { error: "That branch is already there." };
-  if (d.routes.nodes.find((n) => n.id === e.from)?.kind === "mirror" && dest.kind !== "upstream" && dest.kind !== "tunnel")
-    return { error: "A shadow copy goes to a service, an address or a local tunnel." };
-  const old = d.routes.nodes.find((n) => n.id === e.to);
+  if (frontOf(d).includes(dest.id)) return { error: "That step is in front of every route already." };
+  if (isCopyCable(d, e) && !copyable(dest)) return { error: "A shadow copy goes to a service, an address or a local tunnel." };
+  const old = e.to;
   e.to = dest.id;
-  // Like removing a cable: steps after the old end stay (not connected); only an unused end goes.
-  if (old && isEnd(old.kind) && !d.routes.edges.some((x) => x.to === old.id)) d.routes.nodes = d.routes.nodes.filter((n) => n !== old);
+  dropUnusedServiceEnds(d, [old]);
+  // A shadow copy now further along: what it already sent to is its copy.
+  if (dest.kind === "mirror" && !offRouter(d, dest.id))
+    for (const o of d.routes.edges) if (o.from === dest.id && !o.branch && copyable(d.routes.nodes.find((n) => n.id === o.to))) o.branch = "copy";
+  return { site: d };
+}
+
+/** Swap which of a copy's or a match's two cables is which (the copy ↔ the way on, matches ↔ the rest). */
+export function swapBranches(site: ApiDomain, nodeId: string): { site: ApiDomain } | { error: string } {
+  const d = clone(site);
+  const n = d.routes.nodes.find((x) => x.id === nodeId);
+  if (!n || !twoWay(d, n)) return { site: d };
+  const outs = d.routes.edges.filter((e) => e.from === nodeId);
+  const mark = n.kind === "mirror" ? "copy" : "else";
+  for (const e of outs) {
+    if (e.branch) delete e.branch;
+    else e.branch = mark;
+  }
+  const copy = outs.find((e) => e.branch === "copy");
+  if (copy && !copyable(d.routes.nodes.find((x) => x.id === copy.to))) return { error: "The copy goes to a service, an address or a local tunnel, so these two can't swap." };
   return { site: d };
 }
 
@@ -1460,31 +2120,18 @@ export function promoteEdge(site: ApiDomain, edgeId: string): ApiDomain {
 }
 
 /**
- * Remove one cable inside a site, and nothing else: a step it led to stays on the map, not
- * connected, with everything after it, until a cable is drawn to it again or it is removed.
- * Only an end (a service, an address) that nothing reaches any more goes, since the shared
- * destination is still on the map. A split keeps its other branches, their shares scaled to 100%.
+ * Remove one cable inside a site, and nothing else: a step or an end it led to stays on the
+ * map, not connected, with everything after it, until a cable is drawn to it again or it is
+ * removed. (A registered service stays on the map whatever happens, shared.) A split keeps its
+ * other branches, their shares scaled to 100%.
  */
 export function unwire(site: ApiDomain, edgeId: string): ApiDomain {
   const d = clone(site);
   const e = d.routes.edges.find((x) => x.id === edgeId);
   if (!e) return d;
   d.routes.edges = d.routes.edges.filter((x) => x !== e);
-  const to = d.routes.nodes.find((n) => n.id === e.to);
-  if (to && isEnd(to.kind) && !d.routes.edges.some((x) => x.to === to.id)) d.routes.nodes = d.routes.nodes.filter((n) => n !== to);
-  if (d.routes.nodes.find((n) => n.id === e.from)?.kind === "splitter") {
-    const outs = d.routes.edges.filter((x) => x.from === e.from);
-    const sum = outs.reduce((a, x) => a + (x.weight ?? 0), 0);
-    if (outs.length && sum === 0) evenWeights(outs);
-    else if (outs.length) {
-      let left = 100;
-      outs.forEach((x, i) => {
-        const w = i === outs.length - 1 ? left : Math.round(((x.weight ?? 0) / sum) * 100);
-        x.weight = w;
-        left -= w;
-      });
-    }
-  }
+  dropUnusedServiceEnds(d, [e.to]);
+  rebalance(d);
   return d;
 }
 
@@ -1506,64 +2153,24 @@ export function setEdgeWeight(site: ApiDomain, edgeId: string, weight: number): 
   return d;
 }
 
-/** Steps and ends no cable reaches any more are removed. */
-function dropOrphans(d: ApiDomain, candidates: Set<string>): ApiDomain {
-  let again = true;
-  while (again) {
-    again = false;
-    for (const id of [...candidates]) {
-      const n = d.routes.nodes.find((x) => x.id === id);
-      if (!n || n.kind === "router" || d.routes.edges.some((e) => e.to === id)) continue;
-      d.routes.edges.filter((e) => e.from === id).forEach((e) => candidates.add(e.to));
-      d.routes.edges = d.routes.edges.filter((e) => e.from !== id);
-      d.routes.nodes = d.routes.nodes.filter((x) => x.id !== id);
-      candidates.delete(id);
-      again = true;
+/** Splits that lost a branch share their traffic over the ones left, in the same proportions. */
+function rebalance(d: ApiDomain) {
+  for (const n of d.routes.nodes) {
+    if (n.kind !== "splitter") continue;
+    const outs = d.routes.edges.filter((e) => e.from === n.id);
+    const sum = outs.reduce((a, e) => a + (e.weight ?? 0), 0);
+    if (!outs.length || sum === 100) continue;
+    if (sum === 0) {
+      evenWeights(outs);
+      continue;
     }
+    let left = 100;
+    outs.forEach((e, i) => {
+      const w = i === outs.length - 1 ? left : Math.round(((e.weight ?? 0) / sum) * 100);
+      e.weight = w;
+      left -= w;
+    });
   }
-  return d;
-}
-
-function tidy(d: ApiDomain, touched: Set<string>): ApiDomain {
-  // Steps that now lead nowhere go too, up the tree.
-  let again = true;
-  while (again) {
-    again = false;
-    for (const n of d.routes.nodes) {
-      // A maintenance page with nothing after it is whole: everyone sees the page.
-      if (n.kind === "router" || isEnd(n.kind) || n.kind === "maintenance") continue;
-      if (!d.routes.edges.some((e) => e.from === n.id)) {
-        d.routes.edges.filter((e) => e.to === n.id).forEach((e) => touched.add(e.from));
-        d.routes.nodes = d.routes.nodes.filter((x) => x.id !== n.id);
-        d.routes.edges = d.routes.edges.filter((e) => e.to !== n.id);
-        again = true;
-      }
-    }
-  }
-  // A split with one way left is no split; the rest keep their proportions.
-  for (const id of touched) {
-    const n = d.routes.nodes.find((x) => x.id === id);
-    if (n?.kind !== "splitter") continue;
-    const outs = d.routes.edges.filter((e) => e.from === id);
-    if (outs.length === 1) {
-      const into = d.routes.edges.filter((e) => e.to === id);
-      into.forEach((e) => (e.to = outs[0].to));
-      d.routes.edges = d.routes.edges.filter((e) => e !== outs[0]);
-      d.routes.nodes = d.routes.nodes.filter((x) => x.id !== id);
-    } else if (outs.length > 1) {
-      const sum = outs.reduce((a, e) => a + (e.weight ?? 0), 0);
-      if (sum === 0) evenWeights(outs);
-      else {
-        let left = 100;
-        outs.forEach((e, i) => {
-          const w = i === outs.length - 1 ? left : Math.round(((e.weight ?? 0) / sum) * 100);
-          e.weight = w;
-          left -= w;
-        });
-      }
-    }
-  }
-  return d;
 }
 
 /** Change how much of a split goes to one target; the others share the rest in proportion. */

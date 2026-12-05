@@ -18,6 +18,7 @@ import {
   History,
   Laptop,
   LayoutGrid,
+  Lock,
   Map as MapIcon,
   Maximize,
   Maximize2,
@@ -38,16 +39,30 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import type { ApiDomain } from "@/lib/api-types";
+import type { ApiDomain, ApiNode, ApiStepState } from "@/lib/api-types";
 import { api, apiEnabled, type ApiError } from "@/lib/api";
 import { applyChangeset, useEdgeState } from "@/lib/edge-ops";
 import { cn, fmtMs, fmtPct, fmtRps } from "@/lib/format";
 import { MotionToggle } from "@/components/ui/motion-toggle";
 import {
+  addStep,
   adoptDraft,
   analyse,
+  detachStep,
+  findStep,
+  insertStep,
+  newInside,
+  propsOf,
+  putInside,
+  takeOut,
+  addRule,
+  removeRule,
+  moveRule,
+  updateRule,
   connect,
   draftNode,
+  frontOf,
+  isSiteWide,
   newDraft,
   type Draft,
   disconnect,
@@ -55,9 +70,15 @@ import {
   removeStep,
   reroute,
   setEdgeWeight,
+  setStepState,
+  stepChoices,
+  stepLabel,
   stepWord,
+  type WayHandle,
   manyOut,
   promoteEdge,
+  swapBranches,
+  type StepKind,
   tunKey,
   unwire,
   updateStep,
@@ -70,13 +91,13 @@ import {
   type TopoNode,
   type Trail,
 } from "./model";
-import { topoEdgeTypes, topoNodeTypes, useTopoActions, useTopoMotion } from "./views";
+import { STEP_MIME, topoEdgeTypes, topoNodeTypes, useTopoActions, useTopoMotion } from "./views";
 import { Timeline, type Preview } from "./timeline";
 import { TestPanel, ThroughCable } from "./test-panel";
 import { downloadPng, downloadSvg, mapSvg } from "./export";
 import { loadLayout, saveLayout, type RouteTemplate, type TopoGroup, type TopoLayout, type TopoNote } from "@/lib/topo-layout";
 import { useSystem } from "@/lib/system";
-import { CablePanel, CheckGrid, CheckPanel, checkList, familyTone, StepGrid, StepPanel, type Slot } from "./panels";
+import { CablePanel, CheckPanel, familyTone, StepGrid, StepPanel, type Slot } from "./panels";
 
 /** Where a popup hangs: a node on the map (it follows drags), or the point a cable was clicked. */
 type Anchor = string | { x: number; y: number };
@@ -787,14 +808,16 @@ function Inner() {
     const site = from && siteOf(from.site);
     if (!from || !site) return;
     if (dest.site && dest.site !== from.site) return flash("Steps belong to one site. Connect to a shared service instead.");
+    // A copy or a match further along has two handles: which one the cable was drawn from.
+    const handle = (c.sourceHandle as WayHandle | null) ?? null;
     if (dest.draft) {
       const a = adoptDraft(site, dest.draft, targets);
-      const res = wire(a.site, from.node, { nodeId: a.nodeId });
+      const res = wire(a.site, from.node, { nodeId: a.nodeId }, handle);
       if ("error" in res) return flash(res.error); // the step stays loose
       joined(dest.draft, res.site, a.nodeId);
       return stage(res.site, `${site.host}: connected ${stepWord[dest.draft.kind]}`);
     }
-    const res = wire(site, from.node, dest.to);
+    const res = wire(site, from.node, dest.to, handle);
     if ("error" in res) return flash(res.error);
     stage(res.site, "target" in dest.to ? `${site.host} → ${dest.to.target.label}` : `${site.host}: new cable`);
   };
@@ -833,6 +856,75 @@ function Inner() {
     setHistory(false);
     setSelected({ kind: "draft", id: dr.id, at: `draft:${dr.id}` });
     setFocus(null);
+  };
+
+  /**
+   * From a site's own panel: a site-wide check (a rate limit, a firewall, a login…) goes straight
+   * in front of its routes, switched on; anything else goes on the map, loose, to be wired.
+   */
+  const addTo = (site: ApiDomain, choice: StepChoice) => {
+    const { kind } = stepChoices[choice];
+    if (!isSiteWide(kind)) return step(choice, undefined, `site:${site.id}`);
+    const r = addStep(site, choice);
+    if ("error" in r) return flash(r.error);
+    stage(r.site, `${site.host}: added ${stepWord[kind]} in front of every route`);
+    const at = `in:${site.id}:${r.nodeId}`;
+    setSelected({ kind: "step", site: site.id, node: r.nodeId, at });
+    setFocus(at);
+  };
+
+  /** A step dragged on the map and let go over the inside of a condition: it goes in there. */
+  const dropInto = (e: MouseEvent | TouchEvent | React.MouseEvent | React.TouchEvent, n: TopoNode) => {
+    if (readOnly) return;
+    const p = "changedTouches" in e ? e.changedTouches[0] : (e as MouseEvent);
+    if (!p) return;
+    const slot = document
+      .elementsFromPoint(p.clientX, p.clientY)
+      .map((el) => el.closest<HTMLElement>("[data-cond-drop]"))
+      .find((el) => !!el && el.closest(".react-flow__node")?.getAttribute("data-id") !== n.id);
+    if (!slot?.dataset.condDrop) return;
+    const [owner, condId, ruleId] = slot.dataset.condDrop.split("|") as [string, string, string];
+    // Where the dragged step lives: a loose step, or a step of a site.
+    let from = "";
+    let id = "";
+    if (n.id.startsWith("draft:")) [from, id] = [n.id, n.id.slice(6)];
+    else if (n.id.startsWith("in:")) {
+      const [, site, ...rest] = n.id.split(":");
+      [from, id] = [`site:${site}`, rest.join(":")];
+    } else return;
+    insideRef.current?.move(from, id, owner, condId, ruleId);
+  };
+
+  /** A block dragged out of a condition and dropped on the map: back on the routes, not connected. */
+  const dropOut = (e: React.DragEvent) => {
+    const raw = e.dataTransfer.getData(STEP_MIME);
+    if (!raw || readOnly) return;
+    e.preventDefault();
+    const p = JSON.parse(raw) as { owner: string; id: string };
+    const at = screenToFlowPosition({ x: e.clientX, y: e.clientY });
+    if (p.owner.startsWith("draft:")) {
+      // Out of a loose condition: a loose step of its own.
+      const dr = drafts.find((x) => x.id === p.owner.slice(6));
+      if (!dr) return;
+      const fake: ApiDomain = { ...looseSite, routes: { nodes: [draftNode(dr)], edges: [] } };
+      const r = detachStep(fake, p.id);
+      if (!r) return;
+      const out: Draft = { id: `draft-${uidShort()}`, kind: r.node.kind as StepKind, props: propsOf(r.node), outs: [] };
+      const left = propsOf(r.site.routes.nodes[0]);
+      remember();
+      setDrafts((ds) => [...ds.map((d) => (d.id === dr.id ? { ...d, props: left } : d)), out]);
+      setPositions((pos) => ({ ...pos, [`draft:${out.id}`]: at }));
+      return;
+    }
+    const siteId = p.owner.slice(5);
+    const site = siteOf(siteId);
+    if (!site) return;
+    const r = takeOut(site, p.id);
+    if ("error" in r) return flash(r.error);
+    remember();
+    setPositions((pos) => ({ ...pos, [`in:${siteId}:${p.id}`]: at }));
+    const n = findStep(r.site, p.id)?.node;
+    stage(r.site, `${site.host}: ${n ? stepLabel(n) : "a step"} out of the condition`);
   };
 
   const dropDraft = (id: string) => {
@@ -875,15 +967,141 @@ function Inner() {
       },
       // Typing in a note is saved with the layout, like a move; undo restores the text.
       editNote: (id, text) => noteEdit.current?.(id, text),
+      switchStep: (site, node, st, passTo) => switchRef.current?.(site, node, st, passTo),
+      editRule: (owner, cond, op) => insideRef.current?.rule(owner, cond, op),
+      openStep: (owner, node, at) => {
+        setHistory(false);
+        setMenu(null);
+        if (owner.startsWith("draft:")) setSelected({ kind: "draft", id: owner.slice(6), at });
+        else setSelected({ kind: "step", site: owner.slice(5), node, at });
+        setFocus(owner.startsWith("draft:") ? null : at);
+      },
+      moveInside: (from, id, to, cond, rule, index) => insideRef.current?.move(from, id, to, cond, rule, index),
+      addInside: (owner, cond, rule, choice) => insideRef.current?.add(owner, cond, rule, choice),
     });
   }, []);
+  type RuleOp = { add: true } | { remove: string } | { move: string; to: number } | { toggle: string };
+  const insideRef = useRef<{
+    move: (from: string, id: string, to: string, cond: string, rule: string, index?: number) => void;
+    add: (owner: string, cond: string, rule: string, choice: StepChoice) => void;
+    rule: (owner: string, cond: string, op: RuleOp) => void;
+  } | null>(null);
+  useEffect(() => {
+    // A loose step as a one-step site, so the same edits work on it; and back.
+    const asSite = (dr: Draft): ApiDomain => ({ ...looseSite, id: `draft:${dr.id}`, routes: { nodes: [draftNode(dr)], edges: [] } });
+    const keep = (dr: Draft, s: ApiDomain) => {
+      const n = s.routes.nodes.find((x) => x.id === dr.id);
+      if (!n) return;
+      setDrafts((ds) => ds.map((d) => (d.id === dr.id ? { ...d, props: propsOf(n) } : d)));
+    };
+    const draftOf = (owner: string) => (owner.startsWith("draft:") ? drafts.find((d) => d.id === owner.slice(6)) : undefined);
+    const siteFor = (owner: string) => (owner.startsWith("site:") ? siteOf(owner.slice(5)) : undefined);
+
+    insideRef.current = {
+      // A step into a condition: from a site's routes, a loose step, or another condition.
+      move: (from, stepId, to, condId, ruleId, index) => {
+        if (readOnly) return;
+        const toSite = siteFor(to);
+        const toDraft = draftOf(to);
+        if (!toSite && !toDraft) return;
+        // Within one site, or within one loose condition: one move.
+        if (from === to) {
+          const base = toSite ?? asSite(toDraft!);
+          const r = putInside(base, condId, ruleId, stepId, index);
+          if ("error" in r) return flash(r.error);
+          if (toSite) stage(r.site, `${toSite.host}: a step into the condition`);
+          else {
+            remember();
+            keep(toDraft!, r.site);
+          }
+          return;
+        }
+        if (from.startsWith("site:") && to.startsWith("site:")) return flash("Steps belong to one site. Make a new one inside this condition instead.");
+        // Out of where it is now…
+        let node: ApiNode | undefined;
+        let undoFrom: (() => void) | undefined;
+        const fromSite = siteFor(from);
+        const fromDraft = draftOf(from);
+        if (fromSite) {
+          const r = detachStep(fromSite, stepId);
+          if (!r) return;
+          node = r.node;
+          undoFrom = () => stage(r.site, `${fromSite.host}: a step moved into a loose condition`);
+        } else if (fromDraft && fromDraft.id === stepId) {
+          node = { ...draftNode(fromDraft), id: uidShort() };
+          undoFrom = () => setDrafts((ds) => ds.filter((d) => d.id !== fromDraft.id));
+        } else if (fromDraft) {
+          const r = detachStep(asSite(fromDraft), stepId);
+          if (!r) return;
+          node = r.node;
+          undoFrom = () => keep(fromDraft, r.site);
+        }
+        if (!node) return;
+        // …and into the condition.
+        const r = insertStep(toSite ?? asSite(toDraft!), condId, ruleId, node, index);
+        if ("error" in r) return flash(r.error);
+        remember();
+        undoFrom?.();
+        if (toSite) stage(r.site, `${toSite.host}: ${stepLabel(node)} into the condition`);
+        else keep(toDraft!, r.site);
+      },
+      // A new block, made straight inside.
+      add: (owner, condId, ruleId, choice) => {
+        if (readOnly) return;
+        const site = siteFor(owner);
+        const dr = draftOf(owner);
+        const r = newInside(site ?? (dr ? asSite(dr) : looseSite), condId, ruleId, choice);
+        if ("error" in r) return flash(r.error);
+        if (site) stage(r.site, `${site.host}: new ${stepWord[stepChoices[choice].kind]} in a rule`);
+        else if (dr) {
+          remember();
+          keep(dr, r.site);
+        }
+      },
+      // A condition's rules: add, remove, move, switch on or off.
+      rule: (owner, condId, op) => {
+        if (readOnly) return;
+        const site = siteFor(owner);
+        const dr = draftOf(owner);
+        const base = site ?? (dr ? asSite(dr) : undefined);
+        if (!base) return;
+        const cond = findStep(base, condId)?.node;
+        const next =
+          "add" in op
+            ? addRule(base, condId)
+            : "remove" in op
+              ? removeRule(base, condId, op.remove)
+              : "move" in op
+                ? moveRule(base, condId, op.move, op.to)
+                : updateRule(base, condId, op.toggle, { state: cond?.rules?.find((x) => x.id === op.toggle)?.state ? "" : "pass" });
+        const what = "add" in op ? "added a rule" : "remove" in op ? "removed a rule" : "move" in op ? "moved a rule" : "switched a rule";
+        if (site) stage(next, `${site.host}: ${what}`);
+        else if (dr) {
+          remember();
+          keep(dr, next);
+        }
+      },
+    };
+  });
   // The note callback above is set once; it reaches the current notes and remember() through this.
   const noteEdit = useRef<((id: string, text: string) => void) | null>(null);
+  const switchRef = useRef<((site: string, node: string, st: ApiStepState, passTo?: string) => void) | null>(null);
   useEffect(() => {
     noteEdit.current = (id, text) => {
       if (notes.find((n) => n.id === id)?.text === text) return;
       remember();
       setNotes((ns) => ns.map((n) => (n.id === id ? { ...n, text } : n)));
+    };
+    // A step's switch, on the map: staged like any other change, so Save puts it on the edge.
+    switchRef.current = (siteId, nodeId, st, passTo) => {
+      const site = siteOf(siteId);
+      const n = site ? findStep(site, nodeId)?.node : undefined;
+      if (!site || !n || readOnly) return;
+      const what = st === "pass" ? "switched off (lets traffic through)" : st === "block" ? "switched off (stops traffic)" : "switched on";
+      let next = setStepState(site, nodeId, st);
+      // A split or a balancer off: everything down the cable picked for it.
+      if (n.kind === "splitter" || n.kind === "balance") next = updateStep(next, nodeId, { pass_to: st === "pass" ? passTo : undefined });
+      stage(next, `${site.host}: ${stepLabel(n)} ${what}`);
     };
   });
 
@@ -992,8 +1210,18 @@ function Inner() {
         .map((n) => n.id);
       setPicked((p) => new Set(add ? [...p, ...inside] : inside));
       if (inside.length) setSelected(null);
-      justBoxed.current = true; // the click that ends the drag is not a click on the map
-      setTimeout(() => (justBoxed.current = false), 0);
+      // The browser follows the release with a click on the empty map, which React Flow takes
+      // as "clear the selection". That click belongs to the box: swallow it before anyone sees it.
+      justBoxed.current = true;
+      const swallow = (c: MouseEvent) => {
+        c.stopImmediatePropagation();
+        c.preventDefault();
+      };
+      window.addEventListener("click", swallow, { capture: true, once: true });
+      setTimeout(() => {
+        window.removeEventListener("click", swallow, true);
+        justBoxed.current = false;
+      }, 250);
     };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
@@ -1152,7 +1380,7 @@ function Inner() {
   const selSite = sel?.kind === "site" ? siteOf(sel.id) : undefined;
   const selTarget = sel?.kind === "target" ? targets.get(sel.key) : undefined;
   const ownerSite = sel?.kind === "step" || sel?.kind === "cable" || sel?.kind === "check" ? siteOf(sel.site) : undefined;
-  const selStep = sel?.kind === "step" ? ownerSite?.routes.nodes.find((n) => n.id === sel.node) : undefined;
+  const selStep = sel?.kind === "step" && ownerSite ? findStep(ownerSite, sel.node)?.node : undefined;
   const selCable = sel?.kind === "cable" ? ownerSite?.routes.edges.find((e) => e.id === sel.edge) : undefined;
   const selDraft = sel?.kind === "draft" ? drafts.find((x) => x.id === sel.id) : undefined;
   const backToSite = (id: string) => setSelected({ kind: "site", id, at: `site:${id}` });
@@ -1179,8 +1407,13 @@ function Inner() {
         links={links.filter((l) => l.site === selSite.id)}
         targets={targets}
         readOnly={readOnly}
-        onAddStep={(kind) => step(kind, undefined, `site:${selSite.id}`)}
+        onAddStep={(kind) => addTo(selSite, kind)}
         onCheck={(slot) => useTopoActions.getState().openCheck(selSite.id, slot)}
+        onOpenStep={(nodeId) => {
+          const at = `in:${selSite.id}:${nodeId}`;
+          setSelected({ kind: "step", site: selSite.id, node: nodeId, at });
+          setFocus(at);
+        }}
         onLink={(key) => link(selSite.id, key)}
         onUnlink={(key) => unlink(selSite.id, key)}
         onFocusTarget={(key) => (setSelected({ kind: "target", key, at: `t:${key}` }), setFocus(`t:${key}`), centre(`t:${key}`))}
@@ -1211,6 +1444,11 @@ function Inner() {
         }}
         onBack={() => backToSite(ownerSite.id)}
         onPromote={(edgeId) => stage(promoteEdge(ownerSite, edgeId), `${ownerSite.host}: new main cable for the failover`)}
+        onSwap={() => {
+          const r = swapBranches(ownerSite, selStep.id);
+          if ("error" in r) return flash(r.error);
+          stage(r.site, `${ownerSite.host}: swapped the two cables of ${stepWord[selStep.kind as StepKind] ?? "a step"}`);
+        }}
       />
     ) : selDraft ? (
       <StepPanel
@@ -1389,7 +1627,13 @@ function Inner() {
       </header>
 
       {/* The map. Fullscreen takes this alone; clip, not hidden, so focusing never scrolls it sideways. */}
-      <div ref={canvas} className={cn("relative min-h-0 flex-1 overflow-clip bg-bg", marquee && "cursor-crosshair")} onPointerDown={onCanvasPointerDown}>
+      <div
+        ref={canvas}
+        className={cn("relative min-h-0 flex-1 overflow-clip bg-bg", marquee && "cursor-crosshair")}
+        onPointerDown={onCanvasPointerDown}
+        onDragOver={(e) => e.dataTransfer.types.includes(STEP_MIME) && e.preventDefault()}
+        onDrop={dropOut}
+      >
         {loaded && state.sites.length === 0 && state.services.length === 0 ? (
           <div className="grid h-full place-items-center px-6 text-center">
             <div>
@@ -1413,6 +1657,7 @@ function Inner() {
             edgeTypes={topoEdgeTypes}
             onNodesChange={onNodesChange}
             onNodeDragStart={() => remember()}
+            onNodeDragStop={(e, n) => dropInto(e, n)}
             onConnect={onConnect}
             onReconnect={onReconnect}
             snapToGrid={snap}
@@ -1829,6 +2074,7 @@ function SitePanel({
   readOnly,
   onAddStep,
   onCheck,
+  onOpenStep,
   onLink,
   onUnlink,
   onFocusTarget,
@@ -1839,6 +2085,7 @@ function SitePanel({
   readOnly: boolean;
   onAddStep: (choice: StepChoice) => void;
   onCheck: (slot: Slot) => void;
+  onOpenStep: (nodeId: string) => void;
   onLink: (key: string) => void;
   onUnlink: (key: string) => void;
   onFocusTarget: (key: string) => void;
@@ -1864,8 +2111,16 @@ function SitePanel({
         </div>
       )}
       <div>
-        <p className="mb-2 text-[14px] font-medium">Checks, in order</p>
-        <CheckGrid site={site} onCheck={onCheck} />
+        <p className="mb-2 text-[14px] font-medium">Every request passes</p>
+        <ul className="-mx-2 flex flex-col">
+          <Row label="HTTPS" sub={site.cert?.mode && site.cert.mode !== "none" ? `certificate: ${site.cert.mode}` : "plain HTTP here"} onClick={() => onCheck("tls")} />
+          {frontOf(site).map((id) => {
+            const n = site.routes.nodes.find((x) => x.id === id);
+            if (!n) return null;
+            return <Row key={id} label={stepLabel(n)} sub={n.state === "pass" ? "off · lets traffic through" : n.state === "block" ? "off · stops traffic" : "on"} onClick={() => onOpenStep(id)} />;
+          })}
+        </ul>
+        {!frontOf(site).length && <p className="mt-1 text-[12.5px] text-muted">Add a rate limit, a firewall, a login… and it stands in front of every route.</p>}
       </div>
       <div>
         <p className="mb-2 text-[14px] font-medium">Sends traffic to</p>
@@ -2274,14 +2529,7 @@ function ContextMenu({
         <>
           <MenuItem icon={Eye} label="Details" onClick={run(() => onOpen(node))} />
           <MenuItem icon={Send} label="Send a test request" onClick={run(() => more.onTest(node.data.site!.id))} />
-          <p className="label px-2.5 pt-2 pb-1">Checks</p>
-          <div className="grid grid-cols-7 gap-1 px-1.5 pb-1">
-            {checkList.map((c) => (
-              <button key={c.slot} type="button" title={c.word} aria-label={c.word} onClick={run(() => onCheck(node.data.site!.id, c.slot))} className="grid size-7 place-items-center rounded-md text-muted hover:bg-surface hover:text-ink">
-                <c.icon size={14} strokeWidth={1.7} />
-              </button>
-            ))}
-          </div>
+          <MenuItem icon={Lock} label="HTTPS" onClick={run(() => onCheck(node.data.site!.id, "tls"))} />
           <div className="my-1.5 h-px bg-line" />
           {steps}
           <div className="my-1.5 h-px bg-line" />

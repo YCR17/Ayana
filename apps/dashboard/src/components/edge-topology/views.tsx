@@ -1,30 +1,49 @@
 "use client";
 
-import { memo } from "react";
+import { memo, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { create } from "zustand";
 import { BaseEdge, EdgeLabelRenderer, getBezierPath, Handle, Position, type EdgeProps, type NodeProps } from "@xyflow/react";
 import {
+  ArrowLeftRight,
+  ArrowRight,
+  Ban,
+  Blocks,
   Braces,
+  Clock,
   Cloud,
+  Construction,
   CornerUpRight,
   Database,
   EyeOff,
+  FileCode,
+  Filter,
+  Flag,
   Gauge,
   Globe,
+  GripVertical,
+  Heading,
+  Hourglass,
   KeyRound,
   Laptop,
   Link2,
   Lock,
   Network,
   Plus,
+  Power,
+  Replace,
+  Route,
+  Search,
   Server,
   ShieldCheck,
   Users,
   X,
+  Zap,
   type LucideIcon,
 } from "lucide-react";
+import type { ApiNode, ApiRule, ApiStepState } from "@/lib/api-types";
 import { cn, fmtMs, fmtPct, fmtRps } from "@/lib/format";
-import { forwards, SITE_W, stepFamily, stepLabel, type TopoEdge, type TopoNode } from "./model";
+import { forwards, matchLabel, ruleName, SITE_W, stepChoices, stepFamily, stepLabel, type Part, type StepChoice, type StepFamily, type TopoEdge, type TopoNode, type WayHandle } from "./model";
 import { familyTone, matchIcon, stepIcon } from "./panels";
 
 /*
@@ -38,7 +57,8 @@ export const useTopoMotion = create<{ live: boolean; toggle: () => void }>()((se
   toggle: () => set((s) => ({ live: !s.live })),
 }));
 
-type Slot = "tls" | "rate_limit" | "geo_ip" | "waf" | "auth" | "cache" | "sanitizer";
+/** What stays with the site itself rather than on a route: HTTPS. */
+type Slot = "tls";
 
 /** What a node can ask the page to do; set by the page so nodes stay plain views. */
 export const useTopoActions = create<{
@@ -47,7 +67,60 @@ export const useTopoActions = create<{
   openSteps: (siteId: string) => void;
   /** a note's text changed (on blur) */
   editNote: (id: string, text: string) => void;
-}>()(() => ({ openCheck: () => {}, openSteps: () => {}, editNote: () => {} }));
+  /**
+   * a step switched on (""), or off: passing requests on, or stopping them; a split or a
+   * balancer passing sends everything down `passTo` (a cable id)
+   */
+  switchStep: (siteId: string, nodeId: string, state: ApiStepState, passTo?: string) => void;
+  /**
+   * open a step's details; `owner` is where it lives ("site:ID", or "draft:ID" for a loose
+   * step), `at` the box on the map to show them beside
+   */
+  openStep: (owner: string, nodeId: string, at: string) => void;
+  /** a step dropped into a condition's rule (from a site's routes, a loose step, another rule) */
+  moveInside: (fromOwner: string, stepId: string, toOwner: string, condId: string, ruleId: string, index?: number) => void;
+  /** a new step made straight inside a rule */
+  addInside: (owner: string, condId: string, ruleId: string, choice: StepChoice) => void;
+  /** a condition's rules: add one, take one out, move one, switch one on or off */
+  editRule: (owner: string, condId: string, op: { add: true } | { remove: string } | { move: string; to: number } | { toggle: string }) => void;
+}>()(() => ({ openCheck: () => {}, openSteps: () => {}, editNote: () => {}, switchStep: () => {}, openStep: () => {}, moveInside: () => {}, addInside: () => {}, editRule: () => {} }));
+
+/** What a rule can check, for its "+ check" menu. */
+const checkChoices: { choice: StepChoice; icon: LucideIcon; word: string }[] = [
+  { choice: "match_path", icon: Route, word: "Path" },
+  { choice: "match", icon: Filter, word: "Header" },
+  { choice: "match_method", icon: ArrowLeftRight, word: "Method" },
+  { choice: "match_query", icon: Search, word: "Query" },
+  { choice: "match_ip", icon: Network, word: "Address" },
+  { choice: "match_country", icon: Flag, word: "Country" },
+  { choice: "match_schedule", icon: Clock, word: "Time" },
+];
+
+/** What a rule can do before its request leaves, for its "+ step" menu. */
+const doChoices: { choice: StepChoice; icon: LucideIcon; word: string }[] = [
+  { choice: "headers", icon: Heading, word: "Headers" },
+  { choice: "rewrite", icon: Replace, word: "Rewrite path" },
+  { choice: "body_rewrite", icon: FileCode, word: "Rewrite body" },
+  { choice: "limit", icon: Gauge, word: "Rate limit" },
+  { choice: "login", icon: KeyRound, word: "Login" },
+  { choice: "firewall", icon: ShieldCheck, word: "Firewall" },
+  { choice: "geo", icon: Globe, word: "Countries" },
+  { choice: "cache", icon: Database, word: "Cache" },
+  { choice: "clean", icon: EyeOff, word: "Clean errors" },
+  { choice: "waitroom", icon: Hourglass, word: "Waiting room" },
+  { choice: "maintenance", icon: Construction, word: "Maintenance" },
+  { choice: "chaos", icon: Zap, word: "Fault" },
+];
+
+/** Where a dragged step would land inside a rule, so only that one place shows a line. */
+const useDropAt = create<{ at: { key: string; index: number } | null; set: (at: { key: string; index: number } | null) => void }>()((set) => ({ at: null, set: (at) => set({ at }) }));
+
+/** The drag-and-drop type of a step block being moved (where it lives and its id). */
+export const STEP_MIME = "application/x-ayana-step";
+/** Also set while dragging: which part of a rule the step goes in, readable during the drag. */
+const partMime = (p: Part) => `application/x-ayana-part-${p}`;
+/** A rule being dragged to another place in its condition. */
+const RULE_MIME = "application/x-ayana-rule";
 
 /** The "+" on a site card: the step choices open in the site's popup, which always fits on screen. */
 function AddStep({ siteId }: { siteId: string }) {
@@ -76,20 +149,8 @@ const accessMeta: Record<string, { icon: LucideIcon; word: string }> = {
   local: { icon: Network, word: "Local" },
 };
 
-// The fixed pipeline, in the order a request meets it. `stat` is the engine's per-check count
-// (stats.checks) and `verb` says what that count means.
-const checks: { key: Slot; icon: LucideIcon; word: string; stat?: string; verb?: string; stop?: boolean }[] = [
-  { key: "tls", icon: Lock, word: "HTTPS" },
-  { key: "rate_limit", icon: Gauge, word: "Rate limit", stat: "rate_limit", verb: "slowed down", stop: true },
-  { key: "geo_ip", icon: Globe, word: "Countries", stat: "geo_ip", verb: "blocked", stop: true },
-  { key: "waf", icon: ShieldCheck, word: "Firewall", stat: "waf", verb: "blocked", stop: true },
-  { key: "auth", icon: KeyRound, word: "Login", stat: "auth", verb: "refused", stop: true },
-  { key: "cache", icon: Database, word: "Cache", stat: "cache_hit", verb: "answered from the cache" },
-  { key: "sanitizer", icon: EyeOff, word: "Clean errors", stat: "cleaned", verb: "cleaned" },
-];
-
-/** Where the check cable runs across the card; the card's handles sit on it, so cables join it. */
-export const SITE_CABLE_Y = 68; // 12 padding + 32 header + 10 gap + half the 28 px cable row
+/** Where cables meet a site card: the middle of its header. */
+export const SITE_CABLE_Y = 28; // 12 padding + half the 32 px header
 
 /* ---------------- packets ---------------- */
 
@@ -117,73 +178,6 @@ function Packets({ path, rps, tone, faint }: { path: string; rps: number; tone: 
 }
 
 /* ---------------- sites ---------------- */
-
-/**
- * The checks as a cable: the visitor's request comes in on the left, runs past every check in
- * order and leaves on the right into the route. A check that is on is a stop on the cable;
- * one that is off is a hollow ring the cable passes. Each stop shows what it did in the last
- * minute; hover for words, click to inspect and change it.
- */
-function CheckCable({ site, readOnly }: { site: NonNullable<TopoNode["data"]["site"]>; readOnly?: boolean }) {
-  const openCheck = useTopoActions((a) => a.openCheck);
-  const rps = site.stats?.rps ?? 0;
-  const counts = site.stats?.checks ?? {};
-  const on = (k: Slot) => (k === "tls" ? site.cert?.mode !== "none" && !!site.cert?.mode : !!site.pipeline?.[k]?.enabled);
-  const busy = rps > 0;
-  const routed = site.routes.edges.length > 0;
-  // From one edge of the card to the other (on the right only when the route goes somewhere).
-  const w = routed ? SITE_W - 2 : SITE_W - 16;
-  return (
-    <div className="relative h-7">
-      <div aria-hidden className={cn("pointer-events-none absolute top-1/2 -left-3.5 h-1.5 -translate-y-1/2", routed ? "-right-3.5" : "right-0")}>
-        <svg className="block size-full overflow-visible">
-          <line x1="0" y1="3" x2="100%" y2="3" stroke={busy ? "#c4c4bf" : "#dcdcd8"} strokeWidth={busy ? 3 : 1.5} strokeLinecap="round" />
-          {busy && <line x1="0" y1="3" x2="100%" y2="3" stroke="rgba(255,255,255,0.7)" strokeWidth={1} />}
-          <Packets path={`M0,3 H${w}`} rps={rps} tone="var(--accent)" />
-        </svg>
-      </div>
-      <span className="nodrag relative flex h-full items-center justify-between" role="group" aria-label="Checks, in order">
-        {checks.map((c, i) => {
-          const isOn = on(c.key);
-          const n = c.stat ? (counts[c.stat] ?? 0) : 0;
-          const tip = `${c.word} · ${isOn ? "on" : "off"}${c.stat && isOn ? ` · ${n} ${c.verb} in the last minute` : ""}${readOnly ? "" : " · click to inspect"}`;
-          return (
-            <button
-              key={c.key}
-              type="button"
-              aria-label={tip}
-              onClick={(e) => {
-                e.stopPropagation();
-                openCheck(site.id, c.key);
-              }}
-              className={cn("tip relative grid size-[24px] place-items-center rounded-full transition-transform duration-150 hover:-translate-y-px", i < 2 ? "tip--start" : i > checks.length - 3 ? "tip--end" : "")}
-            >
-              <span
-                className={cn(
-                  "grid size-full place-items-center rounded-full transition-colors",
-                  isOn ? "bg-ink text-white shadow-[0_0_0_3px_var(--bg)] hover:bg-accent" : "border-[1.5px] border-dashed border-line-strong bg-bg text-faint hover:border-ink hover:text-ink",
-                )}
-              >
-                <c.icon size={11.5} strokeWidth={2} />
-              </span>
-              {isOn && n > 0 && (
-                <span
-                  className={cn(
-                    "num pointer-events-none absolute -top-2 -right-2 min-w-[16px] rounded-full px-1 text-[9.5px] leading-[15px] font-semibold text-white shadow-[0_0_0_2px_var(--bg)]",
-                    c.stop ? "bg-err" : "bg-accent",
-                  )}
-                >
-                  {n > 999 ? "999+" : n}
-                </span>
-              )}
-              <span className="tip__body">{tip}</span>
-            </button>
-          );
-        })}
-      </span>
-    </div>
-  );
-}
 
 /** The last minute of requests a second, as a small line: is it busy, is it changing. */
 function Spark({ series, err }: { series?: number[]; err?: boolean }) {
@@ -218,7 +212,7 @@ export const SiteNode = memo(function SiteNode({ data }: NodeProps<TopoNode>) {
   const s = data.site!;
   const acc = accessMeta[s.access ?? "direct"] ?? accessMeta.direct;
   const err = (s.stats?.error_pct ?? 0) >= 2;
-  const stopped = ["rate_limit", "geo_ip", "waf", "auth", "loop"].reduce((a, k) => a + (s.stats?.checks?.[k] ?? 0), 0);
+  const stopped = ["rate_limit", "geo_ip", "waf", "auth", "loop", "off"].reduce((a, k) => a + (s.stats?.checks?.[k] ?? 0), 0);
   return (
     <div
       className={cn(
@@ -237,18 +231,21 @@ export const SiteNode = memo(function SiteNode({ data }: NodeProps<TopoNode>) {
         </span>
         <span className="min-w-0 flex-1">
           <span className={cn("block truncate text-[14px] leading-tight font-semibold", err && "text-err")}>{s.host}</span>
-          <span className="block truncate text-[11.5px] text-muted">
+          <span className="flex items-center gap-1 truncate text-[11.5px] text-muted">
             {acc.word}
+            {s.cert?.mode && s.cert.mode !== "none" && (
+              <>
+                <span className="text-faint">·</span>
+                <Lock size={10.5} strokeWidth={2.2} aria-label="HTTPS" />
+              </>
+            )}
             {s.routes.edges.length === 0 ? " · no route yet" : ""}
             {data.pending ? " · edited" : ""}
           </span>
         </span>
         {!data.readOnly && <AddStep siteId={s.id} />}
       </div>
-      <div className="mt-2.5">
-        <CheckCable site={s} readOnly={data.readOnly} />
-      </div>
-      <div className="mt-1.5 flex h-5 items-center gap-2.5 text-[11.5px] text-muted">
+      <div className="mt-2 flex h-5 items-center gap-2.5 text-[11.5px] text-muted">
         <span>
           <span className="num text-[13px] font-semibold text-ink">{fmtRps(s.stats?.rps ?? 0)}</span>/s
         </span>
@@ -319,33 +316,531 @@ export const TargetNode = memo(function TargetNode({ data }: NodeProps<TopoNode>
 
 /* ---------------- route steps ---------------- */
 
-export const InnerNode = memo(function InnerNode({ data }: NodeProps<TopoNode>) {
+/**
+ * A small menu that opens under the thing that opened it, drawn above the whole map (so the
+ * next step on the map never covers it). It stays open while the pointer moves to it; a
+ * click anywhere else, or Escape, closes it.
+ */
+function FloatMenu({ anchor, width, align = "right", onClose, children }: { anchor: HTMLElement | null; width: number; align?: "left" | "right"; onClose: () => void; children: React.ReactNode }) {
+  const menu = useRef<HTMLDivElement>(null);
+  const close = useRef(onClose);
+  useEffect(() => {
+    close.current = onClose;
+  });
+  useEffect(() => {
+    const away = (e: PointerEvent) => !menu.current?.contains(e.target as Node) && !anchor?.contains(e.target as Node) && close.current();
+    const esc = (e: KeyboardEvent) => e.key === "Escape" && close.current();
+    const gone = () => close.current(); // the map moved under it
+    window.addEventListener("pointerdown", away, true);
+    window.addEventListener("keydown", esc);
+    window.addEventListener("wheel", gone, { passive: true });
+    return () => {
+      window.removeEventListener("pointerdown", away, true);
+      window.removeEventListener("keydown", esc);
+      window.removeEventListener("wheel", gone);
+    };
+  }, [anchor]);
+  if (!anchor) return null;
+  const r = anchor.getBoundingClientRect();
+  const left = Math.max(8, Math.min(window.innerWidth - width - 8, align === "right" ? r.right - width : r.left));
+  return createPortal(
+    <div ref={menu} role="menu" className="fixed z-[60] rounded-xl border border-line bg-bg p-1 shadow-[0_12px_30px_rgba(17,17,17,0.14)]" style={{ top: r.bottom + 6, left, width }}>
+      {children}
+    </div>,
+    document.body,
+  );
+}
+
+/** How a step can be off, for its switch: the ways (pass, block), and for a split or a balancer the cables it can send everything down. */
+type OffChoice = { ways: ApiStepState[]; cables?: { id: string; label: string }[]; word?: string };
+
+/**
+ * A step's switch. On, it is a filled pill; off, a hollow one, red-edged when it stops traffic.
+ * Switching off asks how, when there is a choice: let requests through as if the step weren't
+ * there (for a split or a balancer: all of them down which cable), or stop them. A step with
+ * one way to be off (a copy straight off the router, a maintenance page, an end) just goes off.
+ */
+function StepSwitch({ state, off, onSet, readOnly }: { state: ApiStepState; off: OffChoice; onSet: (s: ApiStepState, passTo?: string) => void; readOnly?: boolean }) {
+  const [ask, setAsk] = useState(false);
+  const [box, setBox] = useState<HTMLSpanElement | null>(null);
+  const on = !state;
+  const word = on ? "On" : (off.word ?? (state === "pass" ? "Off · lets traffic through" : "Off · stops traffic"));
+  const choices = [
+    ...(off.ways.includes("pass")
+      ? off.cables?.length
+        ? off.cables.map((c) => ({ s: "pass" as const, to: c.id, icon: ArrowRight, word: `All to ${c.label}`, hint: "Every request takes this cable" }))
+        : [{ s: "pass" as const, to: undefined, icon: ArrowRight, word: off.ways.length === 1 ? "Switch off" : "Let traffic through", hint: off.ways.length === 1 ? (off.word ?? "") : "As if this step weren't there" }]
+      : []),
+    ...(off.ways.includes("block") ? [{ s: "block" as const, to: undefined, icon: Ban, word: "Stop traffic", hint: "Requests here get 503" }] : []),
+  ];
+  return (
+    <span ref={setBox} className="nodrag nopan nowheel relative shrink-0">
+      <button
+        type="button"
+        role="switch"
+        aria-checked={on}
+        aria-label={`${word}. ${on ? "Switch off" : "Switch on"}`}
+        title={word}
+        disabled={readOnly}
+        onClick={(e) => {
+          e.stopPropagation();
+          if (!on) return onSet("");
+          if (choices.length === 1) return onSet(choices[0].s, choices[0].to);
+          setAsk((a) => !a);
+        }}
+        className={cn(
+          "relative block h-[16px] w-[28px] rounded-full border transition-colors duration-150 disabled:cursor-default",
+          on ? "border-ink bg-ink" : state === "block" ? "border-err bg-err-soft" : "border-line-strong bg-surface",
+        )}
+      >
+        <span
+          className={cn(
+            "absolute top-1/2 size-[10px] -translate-y-1/2 rounded-full transition-[left,background-color] duration-150",
+            on ? "left-[14px] bg-white" : state === "block" ? "left-[2px] bg-err" : "left-[2px] bg-faint",
+          )}
+        />
+      </button>
+      {ask && (
+        <FloatMenu anchor={box} width={224} onClose={() => setAsk(false)}>
+          {choices.map((o) => (
+            <button
+              key={o.s + (o.to ?? "")}
+              type="button"
+              role="menuitem"
+              onClick={(e) => {
+                e.stopPropagation();
+                setAsk(false);
+                onSet(o.s, o.to);
+              }}
+              className="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-surface"
+            >
+              <o.icon size={14} className={cn("mt-px shrink-0", o.s === "block" ? "text-err" : "text-ink-2")} />
+              <span>
+                <span className="block text-[12.5px] font-semibold">{o.word}</span>
+                <span className="block text-[11.5px] text-muted">{o.hint}</span>
+              </span>
+            </button>
+          ))}
+        </FloatMenu>
+      )}
+    </span>
+  );
+}
+
+const wayWords: Record<"copy" | "match", [string, string, WayHandle, WayHandle]> = {
+  copy: ["on", "copy", "on", "copy"],
+  match: ["yes", "else", "yes", "else"],
+};
+
+/* ---------------- a condition: steps inside a step ---------------- */
+
+/** A step's icon: what a match or a condition compares, or the kind of step. */
+function StepGlyph({ node, size }: { node: ApiNode; size: number }) {
+  const Icon = node.kind === "tunnel" ? Laptop : node.kind === "condition" ? Blocks : node.kind === "match" ? (matchIcon[node.match_on ?? "header"] ?? stepIcon.splitter) : (stepIcon[node.kind] ?? stepIcon.splitter);
+  return <Icon size={size} strokeWidth={1.8} />;
+}
+
+/** The shape of a Scratch condition: a hexagon you plug into an "if". */
+const hexagon = { clipPath: "polygon(9px 0, calc(100% - 9px) 0, 100% 50%, calc(100% - 9px) 100%, 9px 100%, 0 50%)" };
+
+/** Solid block colours, one per family, like Scratch's categories. */
+const blockTone: Record<StepFamily, string> = {
+  route: "bg-accent text-white",
+  share: "bg-ok text-white",
+  change: "bg-warn text-white",
+  guard: "bg-ink text-white",
+  fault: "bg-err text-white",
+  answer: "bg-ink-2 text-white",
+};
+const blockTab: Record<StepFamily, string> = {
+  route: "after:bg-accent",
+  share: "after:bg-ok",
+  change: "after:bg-warn",
+  guard: "after:bg-ink",
+  fault: "after:bg-err",
+  answer: "after:bg-ink-2",
+};
+
+/** Dragging a step block: where it lives, its id, and which part of a rule it goes in. */
+function dragStep(e: React.DragEvent, owner: string, node: ApiNode) {
+  e.stopPropagation();
+  e.dataTransfer.setData(STEP_MIME, JSON.stringify({ owner, id: node.id }));
+  e.dataTransfer.setData(partMime(node.kind === "match" ? "match" : "steps"), "1");
+  e.dataTransfer.effectAllowed = "move";
+}
+
+/**
+ * A step a rule does, like a block in Scratch: a solid piece with a tab below it, so the steps
+ * stack in the order they run. Drag it to another place, another rule, or out onto the map;
+ * click it for its details.
+ */
+function Block({ owner, node, anchor, readOnly, onOver }: { owner: string; node: ApiNode; anchor: string; readOnly?: boolean; onOver: (e: React.DragEvent) => void }) {
+  const open = useTopoActions((a) => a.openStep);
+  const sw = useTopoActions((a) => a.switchStep);
+  const fam = stepFamily(node.kind);
+  const state = (node.state ?? "") as ApiStepState;
+  return (
+    <div
+      draggable={!readOnly}
+      onDragStart={(e) => dragStep(e, owner, node)}
+      onDragEnd={() => useDropAt.getState().set(null)}
+      onDragOver={onOver}
+      onClick={(e) => {
+        e.stopPropagation();
+        open(owner, node.id, anchor);
+      }}
+      title={readOnly ? stepLabel(node) : `${stepLabel(node)} · drag to move, click for details`}
+      className={cn(
+        "relative cursor-grab rounded-md shadow-[0_1px_0_rgba(17,17,17,0.18)] transition-[filter,transform] duration-150 hover:-translate-y-px active:cursor-grabbing",
+        // the tab under each block, where the next one clicks in
+        "after:absolute after:-bottom-[4px] after:left-3 after:z-10 after:h-[5px] after:w-4 after:rounded-b-[4px]",
+        state ? "bg-surface-2 text-ink-2 after:bg-surface-2" : cn(blockTone[fam], blockTab[fam]),
+        state === "block" && "ring-1 ring-err/60",
+      )}
+    >
+      <div className="flex items-center gap-2 py-1 pr-1.5 pl-2">
+        <StepGlyph node={node} size={12.5} />
+        <span className={cn("min-w-0 flex-1 truncate text-[11.5px] font-semibold", state === "pass" && "line-through opacity-70", state === "block" && "text-err")}>{stepLabel(node)}</span>
+        {owner.startsWith("site:") && <StepSwitch state={state} off={{ ways: ["pass", "block"] }} readOnly={readOnly} onSet={(s) => sw(owner.slice(5), node.id, s)} />}
+      </div>
+    </div>
+  );
+}
+
+/** Something a rule checks: a hexagon, like a Scratch condition. Off, it is left out of the rule. */
+function Check({ owner, node, anchor, readOnly, onOver }: { owner: string; node: ApiNode; anchor: string; readOnly?: boolean; onOver: (e: React.DragEvent) => void }) {
+  const open = useTopoActions((a) => a.openStep);
+  return (
+    <button
+      type="button"
+      draggable={!readOnly}
+      onDragStart={(e) => dragStep(e, owner, node)}
+      onDragEnd={() => useDropAt.getState().set(null)}
+      onDragOver={onOver}
+      onClick={(e) => {
+        e.stopPropagation();
+        open(owner, node.id, anchor);
+      }}
+      title={node.state ? `${matchLabel(node)} · off: left out of this rule` : `${matchLabel(node)} · drag to move, click to change`}
+      style={hexagon}
+      className={cn(
+        "flex max-w-full cursor-grab items-center gap-1 px-3 py-[3px] text-[11px] font-semibold transition-colors active:cursor-grabbing",
+        node.state ? "bg-surface-2 text-muted line-through" : "bg-accent text-white hover:bg-accent/85",
+      )}
+    >
+      <StepGlyph node={node} size={11} />
+      <span className="truncate">{matchLabel(node)}</span>
+    </button>
+  );
+}
+
+/** "+ check" or "+ step": a new one made straight inside a rule. */
+function AddInRule({ owner, cond, rule, part }: { owner: string; cond: string; rule: string; part: Part }) {
+  const [open, setOpen] = useState(false);
+  const [box, setBox] = useState<HTMLButtonElement | null>(null);
+  const add = useTopoActions((a) => a.addInside);
+  const list = part === "match" ? checkChoices : doChoices;
+  return (
+    <>
+      <button
+        ref={setBox}
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          setOpen((o) => !o);
+        }}
+        className="flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium text-muted transition-colors hover:bg-surface hover:text-ink"
+      >
+        <Plus size={11} /> {part === "match" ? "check" : "step"}
+      </button>
+      {open && (
+        <FloatMenu anchor={box} width={232} align="left" onClose={() => setOpen(false)}>
+          <div className="grid grid-cols-2 gap-0.5">
+            {list.map((c) => (
+              <button
+                key={c.choice}
+                type="button"
+                role="menuitem"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setOpen(false);
+                  add(owner, cond, rule, c.choice);
+                }}
+                className="flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-left text-[11.5px] font-medium hover:bg-surface"
+              >
+                <span className={cn("grid size-5 place-items-center rounded", blockTone[stepFamily(stepChoices[c.choice].kind)])}>
+                  <c.icon size={11} />
+                </span>
+                {c.word}
+              </button>
+            ))}
+          </div>
+        </FloatMenu>
+      )}
+    </>
+  );
+}
+
+/**
+ * One rule of a condition, a row: what it checks (hexagons; all must match), then what it does
+ * (blocks, in order), and on the right its own cable dot. Steps dropped on the row land in the
+ * part their kind belongs to, where the line shows. The grip on the left moves the row.
+ */
+function RuleRow({ owner, cond, rule, index, anchor, readOnly, connectable }: { owner: string; cond: ApiNode; rule: ApiRule; index: number; anchor: string; readOnly?: boolean; connectable: boolean }) {
+  const setAt = useDropAt((s) => s.set);
+  const at = useDropAt((s) => (s.at?.key.startsWith(`${cond.id}|${rule.id}|`) ? s.at : null));
+  const move = useTopoActions((a) => a.moveInside);
+  const edit = useTopoActions((a) => a.editRule);
+  const [rowOver, setRowOver] = useState<"above" | "below" | null>(null);
+  const partOf = (e: React.DragEvent): Part | null => (e.dataTransfer.types.includes(partMime("match")) ? "match" : e.dataTransfer.types.includes(partMime("steps")) ? "steps" : null);
+  const lineAt = (part: Part, i: number) => at?.key === `${cond.id}|${rule.id}|${part}` && at.index === i;
+  const over = (part: Part, i: number) => (e: React.DragEvent) => {
+    if (readOnly || partOf(e) !== part) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const r = e.currentTarget.getBoundingClientRect();
+    const before = part === "match" ? e.clientX < r.left + r.width / 2 : e.clientY < r.top + r.height / 2;
+    setAt({ key: `${cond.id}|${rule.id}|${part}`, index: before ? i : i + 1 });
+  };
+  const off = rule.state === "pass";
+  return (
+    <div
+      className={cn("relative border-t border-line", rowOver === "above" && "border-t-2 border-t-accent", rowOver === "below" && "border-b-2 border-b-accent")}
+      onDragOver={(e) => {
+        if (readOnly || !e.dataTransfer.types.includes(RULE_MIME)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const r = e.currentTarget.getBoundingClientRect();
+        setRowOver(e.clientY < r.top + r.height / 2 ? "above" : "below");
+      }}
+      onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node) && setRowOver(null)}
+      onDrop={(e) => {
+        const raw = e.dataTransfer.getData(RULE_MIME);
+        const where = rowOver;
+        setRowOver(null);
+        if (!raw) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const p = JSON.parse(raw) as { cond: string; rule: string };
+        if (p.cond === cond.id) edit(owner, cond.id, { move: p.rule, to: where === "below" ? index + 1 : index });
+      }}
+    >
+      <div
+        data-cond-drop={`${owner}|${cond.id}|${rule.id}`}
+        className={cn("nodrag nopan nowheel flex gap-1.5 py-2 pr-7 pl-1.5", at && "bg-accent-soft/50", off && "opacity-50")}
+        onDragOver={(e) => {
+          const part = partOf(e);
+          if (readOnly || !part) return;
+          e.preventDefault();
+          e.stopPropagation();
+          e.dataTransfer.dropEffect = "move";
+          if (!at || e.target === e.currentTarget) setAt({ key: `${cond.id}|${rule.id}|${part}`, index: (part === "match" ? rule.match : rule.steps).length });
+        }}
+        onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node) && setAt(null)}
+        onDrop={(e) => {
+          const raw = e.dataTransfer.getData(STEP_MIME);
+          const index = at?.index;
+          setAt(null);
+          if (!raw) return;
+          e.preventDefault();
+          e.stopPropagation();
+          const p = JSON.parse(raw) as { owner: string; id: string };
+          move(p.owner, p.id, owner, cond.id, rule.id, index);
+        }}
+      >
+        {/* the grip: drag the rule up or down (rules are tried top to bottom) */}
+        <span
+          draggable={!readOnly}
+          onDragStart={(e) => {
+            e.stopPropagation();
+            e.dataTransfer.setData(RULE_MIME, JSON.stringify({ cond: cond.id, rule: rule.id }));
+            e.dataTransfer.effectAllowed = "move";
+          }}
+          title={readOnly ? undefined : "Drag to move this rule"}
+          className={cn("mt-0.5 grid w-4 shrink-0 cursor-grab place-items-start text-faint active:cursor-grabbing", readOnly && "cursor-default")}
+        >
+          <GripVertical size={13} />
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5">
+            <span className="text-[10.5px] font-bold tracking-wide text-muted uppercase">{index === 0 ? "if" : "else if"}</span>
+            <span className="truncate text-[11px] font-semibold text-ink-2">{ruleName(cond, rule)}</span>
+            {off && <span className="text-[10px] text-muted uppercase">off</span>}
+            <span className="flex-1" />
+            {!readOnly && (
+              <>
+                <button type="button" title={off ? "Switch this rule on" : "Switch this rule off: it is skipped"} onClick={(e) => (e.stopPropagation(), edit(owner, cond.id, { toggle: rule.id }))} className="grid size-5 place-items-center rounded text-faint hover:bg-surface hover:text-ink">
+                  <Power size={11} />
+                </button>
+                <button type="button" title="Remove this rule" onClick={(e) => (e.stopPropagation(), edit(owner, cond.id, { remove: rule.id }))} className="grid size-5 place-items-center rounded text-faint hover:bg-err-soft hover:text-err">
+                  <X size={11} />
+                </button>
+              </>
+            )}
+          </div>
+          {/* what it checks: all must match */}
+          <div className="mt-1 flex flex-wrap items-center gap-1">
+            {rule.match.map((m, i) => (
+              <span key={m.id} className="flex items-center gap-1">
+                {lineAt("match", i) && <span aria-hidden className="h-4 w-[3px] rounded-full bg-accent" />}
+                {i > 0 && <span className="text-[10px] font-semibold text-muted">and</span>}
+                <Check owner={owner} node={m} anchor={anchor} readOnly={readOnly} onOver={over("match", i)} />
+              </span>
+            ))}
+            {lineAt("match", rule.match.length) && <span aria-hidden className="h-4 w-[3px] rounded-full bg-accent" />}
+            {!rule.match.length && <span className="rounded-full border border-dashed border-line-strong px-2 py-[2px] text-[10.5px] text-faint">every request</span>}
+            {!readOnly && <AddInRule owner={owner} cond={cond.id} rule={rule.id} part="match" />}
+          </div>
+          {/* what it does, in order, before it leaves */}
+          <div className="mt-1.5 flex flex-col gap-[5px]">
+            {rule.steps.map((s, i) => (
+              <div key={s.id}>
+                {lineAt("steps", i) && <span aria-hidden className="my-0.5 block h-[3px] rounded-full bg-accent" />}
+                <Block owner={owner} node={s} anchor={anchor} readOnly={readOnly} onOver={over("steps", i)} />
+              </div>
+            ))}
+            {lineAt("steps", rule.steps.length) && <span aria-hidden className="my-0.5 block h-[3px] rounded-full bg-accent" />}
+            {!readOnly && (
+              <div>
+                <AddInRule owner={owner} cond={cond.id} rule={rule.id} part="steps" />
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+      {/* this rule's own cable */}
+      <Handle id={rule.id} type="source" position={Position.Right} isConnectable={connectable} title={`${ruleName(cond, rule)}: where its requests go`} className="!size-3 !border-2 !border-bg !bg-accent" style={{ top: 20 }} />
+    </div>
+  );
+}
+
+/**
+ * A condition: rules in rows, tried top to bottom, each with its own cable on the right; a
+ * request takes the first rule that fits, runs that rule's steps and leaves down its cable.
+ * The last row, "otherwise", has the cable for every request no rule takes.
+ */
+function ConditionNode({ data }: { data: TopoNode["data"] }) {
   const n = data.inner!;
-  const Icon = n.kind === "tunnel" ? Laptop : n.kind === "match" ? (matchIcon[n.match_on ?? "header"] ?? stepIcon.splitter) : (stepIcon[n.kind] ?? stepIcon.splitter);
-  const tone = familyTone[stepFamily(n.kind)];
-  const out = forwards(n.kind);
-  const caption = data.draft ? "not connected" : (data.warn ?? tone.word);
+  const state = (n.state ?? "") as ApiStepState;
+  const switchStep = useTopoActions((a) => a.switchStep);
+  const edit = useTopoActions((a) => a.editRule);
+  const owner = data.siteId ? `site:${data.siteId}` : `draft:${n.id}`;
+  const anchor = data.siteId ? `in:${data.siteId}:${n.id}` : `draft:${n.id}`;
+  const caption = data.draft ? "loose: cable a site to it" : state ? (data.off?.word ?? "off") : (data.warn ?? (data.front ? "every request" : null));
+  const connectable = !data.readOnly && !data.draft;
   return (
     <div
       className={cn(
-        "node-card flex items-center gap-2.5 rounded-xl border bg-bg py-1.5 pr-3 pl-1.5 transition-[opacity,border-color,box-shadow,transform] duration-200 hover:-translate-y-0.5",
+        "node-card w-[288px] rounded-xl border bg-bg transition-[opacity,border-color,box-shadow] duration-200",
+        data.hot ? cardHot : card,
+        data.draft && !data.hot && "border-dashed",
+        state === "pass" && !data.hot && "border-dashed",
+        state === "block" && !data.hot && "border-err/50",
+        data.dim && "opacity-20",
+      )}
+    >
+      <Handle type="target" position={Position.Left} isConnectable={!data.readOnly} className="!size-2.5 !border-2 !border-bg !bg-ink-2" style={{ top: 22 }} />
+      <div className="flex items-center gap-2.5 py-1.5 pr-2.5 pl-1.5">
+        <span className={cn("grid size-7 shrink-0 place-items-center rounded-lg bg-accent text-white", state && "opacity-45")}>
+          <Blocks size={14} strokeWidth={1.8} />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-[12.5px] leading-tight font-semibold">{stepLabel(n)}</span>
+          <span className={cn("block truncate text-[10.5px] leading-tight tracking-wide", state === "block" ? "text-err" : !state && data.warn ? "text-warn" : "text-muted uppercase")}>{caption ?? "first rule that fits"}</span>
+        </span>
+        {!data.draft && data.siteId && (
+          <StepSwitch state={state} off={data.off ?? { ways: ["pass", "block"] }} readOnly={data.readOnly} onSet={(s) => switchStep(data.siteId!, n.id, s)} />
+        )}
+      </div>
+      <div className={cn(state && "opacity-60")}>
+        {(n.rules ?? []).map((r, i) => (
+          <RuleRow key={r.id} owner={owner} cond={n} rule={r} index={i} anchor={anchor} readOnly={data.readOnly} connectable={connectable} />
+        ))}
+        {!data.readOnly && (
+          <div className="border-t border-line px-2 py-1">
+            <button type="button" onClick={(e) => (e.stopPropagation(), edit(owner, n.id, { add: true }))} className="nodrag flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium text-muted hover:bg-surface hover:text-ink">
+              <Plus size={11} /> Add a rule
+            </button>
+          </div>
+        )}
+        {/* every request no rule takes */}
+        <div className="relative rounded-b-xl border-t border-line bg-surface/70 py-2 pr-7 pl-3">
+          <span className="text-[10.5px] font-bold tracking-wide text-muted uppercase">otherwise</span>
+          <span className="ml-1.5 text-[11px] text-muted">everything else</span>
+          <Handle id="else" type="source" position={Position.Right} isConnectable={connectable} title="Where every request no rule takes goes" className="!size-3 !border-2 !border-bg !bg-ink" style={{ top: "50%" }} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export const InnerNode = memo(function InnerNode({ data }: NodeProps<TopoNode>) {
+  return data.inner?.kind === "condition" ? <ConditionNode data={data} /> : <StepNode data={data} />;
+});
+
+function StepNode({ data }: { data: TopoNode["data"] }) {
+  const n = data.inner!;
+  const tone = familyTone[stepFamily(n.kind)];
+  const out = forwards(n.kind);
+  const state = (n.state ?? "") as ApiStepState;
+  const switchStep = useTopoActions((a) => a.switchStep);
+  const caption = data.draft ? "not connected" : state ? (data.off?.word ?? "off") : (data.warn ?? (data.front ? "every request" : tone.word));
+  const ways = data.ways ? wayWords[data.ways] : null;
+  return (
+    <div
+      className={cn(
+        "node-card flex items-center gap-2.5 rounded-xl border bg-bg py-1.5 pr-2.5 pl-1.5 transition-[opacity,border-color,box-shadow,transform] duration-200 hover:-translate-y-0.5",
         data.hot ? cardHot : card,
         data.draft && !data.hot && "border-dashed shadow-none",
+        state === "pass" && !data.hot && "border-dashed",
+        state === "block" && !data.hot && "border-err/50",
         data.dim && "opacity-20",
       )}
     >
       <Handle type="target" position={Position.Left} isConnectable={!data.readOnly} className="!size-2.5 !border-2 !border-bg !bg-ink-2" />
-      <span className={cn("grid size-7 shrink-0 place-items-center rounded-lg", tone.tile)}>
-        <Icon size={14} strokeWidth={1.8} />
+      <span className={cn("grid size-7 shrink-0 place-items-center rounded-lg transition-opacity", tone.tile, state && "opacity-45")}>
+        <StepGlyph node={n} size={14} />
       </span>
-      <span className="min-w-0">
-        <span className="block max-w-[170px] truncate text-[12.5px] leading-tight font-semibold">{stepLabel(n)}</span>
-        <span className={cn("block max-w-[170px] truncate text-[10.5px] leading-tight tracking-wide", !data.draft && data.warn ? "text-warn" : "text-muted uppercase")}>{caption}</span>
+      <span className={cn("min-w-0", state === "pass" && "opacity-60")}>
+        <span className={cn("block max-w-[160px] truncate text-[12.5px] leading-tight font-semibold", state === "pass" && "line-through decoration-faint")}>{stepLabel(n)}</span>
+        <span
+          className={cn(
+            "block max-w-[160px] truncate text-[10.5px] leading-tight tracking-wide",
+            state === "block" ? "text-err" : !data.draft && !state && data.warn ? "text-warn" : "text-muted uppercase",
+          )}
+        >
+          {caption}
+        </span>
       </span>
-      {out ? <Handle type="source" position={Position.Right} isConnectable={!data.readOnly} className="!size-2.5 !border-2 !border-bg !bg-ink" /> : <Handle type="source" position={Position.Right} isConnectable={false} className={hidden} />}
+      {!data.draft && data.siteId && (
+        <StepSwitch state={state} off={data.off ?? { ways: ["pass", "block"] }} readOnly={data.readOnly} onSet={(s, to) => switchStep(data.siteId!, n.id, s, to)} />
+      )}
+      {ways ? (
+        <>
+          {/* a copy or a match further along: one handle per way out, each its own cable */}
+          <span aria-hidden className="pointer-events-none flex flex-col gap-[7px] text-right text-[9.5px] leading-none font-semibold tracking-wide text-faint uppercase">
+            <span>{ways[0]}</span>
+            <span>{ways[1]}</span>
+          </span>
+          <Handle id={ways[2]} type="source" position={Position.Right} isConnectable={!data.readOnly} title={ways[0]} className="!size-2.5 !border-2 !border-bg !bg-ink" style={{ top: "34%" }} />
+          <Handle
+            id={ways[3]}
+            type="source"
+            position={Position.Right}
+            isConnectable={!data.readOnly}
+            title={ways[1]}
+            className={cn("!size-2.5 !border-2", data.ways === "copy" ? "!border-dashed !border-ink !bg-bg" : "!border-bg !bg-ink-2")}
+            style={{ top: "68%" }}
+          />
+        </>
+      ) : out ? (
+        <Handle type="source" position={Position.Right} isConnectable={!data.readOnly} className="!size-2.5 !border-2 !border-bg !bg-ink" />
+      ) : (
+        <Handle type="source" position={Position.Right} isConnectable={false} className={hidden} />
+      )}
     </div>
   );
-});
+}
 
 /**
  * A detail card that lives on the map itself, beside what it describes: it pans and zooms with

@@ -216,14 +216,125 @@ func Domain(d config.Domain, serviceIDs map[string]bool) []Problem {
 	return out
 }
 
+func end(k config.NodeKind) bool {
+	return k == config.NodeUpstream || k == config.NodeTunnel || k == config.NodeMock || k == config.NodeRedirect
+}
+
+// oneWay: steps with one cable out, which may also stand in front of the router.
+func oneWay(k config.NodeKind) bool {
+	switch k {
+	case config.NodeChaos, config.NodeRewrite, config.NodeHeaders, config.NodeBodyRewrite, config.NodeRetry,
+		config.NodeLimit, config.NodeLogin, config.NodeCache, config.NodeMaintenance, config.NodeWaitroom,
+		config.NodeFirewall, config.NodeGeo, config.NodeClean:
+		return true
+	}
+	return false
+}
+
+type placed struct {
+	n    config.Node
+	path string
+	role string // "" on the routes; inside a condition's rule: "match" (what it checks) or "step"
+}
+
+// flatten lists the nodes and, after each condition, the steps inside its rules, with their paths.
+func flatten(nodes []config.Node, path string, role string) []placed {
+	var out []placed
+	for i, n := range nodes {
+		p := fmt.Sprintf("%s[%d]", path, i)
+		out = append(out, placed{n, p, role})
+		for j, r := range n.Rules {
+			rp := fmt.Sprintf("%s.rules[%d]", p, j)
+			out = append(out, flatten(r.Match, rp+".match", "match")...)
+			out = append(out, flatten(r.Steps, rp+".steps", "step")...)
+		}
+	}
+	return out
+}
+
+// login checks a login step's people, keys or token settings. Paths are suffixes.
+func login(a config.Auth) []Problem {
+	var out []Problem
+	add := func(p, m string) { out = append(out, Problem{p, m}) }
+	switch a.Kind {
+	case "", "basic":
+		if len(a.Users) == 0 {
+			add(".users", "add at least one person, or nobody can sign in")
+		}
+		seen := map[string]bool{}
+		for i, u := range a.Users {
+			p := fmt.Sprintf(".users[%d]", i)
+			if strings.TrimSpace(u.Name) == "" || strings.Contains(u.Name, ":") {
+				add(p+".name", "write a username, without a colon")
+			}
+			if seen[u.Name] {
+				add(p+".name", u.Name+" is listed twice")
+			}
+			seen[u.Name] = true
+			if u.Hash == "" && u.Password == "" {
+				add(p+".password", "set a password")
+			} else if u.Password != "" && len(u.Password) < 8 {
+				add(p+".password", "use at least 8 characters")
+			}
+		}
+	case "api_key":
+		if !headerName.MatchString(a.APIHeader) {
+			add(".api_header", "name the header that carries the key")
+		}
+		if len(a.APIKeys) == 0 {
+			add(".api_keys", "make at least one key, or nobody gets in")
+		}
+		for i, k := range a.APIKeys {
+			if k.Hash == "" && len(k.Key) < 16 {
+				add(fmt.Sprintf(".api_keys[%d]", i), "a key needs at least 16 characters")
+			}
+		}
+	case "jwt":
+		if u, err := url.ParseRequestURI(a.JWT.JWKSURL); err != nil || u.Host == "" {
+			add(".jwt.jwks_url", "write the full JWKS URL")
+		}
+	default:
+		add(".kind", "choose basic, api_key or jwt")
+	}
+	for _, p := range a.SkipPaths {
+		if !strings.HasPrefix(p, "/") {
+			add(".skip_paths", fmt.Sprintf("%q: a path starts with /", p))
+		}
+	}
+	return out
+}
+
 func routes(g config.RouteGraph, serviceIDs map[string]bool) []Problem {
 	var out []Problem
 	add := func(path, format string, a ...any) { out = append(out, Problem{path, fmt.Sprintf(format, a...)}) }
+	addIPs := func(path string, ips []string) {
+		for _, ip := range ips {
+			if !ipOrCIDR(ip) {
+				add(path, "%q is not an address or a range like 10.0.0.0/8", ip)
+			}
+		}
+	}
 
 	nodes := map[string]config.Node{}
+	inner := map[string]bool{} // steps inside a condition: no cables of their own
 	routers := 0
-	for i, n := range g.Nodes {
-		path := fmt.Sprintf("routes.nodes[%d]", i)
+	for _, it := range flatten(g.Nodes, "routes.nodes", "") {
+		n, path := it.n, it.path
+		switch it.role {
+		case "match":
+			inner[n.ID] = true
+			if n.Kind != config.NodeMatch {
+				add(path+".kind", "what a rule checks is match steps (a path, a header, a country…), not a %s", n.Kind)
+			}
+			if n.State == config.StateBlock {
+				add(path+".state", "a check in a rule is on or off (pass), not block")
+			}
+		case "step":
+			inner[n.ID] = true
+			if !oneWay(n.Kind) {
+				add(path+".kind", "a rule's steps have one way on (a header step, a limit, a login…), not a %s", n.Kind)
+			}
+		}
 		if n.ID == "" {
 			add(path+".id", "missing")
 			continue
@@ -232,6 +343,17 @@ func routes(g config.RouteGraph, serviceIDs map[string]bool) []Problem {
 			add(path+".id", "%q is used twice", n.ID)
 		}
 		nodes[n.ID] = n
+		switch n.State {
+		case config.StateOn:
+		case config.StatePass, config.StateBlock:
+			if n.Kind == config.NodeRouter {
+				add(path+".state", "the router can't be switched off")
+			} else if n.State == config.StatePass && end(n.Kind) {
+				add(path+".state", "an end has nothing to pass requests on to: switch it off with block")
+			}
+		default:
+			add(path+".state", "use pass or block, or leave it empty (on)")
+		}
 		switch n.Kind {
 		case config.NodeRouter:
 			routers++
@@ -251,6 +373,21 @@ func routes(g config.RouteGraph, serviceIDs map[string]bool) []Problem {
 		case config.NodeMatch:
 			for _, p := range match(n) {
 				add(path+p.Path, "%s", p.Message)
+			}
+		case config.NodeCondition:
+			ids := map[string]bool{}
+			for j, r := range n.Rules {
+				p := fmt.Sprintf("%s.rules[%d]", path, j)
+				switch {
+				case r.ID == "" || r.ID == config.BranchElse || r.ID == config.BranchCopy:
+					add(p+".id", "a rule needs an id of its own (not else or copy)")
+				case ids[r.ID]:
+					add(p+".id", "%q is used twice", r.ID)
+				}
+				ids[r.ID] = true
+				if r.State != config.StateOn && r.State != config.StatePass {
+					add(p+".state", "a rule is on, or off (pass)")
+				}
 			}
 		case config.NodeRewrite:
 			if n.StripPrefix == "" && n.AddPrefix == "" {
@@ -296,7 +433,30 @@ func routes(g config.RouteGraph, serviceIDs map[string]bool) []Problem {
 			if n.LimitBurst < 0 {
 				add(path+".limit_burst", "can't be negative")
 			}
+			switch n.LimitKey {
+			case "", "ip", "api_key":
+			case "header":
+				if !headerName.MatchString(n.LimitHeader) {
+					add(path+".limit_header", "name the header to count by")
+				}
+			default:
+				add(path+".limit_key", "count by ip, api_key or header")
+			}
+			if n.LimitHeader != "" && !headerName.MatchString(n.LimitHeader) {
+				add(path+".limit_header", "%q is not a header name", n.LimitHeader)
+			}
+			if n.LimitStatus != 0 && n.LimitStatus != 429 && n.LimitStatus != 503 {
+				add(path+".limit_status", "answer 429 or 503")
+			}
+			addIPs(path+".allow_ips", n.AllowIPs)
 		case config.NodeLogin:
+			addIPs(path+".allow_ips", n.AllowIPs)
+			if n.Auth != nil {
+				for _, p := range login(*n.Auth) {
+					add(path+".auth"+p.Path, "%s", p.Message)
+				}
+				break
+			}
 			if strings.TrimSpace(n.LoginUser) == "" || strings.ContainsAny(n.LoginUser, ":") {
 				add(path+".login_user", "write a username, without a colon")
 			}
@@ -309,12 +469,59 @@ func routes(g config.RouteGraph, serviceIDs map[string]bool) []Problem {
 			if n.CacheTTLS < 1 || n.CacheTTLS > 86400*7 {
 				add(path+".cache_ttl_s", "use 1 second to 7 days")
 			}
-		case config.NodeMaintenance:
-			for _, ip := range n.AllowIPs {
-				if !ipOrCIDR(ip) {
-					add(path+".allow_ips", "%q is not an address or a range like 10.0.0.0/8", ip)
+			if n.CacheMaxKB < 0 || n.CacheMaxKB > 10240 {
+				add(path+".cache_max_kb", "use 1 to 10240 KB (0 = 512)")
+			}
+			for _, p := range n.CachePaths {
+				if !strings.HasPrefix(p, "/") {
+					add(path+".cache_paths", "%q: a path starts with /, like /api/products", p)
 				}
 			}
+		case config.NodeFirewall:
+			addIPs(path+".allow_ips", n.AllowIPs)
+			if n.WAF == nil {
+				add(path+".waf", "a firewall step needs its settings")
+				break
+			}
+			w := *n.WAF
+			if w.Paranoia < 1 || w.Paranoia > 4 {
+				add(path+".waf.paranoia", "use 1 to 4")
+			}
+			if w.Mode != "detection" && w.Mode != "prevention" {
+				add(path+".waf.mode", "choose detection (watch) or prevention (block)")
+			}
+			if w.AnomalyThreshold < 1 || w.AnomalyThreshold > 100 {
+				add(path+".waf.anomaly_threshold", "use 1 to 100")
+			}
+			if _, err := waf.Directives(w); err != nil {
+				add(path+".waf.exclusions", "%s", err.Error())
+			}
+		case config.NodeGeo:
+			if n.Geo == nil {
+				add(path+".geo", "a countries step needs its lists")
+				break
+			}
+			g := *n.Geo
+			if g.Mode != "block" && g.Mode != "allow" {
+				add(path+".geo.mode", "choose block (these stay out) or allow (only these come in)")
+			}
+			if g.Mode == "allow" && len(g.Country) == 0 {
+				add(path+".geo.block_countries", "list the countries that may come in")
+			}
+			for _, c := range g.Country {
+				if !countryRe.MatchString(strings.TrimSpace(c)) {
+					add(path+".geo.block_countries", "%q is not a two-letter country code", c)
+				}
+			}
+			for _, a := range g.ASN {
+				if !asnRe.MatchString(strings.TrimSpace(a)) {
+					add(path+".geo.block_asn", "%q is not a network number, like AS13335", a)
+				}
+			}
+			addIPs(path+".geo.allow_ips", g.AllowIP)
+		case config.NodeClean:
+		case config.NodeMaintenance:
+			addIPs(path+".allow_ips", n.AllowIPs)
 		case config.NodeWaitroom:
 			if n.MaxActive < 1 || n.MaxActive > 1000000 {
 				add(path+".max_active", "use 1 or more visitors at once")
@@ -354,19 +561,47 @@ func routes(g config.RouteGraph, serviceIDs map[string]bool) []Problem {
 		add("routes.nodes", "needs exactly one router, found %d", routers)
 	}
 
+	// Steps straight off the router: a match there has one cable, a copy's one cable is the copy.
+	offRouter := map[string]bool{}
+	for _, e := range g.Edges {
+		if f, ok := nodes[e.From]; ok && f.Kind == config.NodeRouter {
+			offRouter[e.To] = true
+		}
+	}
 	outs := map[string][]config.Edge{}
 	for i, e := range g.Edges {
 		path := fmt.Sprintf("routes.edges[%d]", i)
 		from, okF := nodes[e.From]
 		to, okT := nodes[e.To]
+		switch {
+		case okF && from.Kind == config.NodeCondition:
+			// A condition's cables are its rules' and "else", one each.
+			known := e.Branch == config.BranchElse
+			for _, r := range from.Rules {
+				known = known || r.ID == e.Branch
+			}
+			if !known {
+				add(path+".branch", "a condition's cables belong to one of its rules, or to else")
+			}
+		case e.Branch == "":
+		case e.Branch == config.BranchElse && okF && from.Kind == config.NodeMatch:
+		case e.Branch == config.BranchCopy && okF && from.Kind == config.NodeMirror:
+		default:
+			add(path+".branch", "%q: only a match has an else cable, and only a shadow copy a copy cable", e.Branch)
+		}
 		if !okF || !okT {
 			add(path, "connects a step that does not exist")
 			continue
 		}
-		if to.Kind == config.NodeRouter {
-			add(path, "nothing can send traffic into the router")
+		if inner[e.From] || inner[e.To] {
+			add(path, "a step inside a condition has no cables: the condition's cable is its way on")
+			continue
 		}
-		if from.Kind == config.NodeMirror && to.Kind != config.NodeUpstream && to.Kind != config.NodeTunnel {
+		if to.Kind == config.NodeRouter && !oneWay(from.Kind) {
+			add(path, "only a one-way step (a limit, a firewall, a login, …) can stand in front of the routes, not a %s", from.Kind)
+		}
+		isCopy := from.Kind == config.NodeMirror && (e.Branch == config.BranchCopy || offRouter[from.ID])
+		if isCopy && to.Kind != config.NodeUpstream && to.Kind != config.NodeTunnel {
 			add(path, "a shadow copy can go to a service, an address or a local tunnel, not a %s", to.Kind)
 		}
 		if from.Kind != config.NodeSplitter && e.Weight != nil {
@@ -377,15 +612,57 @@ func routes(g config.RouteGraph, serviceIDs map[string]bool) []Problem {
 
 	for id, n := range nodes {
 		es := outs[id]
+		if n.PassTo != "" {
+			found := false
+			for _, e := range es {
+				found = found || e.ID == n.PassTo
+			}
+			if !found || n.Kind != config.NodeSplitter && n.Kind != config.NodeBalance {
+				add("routes", "%s %q: switched off, it sends everything down one of its own cables (pass_to)", n.Kind, id)
+			}
+		}
 		switch n.Kind {
 		case config.NodeUpstream, config.NodeMock, config.NodeRedirect, config.NodeTunnel:
 			if len(es) > 0 {
 				add("routes", "%s %q is an end point and can't send traffic on", n.Kind, id)
 			}
-		case config.NodeMatch, config.NodeMirror, config.NodeChaos, config.NodeRewrite, config.NodeHeaders, config.NodeBodyRewrite, config.NodeRetry,
-			config.NodeLimit, config.NodeLogin, config.NodeCache, config.NodeMaintenance, config.NodeWaitroom:
+		case config.NodeMatch, config.NodeMirror:
+			// Off the router: one cable. Further along: two at most, one plain and one branch.
+			if offRouter[id] {
+				if len(es) > 1 {
+					add("routes", "%s %q straight off the site can send to one step only", n.Kind, id)
+				}
+				for _, e := range es {
+					if n.Kind == config.NodeMatch && e.Branch == config.BranchElse {
+						add("routes", "match %q straight off the site has no else cable: the site's everyday route is its else", id)
+					}
+				}
+				break
+			}
+			plain, branched := 0, 0
+			for _, e := range es {
+				if e.Branch == "" {
+					plain++
+				} else {
+					branched++
+				}
+			}
+			if plain > 1 || branched > 1 {
+				add("routes", "%s %q has one cable of each kind at most", n.Kind, id)
+			}
+		case config.NodeChaos, config.NodeRewrite, config.NodeHeaders, config.NodeBodyRewrite, config.NodeRetry,
+			config.NodeLimit, config.NodeLogin, config.NodeCache, config.NodeMaintenance, config.NodeWaitroom,
+			config.NodeFirewall, config.NodeGeo, config.NodeClean:
 			if len(es) > 1 {
 				add("routes", "%s %q can send to one step only", n.Kind, id)
+			}
+		case config.NodeCondition:
+			seen := map[string]bool{}
+			for _, e := range es {
+				if seen[e.Branch] {
+					add("routes", "condition %q has one cable per rule", id)
+				}
+				seen[e.Branch] = true
 			}
 		case config.NodeSplitter:
 			sum := 0
@@ -407,6 +684,23 @@ func routes(g config.RouteGraph, serviceIDs map[string]bool) []Problem {
 
 	if cyc := findCycle(nodes, outs); cyc != "" {
 		add("routes", "traffic would loop through %s", cyc)
+		return out
+	}
+
+	// The steps in front of the router are one line: every request passes each of them once.
+	ins := map[string]int{}
+	for _, e := range g.Edges {
+		ins[e.To]++
+	}
+	for _, n := range g.Nodes {
+		if n.Kind == config.NodeRouter && ins[n.ID] > 1 {
+			add("routes", "only one step can hand requests to the router")
+		}
+	}
+	for _, id := range g.Front() {
+		if ins[id] > 1 {
+			add("routes", "step %q in front of the routes has %d ways in: the steps there are one line", id, ins[id])
+		}
 	}
 	return out
 }
@@ -414,6 +708,7 @@ func routes(g config.RouteGraph, serviceIDs map[string]bool) []Problem {
 var (
 	headerName = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
 	countryRe  = regexp.MustCompile(`^[A-Za-z]{2}$`)
+	asnRe      = regexp.MustCompile(`^(?i)AS\d{1,10}$`)
 	clockRe    = regexp.MustCompile(`^([01]\d|2[0-3]):[0-5]\d$`)
 )
 

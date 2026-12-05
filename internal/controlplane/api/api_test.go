@@ -135,16 +135,44 @@ func TestEndToEnd(t *testing.T) {
 func TestSecretsNeverLeave(t *testing.T) {
 	e := newEnv(t, "")
 	e.do("POST", "/v1/domains", map[string]any{"host": "api.example.com"})
+	// Login steps: one for API keys (its first key made on the map, sent once), one for people.
+	const first = "ayk_made_on_the_map_0123456789"
+	cfg := config.Domain{Host: "api.example.com", Routes: config.RouteGraph{Nodes: []config.Node{
+		{ID: "router", Kind: config.NodeRouter},
+		{ID: "keys", Kind: config.NodeLogin, Auth: &config.Auth{Kind: "api_key", APIHeader: "X-API-Key", APIKeys: []config.APIKey{{ID: "k1", Label: "first", Key: first}}}},
+		{ID: "people", Kind: config.NodeLogin, Auth: &config.Auth{Kind: "basic", Realm: "Staff", Users: []config.BasicUser{{Name: "ops", Password: "open sesame 42"}}}},
+	}}}
+	if rec, _ := e.do("PUT", "/v1/domains/api-example-com", map[string]any{"config": cfg}); rec.Code != 200 {
+		t.Fatalf("login steps: %d %s", rec.Code, rec.Body.String())
+	}
 	rec, body := e.do("POST", "/v1/domains/api-example-com/api-keys", map[string]string{"label": "Mobile app"})
 	if rec.Code != 201 || !strings.HasPrefix(body["key"].(string), "ayk_") {
 		t.Fatalf("create key: %d %s", rec.Code, rec.Body.String())
 	}
-	e.do("POST", "/v1/domains/api-example-com/users", map[string]string{"name": "qa", "password": "correct horse battery"})
+	if rec, _ := e.do("POST", "/v1/domains/api-example-com/users", map[string]string{"name": "qa", "password": "correct horse battery"}); rec.Code != 201 {
+		t.Fatalf("add person: %d %s", rec.Code, rec.Body.String())
+	}
+	stored, _ := e.store.GetDomain(context.Background(), "api-example-com")
+	for _, n := range stored.Routes.Nodes {
+		if n.Auth == nil {
+			continue
+		}
+		for _, k := range n.Auth.APIKeys {
+			if k.Key != "" || len(k.Hash) != 64 {
+				t.Fatalf("a key is kept as its hash only: %+v", k)
+			}
+		}
+		for _, u := range n.Auth.Users {
+			if u.Password != "" || !strings.HasPrefix(u.Hash, "$2a$") {
+				t.Fatalf("a password is kept as its hash only: %+v", u)
+			}
+		}
+	}
 
 	for _, path := range []string{"/v1/domains", "/v1/domains/api-example-com", "/v1/domains/api-example-com/snapshots"} {
 		rec, _ := e.do("GET", path, nil)
-		if strings.Contains(rec.Body.String(), `"hash"`) || strings.Contains(rec.Body.String(), "$2a$") {
-			t.Fatalf("%s leaked a hash: %s", path, rec.Body.String())
+		if strings.Contains(rec.Body.String(), `"hash"`) || strings.Contains(rec.Body.String(), "$2a$") || strings.Contains(rec.Body.String(), first) {
+			t.Fatalf("%s leaked a secret: %s", path, rec.Body.String())
 		}
 	}
 }
