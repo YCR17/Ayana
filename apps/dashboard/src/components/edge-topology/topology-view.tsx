@@ -76,7 +76,8 @@ import {
   setEdgeWeight,
   setStepState,
   stepChoices,
-  cutFront,
+  frontCable,
+  FRONT_CABLE,
   stepLabel,
   stepWord,
   type WayHandle,
@@ -1757,7 +1758,8 @@ function Inner() {
   const selTarget = sel?.kind === "target" ? targets.get(sel.key) : undefined;
   const ownerSite = sel?.kind === "step" || sel?.kind === "cable" || sel?.kind === "check" ? siteOf(sel.site) : undefined;
   const selStep = sel?.kind === "step" && ownerSite ? findStep(ownerSite, sel.node)?.node : undefined;
-  const selCable = sel?.kind === "cable" ? ownerSite?.routes.edges.find((e) => e.id === sel.edge) : undefined;
+  const selCable =
+    sel?.kind === "cable" && ownerSite ? (sel.edge === FRONT_CABLE ? frontCable(ownerSite) : ownerSite.routes.edges.find((e) => e.id === sel.edge)) : undefined;
   const selDraft = sel?.kind === "draft" ? drafts.find((x) => x.id === sel.id) : undefined;
   const backToSite = (id: string) => setSelected({ kind: "site", id, at: `site:${id}` });
 
@@ -1855,7 +1857,7 @@ function Inner() {
         }}
         onBack={() => backToSite(ownerSite.id)}
       />
-      {!preview && !pending[ownerSite.id] && <ThroughCable key={`thru:${ownerSite.id}:${selCable.id}`} siteId={ownerSite.id} edgeId={selCable.id} onTrail={showTrail} />}
+      {!preview && !pending[ownerSite.id] && selCable.id !== FRONT_CABLE && <ThroughCable key={`thru:${ownerSite.id}:${selCable.id}`} siteId={ownerSite.id} edgeId={selCable.id} onTrail={showTrail} />}
       </div>
     ) : null;
 
@@ -2060,7 +2062,7 @@ function Inner() {
               if (d?.draftId) {
                 setSelected({ kind: "draft", id: d.draftId, at: `draft:${d.draftId}` });
                 setFocus(null);
-              } else if ((edge.id.startsWith("v:") || d?.front) && d?.siteId) {
+              } else if (edge.id.startsWith("v:") && d?.siteId) {
                 setSelected({ kind: "site", id: d.siteId, at: `site:${d.siteId}` });
                 setFocus(`site:${d.siteId}`);
               } else if (d?.siteId && d.edgeId) {
@@ -2329,9 +2331,6 @@ function Inner() {
               } else if (d?.draftId && d.draftKey) {
                 remember();
                 setDrafts((ds) => ds.map((x) => (x.id === d.draftId ? { ...x, outs: x.outs.filter((k) => k !== d.draftKey) } : x)));
-              } else if (d?.front && d.siteId) {
-                const site = siteOf(d.siteId);
-                if (site) stage(cutFront(site), `${site.host}: removed a cable`);
               } else if (d?.siteId && d.edgeId) {
                 const site = siteOf(d.siteId);
                 if (site) stage(unwire(site, d.edgeId), `${site.host}: removed a cable`);
@@ -3026,7 +3025,7 @@ function ContextMenu({
         ))}
       {edge && (
         <>
-          {!edge.id.startsWith("v:") && !edge.data?.front && <MenuItem icon={Eye} label="Details" onClick={run(() => onOpenEdge(edge))} />}
+          {!edge.id.startsWith("v:") && <MenuItem icon={Eye} label="Details" onClick={run(() => onOpenEdge(edge))} />}
           {edge.id.startsWith("v:") ? (
             <MenuItem icon={Eye} label="Site details" onClick={run(() => onOpenEdge(edge))} />
           ) : (

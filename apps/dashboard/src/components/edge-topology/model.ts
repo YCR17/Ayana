@@ -690,9 +690,8 @@ function layoutInner(state: ApiEdgeState, opts: Parameters<typeof layout>[1]): {
           source: `site:${s.id}`,
           target: head,
           type: "topo",
-          selectable: false,
           reconnectable: false,
-          data: { rps: siteRps, err, idle: siteRps === 0, siteId: s.id, front: true, dim: opts.trail ? !onTrail : fp ? !on : dimmed(`site:${s.id}`), hot: on, trail: !!onTrail },
+          data: { rps: siteRps, err, idle: siteRps === 0, siteId: s.id, edgeId: FRONT_CABLE, front: true, dim: opts.trail ? !onTrail : fp ? !on : dimmed(`site:${s.id}`), hot: on, trail: !!onTrail },
         });
       }
       for (const e of s.routes.edges) {
@@ -893,6 +892,13 @@ export function focusPath(sites: ApiDomain[], focus: string | null | undefined):
       const id = focus.slice(`in:${s.id}:`.length);
       back(id);
       fwd(id);
+    } else if (focus === `x:${s.id}:${FRONT_CABLE}`) {
+      // From the site card into its first step in front, and on from there.
+      const head = frontOf(s)[0];
+      if (head) {
+        canvas.add(`site:${s.id}`).add(`in:${s.id}:${head}`);
+        fwd(head);
+      }
     } else if (focus.startsWith(`x:${s.id}:`)) {
       const e = s.routes.edges.find((x) => x.id === focus.slice(`x:${s.id}:`.length));
       if (e) {
@@ -2148,6 +2154,7 @@ export function promoteEdge(site: ApiDomain, edgeId: string): ApiDomain {
  * other branches, their shares scaled to 100%.
  */
 export function unwire(site: ApiDomain, edgeId: string): ApiDomain {
+  if (edgeId === FRONT_CABLE) return cutFront(site);
   const d = clone(site);
   const e = d.routes.edges.find((x) => x.id === edgeId);
   if (!e) return d;
@@ -2162,6 +2169,15 @@ export function unwire(site: ApiDomain, edgeId: string): ApiDomain {
  * request takes (its cable on is removed), and stays on the map, not connected, like any step
  * whose cable was cut. The step after it, if any, is now the first in front.
  */
+/** The id the map gives the cable from a site card to its first step in front. */
+export const FRONT_CABLE = "@front";
+
+/** That cable as a route cable, for the cable panel: from the site to its first step in front. */
+export function frontCable(site: ApiDomain): ApiEdge | undefined {
+  const head = frontOf(site)[0];
+  return head ? { id: FRONT_CABLE, from: FRONT_CABLE, to: head } : undefined;
+}
+
 export function cutFront(site: ApiDomain): ApiDomain {
   const head = frontOf(site)[0];
   if (!head) return clone(site);

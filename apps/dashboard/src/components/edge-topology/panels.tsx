@@ -42,7 +42,7 @@ import { cn } from "@/lib/format";
 import { Choice, ToggleRow } from "@/components/ui/form-bits";
 import { createEditorStore, EditorContext } from "@/components/topology/store";
 import { SlotPanel } from "@/components/topology/slot-panel";
-import { findStep, frontOf, matchLabel as matchLabelOf, offWays, passCable, ruleName, twoWay, pathsReaching, previewBodyRules, rewriteMiss, rewritePath, stepChoices, stepFamily, stepLabel, type StepChoice, type StepFamily } from "./model";
+import { FRONT_CABLE, findStep, frontOf, matchLabel as matchLabelOf, offWays, passCable, ruleName, twoWay, pathsReaching, previewBodyRules, rewriteMiss, rewritePath, stepChoices, stepFamily, stepLabel, type StepChoice, type StepFamily } from "./model";
 
 /** The site's own settings that stay with the site, not on a route: HTTPS. */
 export type Slot = "tls";
@@ -184,6 +184,7 @@ export function StepGrid({ onAdd, compact }: { onAdd: (choice: StepChoice) => vo
 const strip = (u?: string) => (u ?? "").replace(/^https?:\/\//, "");
 
 export function nodeName(site: ApiDomain, id: string, services: ApiService[]): string {
+  if (id === FRONT_CABLE) return site.host; // the site card, where every request comes in
   const n = site.routes.nodes.find((x) => x.id === id);
   if (!n) return id;
   switch (n.kind) {
@@ -1474,6 +1475,9 @@ export function CablePanel({
         <Figure label="p95" value={stats ? `${Math.round(stats.p95_ms)} ms` : "—"} />
         <Figure label="errors" value={stats ? `${stats.error_pct.toFixed(1)}%` : "—"} tone={stats && stats.error_pct >= 5 ? "text-err" : undefined} />
       </div>
+      {edge.id === FRONT_CABLE && (
+        <p className="text-[12.5px] text-muted">Every request to {site.host} goes through this cable first. Removing it leaves the step on the map, not connected; the step after it is then first.</p>
+      )}
       {from?.kind === "splitter" && <Slider id={`cable-${edge.id}`} label="Share of the split" value={edge.weight ?? 0} readOnly={readOnly} onCommit={onWeight} />}
       {to?.kind === "upstream" && (
         <div className="flex flex-col gap-4 border-t border-line pt-5">
