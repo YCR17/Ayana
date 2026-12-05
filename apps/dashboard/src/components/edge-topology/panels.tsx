@@ -3,7 +3,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeftRight,
-  Blocks,
   Braces,
   Clock,
   Construction,
@@ -64,10 +63,13 @@ export const stepGroups: { title: string; items: StepItem[] }[] = [
       { choice: "match_schedule", icon: Clock, word: "Time of day", hint: "Office hours, a promo window" },
     ],
   },
-  {
-    title: "Run steps only sometimes",
-    items: [{ choice: "condition", icon: Blocks, word: "Condition", hint: "If it matches, run the steps inside" }],
-  },
+  // Condition steps are switched off for now: not offered anywhere (panel, palette, menus).
+  // Sites that already have one keep it, shown and run as before. To bring it back, put this
+  // group back and the Blocks icon in the imports above.
+  // {
+  //   title: "Run steps only sometimes",
+  //   items: [{ choice: "condition", icon: Blocks, word: "Condition", hint: "If it matches, run the steps inside" }],
+  // },
   {
     title: "Share the load, stay up",
     items: [
