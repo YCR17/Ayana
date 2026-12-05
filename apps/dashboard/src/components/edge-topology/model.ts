@@ -655,11 +655,128 @@ function stepWarning(site: ApiDomain, n: ApiNode): string | undefined {
   if (n.kind === "failover" && outs.length === 1) return "add a backup cable";
   if (n.kind === "balance" && outs.length === 1) return "add a second cable";
   if (n.kind === "login" && !n.has_login && !n.login_password) return "set a password";
+  if (n.kind === "rewrite") {
+    const miss = rewriteMiss(site, n);
+    if (miss) return `never sees ${miss.strip}`;
+  }
+  if (n.kind === "body_rewrite" && !n.body_rules?.length && !n.location_from) return "add a rule";
   if (n.kind === "splitter") {
     const sum = outs.reduce((a, e) => a + (e.weight ?? 0), 0);
     if (outs.length && sum !== 100) return `weights add up to ${sum}%`;
   }
   return undefined;
+}
+
+/* ---------------- body rewrite, on paper ---------------- */
+
+/**
+ * Why the edge (Go's RE2) would refuse a pattern the browser accepts: lookaround and
+ * backreferences. null when there is nothing to say.
+ */
+export function re2Problem(pattern: string): string | null {
+  if (/\(\?<?[=!]/.test(pattern)) return "lookahead and lookbehind ((?=…), (?<=…)) don't work on the edge (RE2)";
+  if (/\(\?<[A-Za-z]/.test(pattern)) return "write named groups as (?P<name>…) for the edge";
+  if (/\\[1-9]/.test(pattern)) return "backreferences (\\1) don't work on the edge (RE2)";
+  return null;
+}
+
+/**
+ * Runs body rewrite rules on a sample, in order, the way the edge does: plain text stays plain
+ * (a $ in its replacement is just a $), regex replacements may use $1 or ${name}.
+ */
+export function previewBodyRules(text: string, rules: { find: string; replace: string; regex?: boolean; ignore_case?: boolean }[]): { out: string; count: number; errors: (string | null)[] } {
+  let out = text;
+  let count = 0;
+  const errors = rules.map((r) => {
+    if (!r.find) return null;
+    let re: RegExp;
+    try {
+      // RE2 writes named groups (?P<name>…); the browser wants (?<name>…).
+      const src = r.regex ? r.find.replace(/\(\?P</g, "(?<") : r.find.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      re = new RegExp(src, r.ignore_case ? "gi" : "g");
+    } catch (e) {
+      return `doesn't compile: ${(e as Error).message.replace(/^Invalid regular expression: /, "")}`;
+    }
+    const problem = r.regex ? re2Problem(r.find) : null;
+    if (problem) return problem;
+    const hits = out.match(re)?.length ?? 0;
+    count += hits;
+    out = r.regex ? out.replace(re, r.replace.replace(/\$\{([A-Za-z_]\w*)\}/g, "$<$1>").replace(/\$\{(\d+)\}/g, "$$$1")) : out.replace(re, () => r.replace);
+    return null;
+  });
+  return { out, count, errors };
+}
+
+/* ---------------- which paths reach a step ---------------- */
+
+/**
+ * The path patterns that can reach a step: those of the path matches in front of it. null when
+ * any path can (no path match on the way, or a rewrite before it changes the path anyway).
+ * Only a match hanging off the router filters: the edge tries matches there, and a match
+ * further along passes everything through.
+ */
+export function pathsReaching(site: ApiDomain, nodeId: string): string[] | null {
+  const nodes = new Map(site.routes.nodes.map((n) => [n.id, n]));
+  const router = site.routes.nodes.find((n) => n.kind === "router");
+  const out = new Set<string>();
+  let any = false;
+  const seen = new Set<string>();
+  const back = (id: string) => {
+    if (any || seen.has(id)) return;
+    seen.add(id);
+    const ins = site.routes.edges.filter((e) => e.to === id);
+    if (!ins.length) return; // not connected: nothing reaches it
+    for (const e of ins) {
+      const from = nodes.get(e.from);
+      if (!from || from.kind === "router") {
+        any = true; // reached from the router without a path match on the way
+        return;
+      }
+      if (from.kind === "rewrite") {
+        any = true; // the path is changed before it gets here: can't tell on paper
+        return;
+      }
+      const filters = from.kind === "match" && from.match_on === "path" && site.routes.edges.some((x) => x.to === from.id && x.from === router?.id);
+      if (filters) for (const p of (from.value ?? "").split(",").map((x) => x.trim()).filter(Boolean)) out.add(p);
+      else back(from.id);
+    }
+  };
+  back(nodeId);
+  return any || !out.size ? null : [...out];
+}
+
+/** Whether a path matched by pattern can start with prefix (as a whole segment). */
+export function patternReaches(pattern: string, prefix: string): boolean {
+  const s = prefix.replace(/\/$/, "");
+  if (!s || pattern === "/") return true;
+  if (pattern.endsWith("*")) {
+    const q = pattern.slice(0, -1);
+    return s.startsWith(q) || q === s || q.startsWith(s + "/");
+  }
+  const p = pattern.replace(/\/$/, "");
+  return p === s || p.startsWith(s + "/") || s.startsWith(p + "/");
+}
+
+/** What a rewrite step does to one path, the way the edge does it. */
+export function rewritePath(path: string, strip?: string, add?: string): string {
+  let p = path;
+  const s = (strip ?? "").replace(/\/$/, "");
+  if (s && (p === s || p.startsWith(s + "/"))) p = p.slice(s.length);
+  if (!p.startsWith("/")) p = "/" + p;
+  const a = (add ?? "").replace(/\/$/, "");
+  if (a) p = p === "/" ? a + "/" : a + p;
+  return p;
+}
+
+/**
+ * A rewrite that removes a prefix none of the requests reaching it can have: say /assets
+ * behind a match on /home. Those requests go elsewhere, so the removal never happens.
+ */
+export function rewriteMiss(site: ApiDomain, n: ApiNode): { strip: string; paths: string[] } | null {
+  if (n.kind !== "rewrite" || !n.strip_prefix) return null;
+  const paths = pathsReaching(site, n.id);
+  if (!paths || paths.some((p) => patternReaches(p, n.strip_prefix!))) return null;
+  return { strip: n.strip_prefix.replace(/\/$/, ""), paths };
 }
 
 /** The machine or network a destination runs on, for the infrastructure view. */
@@ -809,6 +926,7 @@ export type StepKind =
   | "tunnel"
   | "rewrite"
   | "headers"
+  | "body_rewrite"
   | "failover"
   | "balance"
   | "retry"
@@ -819,6 +937,7 @@ export type StepKind =
   | "waitroom";
 
 export const stepDefaults: Record<StepKind, Partial<ApiNode>> = {
+  body_rewrite: { body_rules: [] },
   tunnel: { tunnel_id: "tun_dev" },
   splitter: {},
   match: { header: "X-Dev-Route", value: "dev" },
@@ -848,6 +967,7 @@ export const stepWord: Record<StepKind, string> = {
   tunnel: "a local tunnel",
   rewrite: "a path rewrite",
   headers: "a headers step",
+  body_rewrite: "a body rewrite",
   failover: "a failover",
   balance: "a load balancer",
   retry: "a retry",
@@ -877,6 +997,7 @@ export type StepChoice =
   | "redirect"
   | "rewrite"
   | "headers"
+  | "body_rewrite"
   | "failover"
   | "balance"
   | "retry"
@@ -901,6 +1022,7 @@ export const stepChoices: Record<StepChoice, { kind: StepKind; props: Partial<Ap
   redirect: { kind: "redirect", props: {} },
   rewrite: { kind: "rewrite", props: {} },
   headers: { kind: "headers", props: {} },
+  body_rewrite: { kind: "body_rewrite", props: {} },
   failover: { kind: "failover", props: {} },
   balance: { kind: "balance", props: {} },
   retry: { kind: "retry", props: {} },
@@ -970,6 +1092,10 @@ export function stepLabel(n: ApiNode): string {
         (n.remove_response_headers?.length ?? 0);
       return `Headers · ${c}`;
     }
+    case "body_rewrite": {
+      const n2 = n.body_rules?.length ?? 0;
+      return `Rewrite body · ${n2} ${n2 === 1 ? "rule" : "rules"}`;
+    }
     case "failover":
       return "Failover";
     case "balance":
@@ -1005,6 +1131,7 @@ export function stepFamily(kind: ApiNode["kind"]): StepFamily {
       return "share";
     case "rewrite":
     case "headers":
+    case "body_rewrite":
       return "change";
     case "limit":
     case "login":
@@ -1020,7 +1147,7 @@ export function stepFamily(kind: ApiNode["kind"]): StepFamily {
 }
 
 /** Steps put in front of the everyday route when added (they pass traffic on). */
-const inFront: StepKind[] = ["splitter", "chaos", "rewrite", "headers", "failover", "balance", "retry", "limit", "login", "cache", "maintenance", "waitroom"];
+const inFront: StepKind[] = ["splitter", "chaos", "rewrite", "headers", "body_rewrite", "failover", "balance", "retry", "limit", "login", "cache", "maintenance", "waitroom"];
 /** Steps with several cables out, every one a way the request can go. */
 export const manyOut = (k: ApiNode["kind"]) => k === "splitter" || k === "failover" || k === "balance";
 

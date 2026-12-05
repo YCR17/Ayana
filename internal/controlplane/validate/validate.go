@@ -272,6 +272,10 @@ func routes(g config.RouteGraph, serviceIDs map[string]bool) []Problem {
 					add(path, "%s is set by Ayana itself and can't be changed here", h)
 				}
 			}
+		case config.NodeBodyRewrite:
+			for _, p := range bodyRewrite(n) {
+				add(path+p.Path, "%s", p.Message)
+			}
 		case config.NodeBalance:
 			switch n.Balance {
 			case "", config.BalanceRoundRobin, config.BalanceLeastConn, config.BalanceSticky, config.BalanceRandom:
@@ -378,7 +382,7 @@ func routes(g config.RouteGraph, serviceIDs map[string]bool) []Problem {
 			if len(es) > 0 {
 				add("routes", "%s %q is an end point and can't send traffic on", n.Kind, id)
 			}
-		case config.NodeMatch, config.NodeMirror, config.NodeChaos, config.NodeRewrite, config.NodeHeaders, config.NodeRetry,
+		case config.NodeMatch, config.NodeMirror, config.NodeChaos, config.NodeRewrite, config.NodeHeaders, config.NodeBodyRewrite, config.NodeRetry,
 			config.NodeLimit, config.NodeLogin, config.NodeCache, config.NodeMaintenance, config.NodeWaitroom:
 			if len(es) > 1 {
 				add("routes", "%s %q can send to one step only", n.Kind, id)
@@ -447,6 +451,42 @@ func list(s string) []string {
 		if p = strings.TrimSpace(p); p != "" {
 			out = append(out, p)
 		}
+	}
+	return out
+}
+
+// bodyRewrite checks a body rewrite step: rules that compile, sane limits. Paths are suffixes.
+func bodyRewrite(n config.Node) []Problem {
+	var out []Problem
+	add := func(p, m string) { out = append(out, Problem{p, m}) }
+	if len(n.BodyRules) == 0 && n.LocationFrom == "" {
+		add(".body_rules", "add at least one rule to find and replace")
+	}
+	if len(n.BodyRules) > config.BodyRulesLimit {
+		add(".body_rules", fmt.Sprintf("use at most %d rules", config.BodyRulesLimit))
+	}
+	for i, r := range n.BodyRules {
+		p := fmt.Sprintf(".body_rules[%d]", i)
+		if r.Find == "" {
+			add(p+".find", "write what to find")
+			continue
+		}
+		if r.Regex {
+			if _, err := config.CompileBodyRule(r); err != nil {
+				add(p+".find", "this regex does not compile: "+err.Error())
+			}
+		}
+	}
+	if n.BodyMaxKB < 0 || n.BodyMaxKB > config.BodyMaxKBLimit {
+		add(".body_max_kb", fmt.Sprintf("use 1 to %d KB (0 = %d)", config.BodyMaxKBLimit, config.BodyMaxKBDefault))
+	}
+	for _, t := range n.BodyTypes {
+		if !strings.Contains(t, "/") {
+			add(".body_types", fmt.Sprintf("%q is not a media type, like text/html", t))
+		}
+	}
+	if (n.LocationFrom == "") != (n.LocationTo == "") {
+		add(".location_to", "redirects and cookies need both: what they start with and what it becomes")
 	}
 	return out
 }

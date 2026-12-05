@@ -9,6 +9,7 @@ package e2e
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -20,6 +21,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -98,12 +100,49 @@ func (b *backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if attempt <= failFor {
 		status = 502
 	}
+	if status == 200 && b.page(w, r) {
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("X-Backend", b.name)
 	w.Header().Set("Server", "nginx")
 	w.Header().Set("Cache-Control", "public, max-age=60")
 	w.WriteHeader(status)
 	fmt.Fprintf(w, `{"from":%q,"path":%q}`, b.name, r.URL.Path)
+}
+
+// pageHTML is the page the backends serve; its links point at /assets and an internal host.
+const pageHTML = `<html><link href="/assets/app.css"><script src="/assets/app.js"></script><a href="http://internal:8080/next">next</a></html>`
+
+// page answers the paths that look like a real app: HTML, an image, a gzip page, a redirect
+// with a cookie. Everything else gets the JSON echo.
+func (b *backend) page(w http.ResponseWriter, r *http.Request) bool {
+	h := w.Header()
+	h.Set("X-Backend", b.name)
+	switch {
+	case strings.HasPrefix(r.URL.Path, "/page"):
+		h.Set("Content-Type", "text/html; charset=utf-8")
+		h.Set("ETag", `"page-v1"`)
+		io.WriteString(w, pageHTML)
+	case strings.HasPrefix(r.URL.Path, "/img"):
+		h.Set("Content-Type", "image/png")
+		io.WriteString(w, pageHTML) // bytes that would match the rules, in a type they must not touch
+	case strings.HasPrefix(r.URL.Path, "/gz"):
+		var buf bytes.Buffer
+		zw := gzip.NewWriter(&buf)
+		io.WriteString(zw, pageHTML)
+		zw.Close()
+		h.Set("Content-Type", "text/html")
+		h.Set("Content-Encoding", "gzip") // sent even unasked, as some services do
+		w.Write(buf.Bytes())
+	case r.URL.Path == "/login":
+		h.Add("Set-Cookie", "sid=1; Path=/app; HttpOnly")
+		h.Set("Location", "/app/dashboard")
+		w.WriteHeader(302)
+	default:
+		return false
+	}
+	return true
 }
 
 func (b *backend) start(t *testing.T) {
@@ -193,7 +232,11 @@ func newEdge(t *testing.T) *edge {
 		t:      t,
 		api:    httptest.NewServer(srv.Handler()),
 		proxy:  httptest.NewServer(rt),
-		client: &http.Client{Transport: &http.Transport{MaxIdleConnsPerHost: 64}, Timeout: 20 * time.Second},
+		client: &http.Client{
+			Transport:     &http.Transport{MaxIdleConnsPerHost: 64},
+			Timeout:       20 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, // see redirects as they are
+		},
 		be:     map[string]*backend{},
 		svc:    map[string]string{},
 		seen:   map[string][]hit{},

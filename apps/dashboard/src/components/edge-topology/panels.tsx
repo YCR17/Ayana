@@ -10,6 +10,7 @@ import {
   CornerUpRight,
   Database,
   EyeOff,
+  FileCode,
   Filter,
   Flag,
   Gauge,
@@ -22,23 +23,25 @@ import {
   Network,
   Replace,
   RotateCw,
+  Plus,
   Route,
   Scale,
   Search,
   ShieldCheck,
   Split,
   Trash2,
+  TriangleAlert,
   Unplug,
   Zap,
   type LucideIcon,
 } from "lucide-react";
-import type { ApiDomain, ApiEdge, ApiNode, ApiPipeline, ApiService, MatchOn } from "@/lib/api-types";
+import type { ApiDomain, ApiEdge, ApiNode, ApiPipeline, ApiService, BodyRule, MatchOn } from "@/lib/api-types";
 import { toApiPipeline, toUiDomain } from "@/lib/adapt";
 import { cn } from "@/lib/format";
 import { Choice, ToggleRow } from "@/components/ui/form-bits";
 import { createEditorStore, EditorContext } from "@/components/topology/store";
 import { SlotPanel } from "@/components/topology/slot-panel";
-import { stepChoices, stepFamily, stepLabel, type StepChoice, type StepFamily } from "./model";
+import { pathsReaching, previewBodyRules, rewriteMiss, rewritePath, stepChoices, stepFamily, stepLabel, type StepChoice, type StepFamily } from "./model";
 
 export type Slot = "tls" | "rate_limit" | "geo_ip" | "waf" | "auth" | "cache" | "sanitizer";
 
@@ -79,10 +82,11 @@ export const stepGroups: { title: string; items: StepItem[] }[] = [
     ],
   },
   {
-    title: "Change the request",
+    title: "Change the request or answer",
     items: [
       { choice: "rewrite", icon: Replace, word: "Rewrite path", hint: "/api/users becomes /users" },
       { choice: "headers", icon: Heading, word: "Headers", hint: "Set or remove, both ways" },
+      { choice: "body_rewrite", icon: FileCode, word: "Rewrite body", hint: "Find and replace in pages, text or regex" },
     ],
   },
   {
@@ -115,6 +119,7 @@ export const stepIcon: Record<string, LucideIcon> = {
   redirect: CornerUpRight,
   rewrite: Replace,
   headers: Heading,
+  body_rewrite: FileCode,
   failover: LifeBuoy,
   balance: Scale,
   retry: RotateCw,
@@ -225,6 +230,7 @@ const stepTitle: Record<string, string> = {
   tunnel: "Local tunnel",
   rewrite: "Rewrite path",
   headers: "Headers",
+  body_rewrite: "Rewrite body",
   failover: "Failover",
   balance: "Load balance",
   retry: "Retry",
@@ -337,7 +343,7 @@ export function StepPanel({
       {node.kind === "match" && <MatchForm key={node.match_on ?? "header"} node={node} f={f} readOnly={readOnly} onChange={onChange} to={outs[0] ? nodeName(site, outs[0].to, services) : undefined} />}
 
       {node.kind !== "match" && node.kind in moreForms && (
-        <StepForm node={node} f={f} readOnly={readOnly} onChange={onChange} outs={outs.map((e) => ({ id: e.id, name: nodeName(site, e.to, services) }))} onPromote={onPromote} />
+        <StepForm site={site.id === "loose" ? undefined : site} node={node} f={f} readOnly={readOnly} onChange={onChange} outs={outs.map((e) => ({ id: e.id, name: nodeName(site, e.to, services) }))} onPromote={onPromote} />
       )}
 
       {node.kind === "mirror" && (
@@ -596,9 +602,10 @@ function MatchForm({ node, f, readOnly, onChange, to }: { node: ApiNode; f: stri
   );
 }
 
-const moreForms: Record<string, true> = { rewrite: true, headers: true, failover: true, balance: true, retry: true, limit: true, login: true, cache: true, maintenance: true, waitroom: true };
+const moreForms: Record<string, true> = { rewrite: true, headers: true, body_rewrite: true, failover: true, balance: true, retry: true, limit: true, login: true, cache: true, maintenance: true, waitroom: true };
 
 function StepForm({
+  site,
   node,
   f,
   readOnly,
@@ -606,6 +613,8 @@ function StepForm({
   outs,
   onPromote,
 }: {
+  /** the site it belongs to; missing for a loose step */
+  site?: ApiDomain;
   node: ApiNode;
   f: string;
   readOnly: boolean;
@@ -618,21 +627,47 @@ function StepForm({
   const note = (t: React.ReactNode) => <p className="text-[12.5px] text-muted">{t}</p>;
   switch (node.kind) {
     case "rewrite": {
-      const sample = `${node.strip_prefix || ""}/users`.replace(/\/+/g, "/");
+      // Shown with the paths that really reach this step (from the path match in front of it).
+      const reaching = site ? pathsReaching(site, node.id) : null;
+      const miss = site ? rewriteMiss(site, node) : null;
       const strip = (node.strip_prefix ?? "").replace(/\/$/, "");
-      const rest = strip && (sample === strip || sample.startsWith(strip + "/")) ? sample.slice(strip.length) || "/" : sample;
-      const after = `${(node.add_prefix ?? "").replace(/\/$/, "")}${rest}`;
+      const examples = (
+        reaching
+          ? reaching.flatMap((p) => (p.endsWith("*") ? [p.slice(0, -1) + "x"] : [p.replace(/\/$/, "") || "/", `${p.replace(/\/$/, "")}/page`]))
+          : [strip || "/", `${strip}/users`]
+      )
+        .map((p) => p.replace(/\/+/g, "/") || "/")
+        .filter((p, i, all) => all.indexOf(p) === i)
+        .slice(0, 4);
       return (
         <>
           <div className="grid grid-cols-2 gap-3">
             <Field id={`${f}-sp`} label="Remove from the front" value={node.strip_prefix ?? ""} readOnly={readOnly} onCommit={(v) => onChange({ strip_prefix: v.trim() || undefined }, `rewrite removes ${v.trim() || "nothing"}`)} />
             <Field id={`${f}-ap`} label="Put in front" value={node.add_prefix ?? ""} readOnly={readOnly} onCommit={(v) => onChange({ add_prefix: v.trim() || undefined }, `rewrite adds ${v.trim() || "nothing"}`)} />
           </div>
-          <p className="flex items-center gap-2 rounded-xl bg-surface px-3 py-2.5 font-mono text-[12.5px]">
-            <span className="truncate">{sample}</span>
-            <span className="text-muted">→</span>
-            <span className="truncate font-medium">{after}</span>
-          </p>
+          <div className="flex flex-col gap-1 rounded-xl bg-surface px-3 py-2.5 font-mono text-[12.5px]">
+            {reaching && <span className="mb-1 font-sans text-[11.5px] text-muted">What reaches this step ({reaching.join(", ")}) becomes:</span>}
+            {examples.map((p) => {
+              const after = rewritePath(p, node.strip_prefix, node.add_prefix);
+              return (
+                <span key={p} className="flex items-center gap-2">
+                  <span className="truncate">{p}</span>
+                  <span className="text-muted">→</span>
+                  <span className={cn("truncate font-medium", after === p && "text-muted")}>{after}</span>
+                </span>
+              );
+            })}
+          </div>
+          {miss && (
+            <div role="alert" className="flex gap-2.5 rounded-xl border border-warn/30 bg-warn-soft px-3 py-2.5 text-[12.5px] text-ink-2">
+              <TriangleAlert size={15} className="mt-px shrink-0 text-warn" />
+              <span>
+                Only requests to <span className="font-mono">{miss.paths.join(", ")}</span> get here, so <span className="font-mono">{miss.strip}</span> is never removed. A request to{" "}
+                <span className="font-mono">{miss.strip}/…</span> (like the assets a page loads) doesn&apos;t match and takes another route. To send those here too, add{" "}
+                <span className="font-mono">{miss.strip}</span> to the path match in front of this step.
+              </span>
+            </div>
+          )}
           {note(<>Then on to {next}. Visitors still see the address they asked for.</>)}
         </>
       );
@@ -648,6 +683,8 @@ function StepForm({
           <LinesField id={`${f}-rs`} label="Remove" rows={2} value={node.remove_response_headers ?? []} readOnly={readOnly} placeholder="Server" onCommit={(v) => onChange({ remove_response_headers: v }, "headers: removed from answers")} />
         </>
       );
+    case "body_rewrite":
+      return <BodyRulesEditor node={node} f={f} readOnly={readOnly} onChange={onChange} next={next} />;
     case "failover":
       return (
         <>
@@ -773,6 +810,115 @@ function StepForm({
       );
   }
   return null;
+}
+
+const TYPES_DEFAULT = "text/html, text/css, text/plain, text/javascript, application/javascript, application/json, application/xml, text/xml, image/svg+xml";
+
+/**
+ * The rules of a body rewrite: each a find and a replace, plain text or regex, any case or not,
+ * run in order. Below them, a sample to try them on, rewritten as you type.
+ */
+function BodyRulesEditor({ node, f, readOnly, onChange, next }: { node: ApiNode; f: string; readOnly: boolean; onChange: Patch; next: string }) {
+  const [rules, setRules] = useState<BodyRule[]>(node.body_rules ?? []);
+  // Saved rules changed elsewhere (undo, discard): show those. Not a remount, so typing keeps focus.
+  const saved = JSON.stringify(node.body_rules ?? []);
+  const [seen, setSeen] = useState(saved);
+  if (saved !== seen) {
+    setSeen(saved);
+    setRules(node.body_rules ?? []);
+  }
+  const [sample, setSample] = useState(`<link href="/assets/app.css">\n<script src="/assets/app.js"></script>\n<a href="http://internal:8080/x">x</a>`);
+  const commit = (rs: BodyRule[], what: string) => {
+    setRules(rs);
+    onChange({ body_rules: rs.filter((r) => r.find) }, what);
+  };
+  const edit = (i: number, patch: Partial<BodyRule>) => setRules((rs) => rs.map((r, k) => (k === i ? { ...r, ...patch } : r)));
+  const changed = JSON.stringify(rules.filter((r) => r.find)) !== JSON.stringify(node.body_rules ?? []);
+  const { out, count, errors } = previewBodyRules(sample, rules);
+  const toggle = (on: boolean) => cn("h-7 rounded-md px-2 font-mono text-[12px] font-semibold transition-colors", on ? "bg-ink text-white" : "bg-bg text-muted hover:text-ink");
+  return (
+    <>
+      <div className="flex flex-col gap-2">
+        {rules.map((r, i) => (
+          <div key={i} className="flex flex-col gap-1.5 rounded-xl bg-surface p-2.5">
+            <div className="flex items-center gap-1.5">
+              <span className="num w-5 shrink-0 text-center text-[11.5px] text-muted">{i + 1}</span>
+              <input
+                aria-label={`Rule ${i + 1}: find`}
+                className="input h-8 min-w-0 flex-1 px-2 font-mono text-[12.5px]"
+                placeholder={r.regex ? "https?://internal(:\\d+)?" : '"/assets/'}
+                value={r.find}
+                readOnly={readOnly}
+                spellCheck={false}
+                onChange={(e) => edit(i, { find: e.target.value })}
+                onBlur={() => changed && commit(rules, `body rewrite: rule ${i + 1}`)}
+              />
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span className="w-5 shrink-0 text-center text-[12px] text-muted">→</span>
+              <input
+                aria-label={`Rule ${i + 1}: replace with`}
+                className="input h-8 min-w-0 flex-1 px-2 font-mono text-[12.5px]"
+                placeholder={r.regex ? "https://example.com$1" : '"/home/assets/'}
+                value={r.replace}
+                readOnly={readOnly}
+                spellCheck={false}
+                onChange={(e) => edit(i, { replace: e.target.value })}
+                onBlur={() => changed && commit(rules, `body rewrite: rule ${i + 1}`)}
+              />
+            </div>
+            <div className="flex items-center gap-1 pl-6">
+              <button type="button" disabled={readOnly} aria-pressed={!!r.regex} title="Regex (RE2): groups as $1 or ${name}" className={toggle(!!r.regex)} onClick={() => commit(rules.map((x, k) => (k === i ? { ...x, regex: !x.regex } : x)), `body rewrite: rule ${i + 1} ${r.regex ? "plain text" : "regex"}`)}>
+                .*
+              </button>
+              <button type="button" disabled={readOnly} aria-pressed={!!r.ignore_case} title="Any case" className={toggle(!!r.ignore_case)} onClick={() => commit(rules.map((x, k) => (k === i ? { ...x, ignore_case: !x.ignore_case } : x)), `body rewrite: rule ${i + 1} case`)}>
+                Aa
+              </button>
+              {errors[i] && <span className="min-w-0 flex-1 truncate pl-1 text-[11.5px] text-err" title={errors[i] ?? ""}>{errors[i]}</span>}
+              {!readOnly && (
+                <button type="button" aria-label={`Remove rule ${i + 1}`} className="ml-auto grid size-7 place-items-center rounded-md text-faint hover:bg-err-soft hover:text-err" onClick={() => commit(rules.filter((_, k) => k !== i), "body rewrite: removed a rule")}>
+                  <Trash2 size={13} />
+                </button>
+              )}
+            </div>
+          </div>
+        ))}
+        {!readOnly && (
+          <button type="button" className="btn btn--secondary btn--sm self-start" onClick={() => setRules((rs) => [...rs, { find: "", replace: "" }])}>
+            <Plus size={14} /> Add a rule
+          </button>
+        )}
+      </div>
+
+      <div className="field">
+        <label htmlFor={`${f}-sample`}>Try it on</label>
+        <textarea id={`${f}-sample`} rows={3} className="input h-auto resize-y py-2 font-mono text-[12px]" value={sample} spellCheck={false} onChange={(e) => setSample(e.target.value)} />
+        <div className="mt-1.5 rounded-xl bg-surface px-3 py-2">
+          <p className="mb-1 text-[11.5px] text-muted">
+            {count} {count === 1 ? "replacement" : "replacements"}
+          </p>
+          <pre className="font-mono text-[12px] break-all whitespace-pre-wrap">{out || " "}</pre>
+        </div>
+      </div>
+
+      <details className="text-[13px]">
+        <summary className="cursor-pointer text-muted">Which answers, redirects and cookies</summary>
+        <div className="mt-3 flex flex-col gap-4">
+          <LinesField id={`${f}-types`} label="Rewrite these types (empty: the usual text types)" rows={2} value={node.body_types ?? []} readOnly={readOnly} placeholder={TYPES_DEFAULT} onCommit={(v) => onChange({ body_types: v }, "body rewrite: types")} />
+          <Field id={`${f}-max`} label="Largest answer to rewrite (0: 2048)" type="number" unit="KB" value={node.body_max_kb ?? 0} readOnly={readOnly} onCommit={(v) => onChange({ body_max_kb: Math.max(0, Number(v) || 0) }, `body rewrite: up to ${v} KB`)} />
+          <div className="grid grid-cols-2 gap-3">
+            <Field id={`${f}-lf`} label="Redirects starting with" value={node.location_from ?? ""} readOnly={readOnly} onCommit={(v) => onChange({ location_from: v.trim() || undefined }, "body rewrite: redirects")} />
+            <Field id={`${f}-lt`} label="Start with instead" value={node.location_to ?? ""} readOnly={readOnly} onCommit={(v) => onChange({ location_to: v.trim() || undefined }, "body rewrite: redirects")} />
+          </div>
+          <p className="-mt-2 text-[12.5px] text-muted">Also moves a cookie&apos;s Path, so a login cookie set for /app works under /home/app.</p>
+        </div>
+      </details>
+
+      <p className="text-[12.5px] text-muted">
+        Answers from {next} are held until whole, rewritten, then sent. Images, streams, answers over the size limit and brotli-packed ones pass unchanged; the edge asks {next} for an answer it can read.
+      </p>
+    </>
+  );
 }
 
 /** A local tunnel: what reaches it goes to the app connected with `ayana link`. */

@@ -19,6 +19,7 @@ import fs from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const args = process.argv.slice(2);
@@ -114,6 +115,7 @@ function startBackend(name) {
       setTimeout(() => {
         st.active--;
         const status = list.length <= failFor ? 502 : 200;
+        if (status === 200 && page(name, url.pathname, res)) return;
         res.writeHead(status, { "Content-Type": "application/json", "X-Backend": name, Server: "nginx", "Cache-Control": "public, max-age=60" });
         res.end(JSON.stringify({ from: name, path: url.pathname }));
       }, wait);
@@ -121,6 +123,19 @@ function startBackend(name) {
   });
   return new Promise((ok) => st.server.listen(PORTS[name], "127.0.0.1", ok));
 }
+/** The page the backends serve; its links point at /assets and an internal host. */
+const PAGE = `<html><link href="/assets/app.css"><script src="/assets/app.js"></script><a href="http://internal:8080/next">next</a></html>`;
+
+/** Paths that look like a real app: HTML, an image, a gzip page, a redirect with a cookie. */
+function page(name, p, res) {
+  if (p.startsWith("/page")) res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", ETag: '"page-v1"', "X-Backend": name }).end(PAGE);
+  else if (p.startsWith("/img")) res.writeHead(200, { "Content-Type": "image/png", "X-Backend": name }).end(PAGE);
+  else if (p.startsWith("/gz")) res.writeHead(200, { "Content-Type": "text/html", "Content-Encoding": "gzip", "X-Backend": name }).end(gzipSync(PAGE));
+  else if (p === "/login") res.writeHead(302, { Location: "/app/dashboard", "Set-Cookie": "sid=1; Path=/app; HttpOnly", "X-Backend": name }).end();
+  else return false;
+  return true;
+}
+
 function stopBackend(name) {
   return new Promise((ok) => {
     be[name].server.close(ok);
@@ -310,6 +325,34 @@ async function main() {
     const inBad = count(rs, (r) => r.got[0]?.headers["x-tenant"] !== "acme" || "x-debug" in (r.got[0]?.headers ?? {}));
     const outBad = count(rs, (r) => r.headers["x-frame-options"] !== "DENY" || "server" in r.headers);
     return { ok: !inBad && !outBad && rs.every((r) => r.status === 200), facts: `request side wrong ${inBad}/300, answer side wrong ${outBad}/300` };
+  });
+
+  await test("Rewrite body", "500 requests: pages and gzip pages rewritten, images untouched, redirects and cookies moved, behind a retry", async () => {
+    await route(
+      [
+        { id: "br", kind: "body_rewrite", location_from: "/app", location_to: "/home/app", body_rules: [{ find: '"/assets/', replace: '"/home/assets/' }, { find: "https?://internal(:\\d+)?", replace: "https://public.example", regex: true }] },
+        { id: "r", kind: "retry", retries: 1, timeout_ms: 2000 },
+        up("a", "A"),
+      ],
+      [e("e1", "router", "br"), e("e2", "br", "r"), e("e3", "r", "a")],
+    );
+    const want = PAGE.replaceAll('"/assets/', '"/home/assets/').replace("http://internal:8080", "https://public.example");
+    const kinds = ["page", "gz", "img", "json", "login"];
+    const rs = await pool(25, range(500), (i) => {
+      const k = kinds[i % 5];
+      const headers = { "Accept-Encoding": "gzip, br", Range: "bytes=0-5", ...(i % 10 === 0 ? { "X-Fail-Attempts": "1" } : {}) };
+      return send({ path: k === "login" ? "/login" : k === "json" ? `/data/${i}` : `/${k}/${i}`, headers });
+    });
+    const bad = rs.filter((r, i) => {
+      const k = kinds[i % 5];
+      if (r.got.some((g) => (g.headers["accept-encoding"] ?? "").includes("br") || g.headers.range)) return true;
+      if (k === "page" || k === "gz") return r.status !== 200 || r.body !== want || r.headers["content-encoding"] || r.headers.etag;
+      if (k === "img") return r.body !== PAGE;
+      if (k === "json") return r.status !== 200 || !r.body.includes('"from":"A"');
+      return r.status !== 302 || r.headers.location !== "/home/app/dashboard" || !String(r.headers["set-cookie"]).includes("Path=/home/app");
+    });
+    const rec = await record(rs[0].ray);
+    return { ok: !bad.length && rec.rewrites === 3, facts: `${500 - bad.length}/500 as expected; the edge counted ${rec.rewrites} replacements on a page` };
   });
 
   await test("Failover", "600 requests, 10 at a time; the main service is killed mid-traffic, then brought back: no visitor sees an error", async () => {

@@ -2,6 +2,7 @@ package config
 
 import (
 	"net"
+	"regexp"
 	"strings"
 	"time"
 	_ "time/tzdata" // schedule matches name time zones; the edge may run where none are installed
@@ -186,8 +187,9 @@ const (
 	NodeTunnel   NodeKind = "tunnel"
 
 	// Steps that change the request or the answer, then pass it on (one cable out).
-	NodeRewrite NodeKind = "rewrite" // path prefix: strip and/or add
-	NodeHeaders NodeKind = "headers" // set or remove request and answer headers
+	NodeRewrite     NodeKind = "rewrite"      // path prefix: strip and/or add
+	NodeHeaders     NodeKind = "headers"      // set or remove request and answer headers
+	NodeBodyRewrite NodeKind = "body_rewrite" // find and replace (text or RE2 regex) in text answers
 
 	// Steps that keep a route up.
 	NodeFailover NodeKind = "failover" // the first cable; the next only when it fails
@@ -251,6 +253,14 @@ type Node struct {
 	RemoveRequest  []string          `json:"remove_request_headers,omitempty"`
 	SetResponse    map[string]string `json:"set_response_headers,omitempty"`
 	RemoveResponse []string          `json:"remove_response_headers,omitempty"`
+	// body_rewrite: rules run in order on text answers up to BodyMaxKB (0 = 2048); BodyTypes
+	// are the media types it touches (empty = HTML, CSS, JS, JSON, XML, SVG, plain text).
+	// LocationFrom → LocationTo replaces the start of a redirect's Location and a cookie's Path.
+	BodyRules    []BodyRule `json:"body_rules,omitempty"`
+	BodyTypes    []string   `json:"body_types,omitempty"`
+	BodyMaxKB    int        `json:"body_max_kb,omitempty"`
+	LocationFrom string     `json:"location_from,omitempty"`
+	LocationTo   string     `json:"location_to,omitempty"`
 	// balance
 	Balance string `json:"balance,omitempty"`
 	// retry
@@ -289,6 +299,39 @@ type Node struct {
 	X float64 `json:"x"`
 	Y float64 `json:"y"`
 }
+
+// BodyRule is one find and replace. With Regex, Find is an RE2 pattern and Replace may use
+// $1 or ${name}; without it both are plain text.
+type BodyRule struct {
+	Find       string `json:"find"`
+	Replace    string `json:"replace"`
+	Regex      bool   `json:"regex,omitempty"`
+	IgnoreCase bool   `json:"ignore_case,omitempty"`
+}
+
+// Body rewrite limits.
+const (
+	BodyMaxKBDefault = 2048
+	BodyMaxKBLimit   = 10240
+	BodyRulesLimit   = 50
+)
+
+// CompileBodyRule turns a rule into a regexp. Go's regexp is RE2: linear time, so no pattern
+// can hang the edge. Plain-text rules compile to an escaped pattern, so case-insensitive ones
+// work too.
+func CompileBodyRule(r BodyRule) (*regexp.Regexp, error) {
+	pat := r.Find
+	if !r.Regex {
+		pat = regexp.QuoteMeta(pat)
+	}
+	if r.IgnoreCase {
+		pat = "(?i)" + pat
+	}
+	return regexp.Compile(pat)
+}
+
+// BodyTypesDefault are the answers a body rewrite touches when its list is empty.
+var BodyTypesDefault = []string{"text/html", "text/css", "text/plain", "text/javascript", "application/javascript", "application/json", "application/xml", "text/xml", "image/svg+xml"}
 
 type Breaker struct {
 	ErrorThresholdPct int `json:"error_threshold_pct"`

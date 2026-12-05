@@ -63,6 +63,8 @@ func prepare(n *node, limiter func(nodeID string, rps, burst int) *edgeguard.Lim
 		}
 	case config.NodeMaintenance:
 		n.ips = edgeguard.ParseIPList(c.AllowIPs)
+	case config.NodeBodyRewrite:
+		prepareBody(n) // body.go
 	case config.NodeLimit:
 		if c.LimitRPS > 0 && limiter != nil {
 			burst := max(c.LimitBurst, c.LimitRPS)
@@ -215,6 +217,9 @@ func (rt *Router) step(x *exchange, n *node, retryable bool) bool {
 			x.w = &editWriter{ResponseWriter: origW, set: c.SetResponse, del: c.RemoveResponse}
 		}
 		return rt.next(x, n, retryable)
+
+	case config.NodeBodyRewrite:
+		return rt.bodyRewrite(x, n, retryable) // body.go
 
 	case config.NodeFailover:
 		if len(n.out) == 0 {

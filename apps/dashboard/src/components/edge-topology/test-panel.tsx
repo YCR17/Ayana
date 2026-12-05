@@ -5,7 +5,7 @@ import { Check, CircleSlash, Loader2, Play, Send, X } from "lucide-react";
 import type { ApiDomain, ApiNode, ApiService } from "@/lib/api-types";
 import { api, apiEnabled, type ApiError } from "@/lib/api";
 import { cn } from "@/lib/format";
-import { stepLabel, type Trail } from "./model";
+import { rewritePath, stepLabel, type Trail } from "./model";
 
 /*
   Send a test request from the map, like a test packet in a network simulator: a real request
@@ -24,6 +24,8 @@ type TraceResult = {
   upstream: string;
   cache: string;
   sanitized: boolean;
+  /** replacements a body rewrite step made in the answer */
+  rewrites?: number;
 };
 
 type Step = { word: string; detail?: string; state: "pass" | "stop" | "skip" | "info" | "end" };
@@ -147,15 +149,16 @@ export function dryRun(site: ApiDomain, req: Req, services: ApiService[]): { edg
       case "mirror":
         break;
       case "rewrite": {
-        const s = (n.strip_prefix ?? "").replace(/\/$/, "");
-        let p = s && (path === s || path.startsWith(s + "/")) ? path.slice(s.length) || "/" : path;
-        if (n.add_prefix) p = n.add_prefix.replace(/\/$/, "") + p;
+        const p = rewritePath(path, n.strip_prefix, n.add_prefix);
         steps.push({ word: "Rewrite path", detail: `${path} → ${p}`, state: "info" });
         path = p;
         break;
       }
       case "headers":
         steps.push({ word: stepLabel(n), detail: "headers set and removed on the way", state: "info" });
+        break;
+      case "body_rewrite":
+        steps.push({ word: stepLabel(n), detail: "the answer is rewritten on its way back, if it is text; a real send counts the replacements", state: "info" });
         break;
       case "failover":
         steps.push({ word: "Failover", detail: next.length ? `main: ${stepName(site, next[0].to, services)}${next.length > 1 ? `, then ${next.slice(1).map((e) => stepName(site, e.to, services)).join(", ")}` : ""}` : "no cables yet", state: "info" });
@@ -261,6 +264,7 @@ function realSteps(site: ApiDomain, r: TraceResult, services: ApiService[]): Ste
     }
     const why = r.blocked === "rate_limit" ? " · the route's rate limit" : r.blocked === "auth" ? " · the route's login" : "";
     steps.push({ word: r.upstream || "Answer", detail: `${r.status} in ${r.ms} ms${why}`, state: r.status >= 500 || why ? "stop" : "end" });
+    if (r.rewrites) steps.push({ word: "Rewrite body", detail: `${r.rewrites} ${r.rewrites === 1 ? "replacement" : "replacements"} in the answer`, state: "info" });
     if (r.sanitized) steps.push({ word: "Clean errors", detail: "cleaned the answer before it left", state: "info" });
   }
   return steps;

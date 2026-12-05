@@ -280,7 +280,7 @@ pnpm test:traffic    # builds bin/ayana, starts a throwaway edge and runs tests/
 ```
 
 They cover every match (path, header or cookie, method, query, visitor address, country, time of
-day), rewrite, headers, failover (a service killed mid-traffic and brought back, bodies kept),
+day), path rewrite, headers, body rewrite (text and regex, gzip, redirects and cookies), failover (a service killed mid-traffic and brought back, bodies kept),
 load balance (in turn, least busy, sticky, random, a service dying), retry (bodies, POST never
 repeated, time limit), and the route's rate limit, login, cache, maintenance page and waiting
 room. Plus: 1500 requests while the route is changed 15 times (none may fail), the per-cable

@@ -215,6 +215,91 @@ func TestHeaders(t *testing.T) {
 	}
 }
 
+// The body rewrite, under traffic and behind a retry: HTML and a gzip page rewritten, an image
+// untouched, a redirect and its cookie moved, the service asked for a whole answer, and the
+// edge counting the replacements.
+func TestBodyRewrite(t *testing.T) {
+	e := newEdge(t)
+	e.route([]config.Node{
+		{ID: "br", Kind: config.NodeBodyRewrite, LocationFrom: "/app", LocationTo: "/home/app", BodyRules: []config.BodyRule{
+			{Find: `"/assets/`, Replace: `"/home/assets/`},
+			{Find: `https?://internal(:\d+)?`, Replace: "https://public.example", Regex: true},
+		}},
+		{ID: "r", Kind: config.NodeRetry, Retries: 1, TimeoutMs: 2000},
+		e.up("a", "A"),
+	}, []config.Edge{cable("e1", "router", "br"), cable("e2", "br", "r"), cable("e3", "r", "a")})
+
+	want := strings.NewReplacer(`"/assets/`, `"/home/assets/`, "http://internal:8080", "https://public.example").Replace(pageHTML)
+	kinds := []string{"page", "gz", "img", "json", "login"}
+	rs := e.many(500, 25, func(i int) req {
+		k := kinds[i%len(kinds)]
+		r := req{Path: fmt.Sprintf("/%s/%d", k, i), Header: map[string]string{"Accept-Encoding": "gzip, br", "Range": "bytes=0-5"}}
+		switch k {
+		case "json":
+			r.Path = fmt.Sprintf("/data/%d", i)
+		case "login":
+			r.Path = "/login"
+		}
+		if i%10 == 0 {
+			r.Header["X-Fail-Attempts"] = "1" // the first try fails: the retry's answer is the one rewritten
+		}
+		return r
+	})
+	for i, r := range rs {
+		k := kinds[i%len(kinds)]
+		for _, g := range r.Got {
+			if strings.Contains(g.Header.Get("Accept-Encoding"), "br") || g.Header.Get("Range") != "" {
+				t.Fatalf("%s: the service was asked with Accept-Encoding %q, Range %q", k, g.Header.Get("Accept-Encoding"), g.Header.Get("Range"))
+			}
+		}
+		switch k {
+		case "page", "gz":
+			if r.Status != 200 || r.Body != want || r.Header.Get("Content-Encoding") != "" || r.Header.Get("ETag") != "" {
+				t.Fatalf("%s: %d encoding %q etag %q body %q", k, r.Status, r.Header.Get("Content-Encoding"), r.Header.Get("ETag"), r.Body)
+			}
+		case "img":
+			if r.Body != pageHTML {
+				t.Fatal("an image must pass unchanged")
+			}
+		case "json":
+			if r.Status != 200 || !strings.Contains(r.Body, `"from":"A"`) {
+				t.Fatalf("json: %d %q", r.Status, r.Body)
+			}
+		case "login":
+			if r.Status != 302 || r.Header.Get("Location") != "/home/app/dashboard" || !strings.Contains(r.Header.Get("Set-Cookie"), "Path=/home/app") {
+				t.Fatalf("redirect: %d to %q, cookie %q", r.Status, r.Header.Get("Location"), r.Header.Get("Set-Cookie"))
+			}
+		}
+	}
+	if rec := e.rayRecord(rs[0].Ray); rec.Rewrites != 3 {
+		t.Fatalf("a page has 3 replacements (the css and js links, the internal host), the edge logged %d", rec.Rewrites)
+	}
+
+	// The dashboard's test request reports the count too.
+	var tr struct {
+		Status   int `json:"status"`
+		Rewrites int `json:"rewrites"`
+	}
+	e.apiJSON("POST", "/v1/domains/"+e.site.ID+"/trace", map[string]any{"method": "GET", "path": "/page/x"}, 200, &tr)
+	if tr.Status != 200 || tr.Rewrites != 3 {
+		t.Fatalf("test request: %d with %d rewrites", tr.Status, tr.Rewrites)
+	}
+
+	// Rules that can't run are refused when saving.
+	for _, bad := range []config.Node{
+		{ID: "br", Kind: config.NodeBodyRewrite},
+		{ID: "br", Kind: config.NodeBodyRewrite, BodyRules: []config.BodyRule{{Find: `(?<=x)y`, Regex: true}}}, // lookbehind: not RE2
+		{ID: "br", Kind: config.NodeBodyRewrite, BodyRules: []config.BodyRule{{Find: `(unclosed`, Regex: true}}},
+		{ID: "br", Kind: config.NodeBodyRewrite, BodyRules: []config.BodyRule{{Find: ""}}},
+		{ID: "br", Kind: config.NodeBodyRewrite, BodyRules: []config.BodyRule{{Find: "a"}}, BodyMaxKB: 999999},
+		{ID: "br", Kind: config.NodeBodyRewrite, LocationFrom: "/app"},
+	} {
+		if code, raw := e.tryRoute([]config.Node{bad, e.up("a", "A")}, []config.Edge{cable("e1", "router", "br"), cable("e2", "br", "a")}); code != 422 {
+			t.Errorf("%+v should be refused, got %d %s", bad, code, raw)
+		}
+	}
+}
+
 /* ---------------- staying up ---------------- */
 
 func TestFailoverWhenMainGoesDown(t *testing.T) {

@@ -88,13 +88,14 @@ func (s *Server) trace(w http.ResponseWriter, r *http.Request) {
 		"upstream":   "",
 		"cache":      "",
 		"sanitized":  false,
+		"rewrites":   0,
 		"site_found": true,
 	}
 	if record, ok := s.Hub.Find(res.Header.Get("Ayana-Ray")); ok {
 		if record.Edges != nil {
 			out["edges"] = record.Edges
 		}
-		out["blocked"], out["upstream"], out["cache"], out["sanitized"] = record.Blocked, record.Upstream, record.Cache, record.Sanitized
+		out["blocked"], out["upstream"], out["cache"], out["sanitized"], out["rewrites"] = record.Blocked, record.Upstream, record.Cache, record.Sanitized, record.Rewrites
 		out["site_found"] = record.DomainID != ""
 	}
 	reply(w, 200, out)

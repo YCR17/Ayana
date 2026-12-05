@@ -14,6 +14,7 @@ export type ApiNodeKind =
   | "tunnel"
   | "rewrite"
   | "headers"
+  | "body_rewrite"
   | "failover"
   | "balance"
   | "retry"
@@ -22,6 +23,14 @@ export type ApiNodeKind =
   | "cache"
   | "maintenance"
   | "waitroom";
+
+/** One find and replace of a body rewrite. With regex, find is RE2 and replace may use $1 or ${name}. */
+export interface BodyRule {
+  find: string;
+  replace: string;
+  regex?: boolean;
+  ignore_case?: boolean;
+}
 
 /** What a match step compares (pkg/config Match*). Missing is a header or cookie. */
 export type MatchOn = "header" | "path" | "method" | "query" | "ip" | "country" | "schedule";
@@ -46,6 +55,16 @@ export interface ApiNode {
   remove_request_headers?: string[];
   set_response_headers?: Record<string, string>;
   remove_response_headers?: string[];
+  /** body_rewrite: find and replace in text answers, in order */
+  body_rules?: BodyRule[];
+  /** media types it touches; empty: HTML, CSS, JS, JSON, XML, SVG, plain text */
+  body_types?: string[];
+  /** largest answer it rewrites, in KB (0: 2048) */
+  body_max_kb?: number;
+  /** a redirect's Location and a cookie's Path starting with this… */
+  location_from?: string;
+  /** …start with this instead */
+  location_to?: string;
   balance?: "round_robin" | "least_conn" | "sticky" | "random";
   retries?: number;
   timeout_ms?: number;

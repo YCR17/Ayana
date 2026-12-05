@@ -141,6 +141,9 @@ type node struct {
 	active  atomic.Int64       // waiting room: visitors inside now
 	loginMu sync.Mutex         // login: pairs that passed lately
 	logins  map[string]time.Time
+	rules   []bodyRule // body rewrite (body.go)
+	types   []string   //
+	maxBody int        //
 }
 
 type link struct {
@@ -606,7 +609,7 @@ func (rt *Router) walk(x *exchange, n *node, retryable bool) (failed bool) {
 	case config.NodeUpstream:
 		return rt.proxy(x, n, retryable)
 
-	case config.NodeRewrite, config.NodeHeaders, config.NodeFailover, config.NodeBalance, config.NodeRetry,
+	case config.NodeRewrite, config.NodeHeaders, config.NodeBodyRewrite, config.NodeFailover, config.NodeBalance, config.NodeRetry,
 		config.NodeLimit, config.NodeLogin, config.NodeCache, config.NodeMaintenance, config.NodeWaitroom:
 		return rt.step(x, n, retryable) // steps.go
 	}

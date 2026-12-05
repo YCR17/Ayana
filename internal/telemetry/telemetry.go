@@ -29,6 +29,7 @@ type Record struct {
 	RawResponse       string            `json:"raw_response,omitempty"`
 	SanitizedResponse string            `json:"sanitized_response,omitempty"`
 	Edges             []string          `json:"edges,omitempty"` // the route cables it took, in order (the map lights them)
+	Rewrites          int               `json:"rewrites,omitempty"` // replacements a body rewrite step made in the answer
 }
 
 // Stats is the live state of one domain or one cable on the canvas.
