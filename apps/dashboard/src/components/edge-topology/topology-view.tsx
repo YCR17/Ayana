@@ -7,6 +7,8 @@ import { Background, BackgroundVariant, MiniMap, ReactFlow, ReactFlowProvider, u
 import {
   ArrowUpRight,
   Check,
+  ChevronDown,
+  ChevronUp,
   ClipboardCopy,
   ClipboardPaste,
   Download,
@@ -31,6 +33,7 @@ import {
   Search,
   Send,
   Server,
+  SquareDashed,
   StickyNote,
   Trash2,
   TriangleAlert,
@@ -95,7 +98,7 @@ import { STEP_MIME, topoEdgeTypes, topoNodeTypes, useTopoActions, useTopoMotion 
 import { Timeline, type Preview } from "./timeline";
 import { TestPanel, ThroughCable } from "./test-panel";
 import { downloadPng, downloadSvg, mapSvg } from "./export";
-import { loadLayout, saveLayout, type RouteTemplate, type TopoGroup, type TopoLayout, type TopoNote } from "@/lib/topo-layout";
+import { loadLayout, saveLayout, type RouteTemplate, type TopoBlock, type TopoGroup, type TopoLayout, type TopoNote } from "@/lib/topo-layout";
 import { useSystem } from "@/lib/system";
 import { CablePanel, CheckPanel, familyTone, StepGrid, StepPanel, type Slot } from "./panels";
 
@@ -128,6 +131,7 @@ type Snap = {
   placed: string[] | null;
   notes: TopoNote[];
   groups: TopoGroup[];
+  blocks: TopoBlock[];
 };
 
 const uidShort = () => Math.random().toString(36).slice(2, 8);
@@ -278,6 +282,8 @@ function Inner() {
   // Notes, groups and saved routes live in the layout too.
   const [notes, setNotes] = useState<TopoNote[]>([]);
   const [groups, setGroups] = useState<TopoGroup[]>([]);
+  // Group blocks: named boxes holding steps, folded or not (only how the map looks).
+  const [blocks, setBlocks] = useState<TopoBlock[]>([]);
   const [templates, setTemplates] = useState<RouteTemplate[]>([]);
   // A request's path being shown (from Requests, a cable, or a test request), played cable by cable.
   const [trail, setTrail] = useState<{ trail: Trail; title: string } | null>(null);
@@ -306,6 +312,7 @@ function Inner() {
         setPlaced(l.placed ?? null);
         setNotes(l.notes ?? []);
         setGroups(l.groups ?? []);
+        setBlocks(l.blocks ?? []);
         setTemplates(l.templates ?? []);
       })
       .catch(() => {})
@@ -511,8 +518,44 @@ function Inner() {
         data: { role: "frame", label: g.name, groupId: g.id, dim: !!trail },
       });
     }
-    return [...frames, ...ns];
-  }, [nodes, probes, preview, notes, positions, readOnly, trail, groups, dims]);
+    // Group blocks: open, a box behind its steps (the steps stay where they are, wired as
+    // they are); folded, one small box in their place, its steps out of sight.
+    const boxes: TopoNode[] = [];
+    let shown = [...frames, ...ns];
+    for (const b of blocks) {
+      const id = `block:${b.id}`;
+      const members = ns.filter((n) => b.members.includes(n.id));
+      const box = (n: TopoNode) => ({ x: n.position.x, y: n.position.y, w: n.measured?.width ?? dims[n.id]?.width ?? 240, h: n.measured?.height ?? dims[n.id]?.height ?? 60 });
+      const bs = members.map(box);
+      const near = bs.length ? { x: Math.min(...bs.map((r) => r.x)) - 24, y: Math.min(...bs.map((r) => r.y)) - 52 } : (positions[id] ?? { x: 0, y: 0 });
+      const data = { role: "block" as const, label: b.name, blockId: b.id, count: members.length, collapsed: !!b.collapsed, readOnly, dim: !!trail };
+      if (b.collapsed) {
+        shown = shown.filter((n) => !b.members.includes(n.id));
+        boxes.push({ id, type: "block", position: positions[id] ?? near, measured: dims[id], data });
+        continue;
+      }
+      const w = bs.length ? Math.max(...bs.map((r) => r.x + r.w)) + 24 - near.x : 320;
+      const h = bs.length ? Math.max(...bs.map((r) => r.y + r.h)) + 24 - near.y : 180;
+      boxes.push({ id, type: "block", position: near, dragHandle: ".block-drag", selectable: false, zIndex: -1, style: { width: w, height: h }, measured: { width: w, height: h }, data });
+    }
+    return [...boxes.filter((b) => !b.data.collapsed), ...shown, ...boxes.filter((b) => b.data.collapsed)];
+  }, [nodes, probes, preview, notes, positions, readOnly, trail, groups, blocks, dims]);
+
+  // Cables of steps in a folded block start or end at the block; cables between its own steps hide.
+  const mapEdges = useMemo(() => {
+    const folded = blocks.filter((b) => b.collapsed);
+    if (!folded.length) return edges;
+    const home = new Map<string, string>();
+    for (const b of folded) for (const m of b.members) home.set(m, `block:${b.id}`);
+    const out: TopoEdge[] = [];
+    for (const e of edges) {
+      const s = home.get(e.source);
+      const t = home.get(e.target);
+      if (s && s === t) continue;
+      out.push({ ...e, source: s ?? e.source, target: t ?? e.target, sourceHandle: s ? null : e.sourceHandle, targetHandle: t ? null : e.targetHandle, reconnectable: s || t ? false : e.reconnectable });
+    }
+    return out;
+  }, [edges, blocks]);
 
   // Fit once the edge has answered, and again when the set of things on screen changes.
   const shape = `${state.sites.length}:${q}:${tag}`;
@@ -562,7 +605,7 @@ function Inner() {
   // How many steps back and forward there are, for the buttons (refs are not read while drawing).
   const [stacks, setStacks] = useState({ undo: 0, redo: 0 });
   const bumpHistory = () => setStacks({ undo: undoStack.current.length, redo: redoStack.current.length });
-  const current = (): Snap => ({ pending, log, drafts, positions, placed, notes, groups });
+  const current = (): Snap => ({ pending, log, drafts, positions, placed, notes, groups, blocks });
   const restore = (s: Snap) => {
     setPending(s.pending);
     setLog(s.log);
@@ -571,6 +614,7 @@ function Inner() {
     setPlaced(s.placed);
     setNotes(s.notes);
     setGroups(s.groups);
+    setBlocks(s.blocks);
     setProblems([]);
   };
   const remember = () => {
@@ -878,11 +922,14 @@ function Inner() {
     if (readOnly) return;
     const p = "changedTouches" in e ? e.changedTouches[0] : (e as MouseEvent);
     if (!p) return;
-    const slot = document
-      .elementsFromPoint(p.clientX, p.clientY)
-      .map((el) => el.closest<HTMLElement>("[data-cond-drop]"))
-      .find((el) => !!el && el.closest(".react-flow__node")?.getAttribute("data-id") !== n.id);
-    if (!slot?.dataset.condDrop) return;
+    const under = document.elementsFromPoint(p.clientX, p.clientY);
+    const slot = under.map((el) => el.closest<HTMLElement>("[data-cond-drop]")).find((el) => !!el && el.closest(".react-flow__node")?.getAttribute("data-id") !== n.id);
+    if (!slot?.dataset.condDrop) {
+      // Not on a condition's rule: on an open group block, it goes in the block.
+      const box = under.map((el) => el.closest<HTMLElement>("[data-block-drop]")).find((el) => !!el);
+      if (box?.dataset.blockDrop && (n.id.startsWith("in:") || n.id.startsWith("draft:") || n.id.startsWith("t:") || n.id.startsWith("site:"))) joinBlock(box.dataset.blockDrop, n.id);
+      return;
+    }
     const [owner, condId, ruleId] = slot.dataset.condDrop.split("|") as [string, string, string];
     // Where the dragged step lives: a loose step, or a step of a site.
     let from = "";
@@ -969,6 +1016,7 @@ function Inner() {
       editNote: (id, text) => noteEdit.current?.(id, text),
       switchStep: (site, node, st, passTo) => switchRef.current?.(site, node, st, passTo),
       editRule: (owner, cond, op) => insideRef.current?.rule(owner, cond, op),
+      editBlock: (id, op) => blockRef.current(id, op),
       openStep: (owner, node, at) => {
         setHistory(false);
         setMenu(null);
@@ -1160,7 +1208,7 @@ function Inner() {
       window.removeEventListener("touchmove", block, true);
     };
   }, []);
-  const selectable = (id: string) => id !== "popup" && !id.startsWith("group:") && !id.startsWith("frame:");
+  const selectable = (id: string) => id !== "popup" && !id.startsWith("group:") && !id.startsWith("frame:") && !id.startsWith("block:");
   const onCanvasPointerDown = (e: React.PointerEvent) => {
     const target = e.target as Element;
     if (e.button !== 0 || readOnly || !target.closest(".react-flow__pane") || target.closest(".react-flow__node, .react-flow__edge")) return;
@@ -1227,6 +1275,47 @@ function Inner() {
     window.addEventListener("pointerup", up);
     window.addEventListener("pointercancel", up);
   };
+  /** A new group block: empty at a place on the map, or around steps that were picked. */
+  const newBlock = (at?: { x: number; y: number }, members: string[] = []) => {
+    remember();
+    const id = uidShort();
+    const n = blocks.length + 1;
+    setBlocks((bs) => [...bs.map((b) => ({ ...b, members: b.members.filter((m) => !members.includes(m)) })), { id, name: `Group ${n}`, members }]);
+    if (at) setPositions((p) => ({ ...p, [`block:${id}`]: at }));
+  };
+  /** A step dropped on an open block goes in it (out of any other block). */
+  const joinBlock = (blockId: string, canvasId: string) => {
+    const b = blocks.find((x) => x.id === blockId);
+    if (!b || b.members.includes(canvasId)) return;
+    remember();
+    setBlocks((bs) => bs.map((x) => ({ ...x, members: x.id === blockId ? [...x.members, canvasId] : x.members.filter((m) => m !== canvasId) })));
+  };
+  const leaveBlock = (canvasId: string) => {
+    remember();
+    setBlocks((bs) => bs.map((b) => ({ ...b, members: b.members.filter((m) => m !== canvasId) })));
+  };
+  const editBlock = (blockId: string, op: { toggle: true } | { rename: string } | { remove: true }) => {
+    if (readOnly) return;
+    remember();
+    if ("remove" in op) return setBlocks((bs) => bs.filter((b) => b.id !== blockId)); // its steps stay where they are
+    setBlocks((bs) =>
+      bs.map((b) => {
+        if (b.id !== blockId) return b;
+        if ("rename" in op) return { ...b, name: op.rename.trim() || b.name };
+        if (!b.collapsed) {
+          // Folded where its box was: top left of its steps.
+          const box = mapNodes.find((n) => n.id === `block:${b.id}`);
+          if (box) setPositions((p) => ({ ...p, [`block:${b.id}`]: box.position }));
+        }
+        return { ...b, collapsed: !b.collapsed };
+      }),
+    );
+  };
+  const blockRef = useRef(editBlock);
+  useEffect(() => {
+    blockRef.current = editBlock;
+  });
+
   /** Put many in one group, out of any they were in. */
   const groupMany = (ids: string[], name: string) => {
     if (!ids.length || !name.trim()) return;
@@ -1266,6 +1355,22 @@ function Inner() {
           const n = mapNodes.find((x) => x.id === m);
           if (n) moved[m] = { x: n.position.x + dx, y: n.position.y + dy };
         }
+      } else if (c.type === "position" && c.position && c.id.startsWith("block:")) {
+        // An open block is drawn around its steps: dragging it by its bar moves them by as much.
+        // Folded, it is one box with a place of its own.
+        const box = mapNodes.find((n) => n.id === c.id);
+        const b = blocks.find((x) => `block:${x.id}` === c.id);
+        if (!box || !b) continue;
+        if (b.collapsed || !b.members.length) {
+          moved[c.id] = c.position;
+          continue;
+        }
+        const dx = c.position.x - box.position.x;
+        const dy = c.position.y - box.position.y;
+        for (const m of b.members) {
+          const n = mapNodes.find((x) => x.id === m);
+          if (n) moved[m] = { x: n.position.x + dx, y: n.position.y + dy };
+        }
       } else if (c.type === "position" && c.position) moved[c.id] = c.position;
       if (c.type === "dimensions" && c.dimensions) sized[c.id] = c.dimensions;
     }
@@ -1283,6 +1388,7 @@ function Inner() {
     (placed !== null && !sameList(placed, saved.placed)) ||
     !same(notes, saved.notes) ||
     !same(groups, saved.groups) ||
+    !same(blocks, saved.blocks) ||
     !same(templates, saved.templates);
 
   /** Save: changed sites go to the edge as one changeset, then the layout is stored. */
@@ -1292,7 +1398,7 @@ function Inner() {
     try {
       const sites = Object.values(pending);
       if (sites.length) await applyChangeset(sites, log.join("; ").slice(0, 240) || "Topology edit");
-      const layout: TopoLayout = { positions, drafts, ...(placed ? { placed } : {}), notes, groups, templates };
+      const layout: TopoLayout = { positions, drafts, ...(placed ? { placed } : {}), notes, groups, templates, blocks };
       const where = layoutDirty ? await saveLayout(layout) : "edge";
       setSaved(layout);
       setPending({});
@@ -1323,6 +1429,7 @@ function Inner() {
     setPlaced(saved.placed ?? null);
     setNotes(saved.notes ?? []);
     setGroups(saved.groups ?? []);
+    setBlocks(saved.blocks ?? []);
     setTemplates(saved.templates ?? []);
     setSelected(null);
     undoStack.current = [];
@@ -1652,7 +1759,7 @@ function Inner() {
         ) : (
           <ReactFlow<TopoNode, TopoEdge>
             nodes={flowNodes}
-            edges={edges}
+            edges={mapEdges}
             nodeTypes={topoNodeTypes}
             edgeTypes={topoEdgeTypes}
             onNodesChange={onNodesChange}
@@ -1736,7 +1843,7 @@ function Inner() {
         )}
 
         {/* several selected: what can be done with them together */}
-        {picked.size > 1 && !readOnly && <SelectionBar count={picked.size} groups={groups} onGroup={(name) => (groupMany([...picked], name), setPicked(new Set()))} onJoin={(id) => { remember(); setGroups((gs) => gs.map((g) => ({ ...g, members: g.id === id ? [...new Set([...g.members, ...picked])] : g.members.filter((m) => !picked.has(m)) })).filter((g) => g.members.length)); setPicked(new Set()); }} onClear={() => setPicked(new Set())} />}
+        {picked.size > 1 && !readOnly && <SelectionBar count={picked.size} groups={groups} onBlock={() => (newBlock(undefined, [...picked]), setPicked(new Set()))} onGroup={(name) => (groupMany([...picked], name), setPicked(new Set()))} onJoin={(id) => { remember(); setGroups((gs) => gs.map((g) => ({ ...g, members: g.id === id ? [...new Set([...g.members, ...picked])] : g.members.filter((m) => !picked.has(m)) })).filter((g) => g.members.length)); setPicked(new Set()); }} onClear={() => setPicked(new Set())} />}
 
         {/* canvas tools */}
         <div className="absolute right-4 bottom-4 z-[5] flex items-center gap-1 rounded-xl bg-bg/90 p-1 shadow-[0_6px_20px_rgba(17,17,17,0.08)] backdrop-blur md:right-16">
@@ -1914,6 +2021,10 @@ function Inner() {
               onWhatIf: toggleWhatIf,
               onAddNote: () => addNote(menu.flow),
               onDeleteNote: deleteNote,
+              blocks,
+              onAddBlock: () => newBlock(menu.flow),
+              onLeaveBlock: leaveBlock,
+              onEditBlock: editBlock,
             }}
             onPlace={(id) => (remember(), place(id, menu.flow))}
             onUnplace={(id) => (remember(), unplace(id), setSelected(null), setFocus(null))}
@@ -2290,7 +2401,22 @@ function TunnelSection({ title, tunnels, onPick }: { title: string; tunnels: Tar
 }
 
 /** Shown while several things are selected: how many, put them in a group, or let go. */
-function SelectionBar({ count, groups, onGroup, onJoin, onClear }: { count: number; groups: TopoGroup[]; onGroup: (name: string) => void; onJoin: (groupId: string) => void; onClear: () => void }) {
+function SelectionBar({
+  count,
+  groups,
+  onGroup,
+  onJoin,
+  onBlock,
+  onClear,
+}: {
+  count: number;
+  groups: TopoGroup[];
+  onGroup: (name: string) => void;
+  onJoin: (groupId: string) => void;
+  /** put them in a new group block */
+  onBlock?: () => void;
+  onClear: () => void;
+}) {
   const [naming, setNaming] = useState(false);
   const [name, setName] = useState("");
   return (
@@ -2323,6 +2449,11 @@ function SelectionBar({ count, groups, onGroup, onJoin, onClear }: { count: numb
           <button type="button" className="btn h-8 rounded-full bg-white/15 px-3 text-white hover:bg-white/25" onClick={() => setNaming(true)}>
             <Group size={14} /> Group
           </button>
+          {onBlock && (
+            <button type="button" className="btn h-8 rounded-full bg-white/15 px-3 text-white hover:bg-white/25" onClick={onBlock} title="A box that holds them and folds into one">
+              <SquareDashed size={14} /> Group block
+            </button>
+          )}
           {groups.slice(0, 3).map((g) => (
             <button key={g.id} type="button" className="btn h-8 max-w-[140px] truncate rounded-full bg-white/15 px-3 text-white hover:bg-white/25" onClick={() => onJoin(g.id)} title={`Into ${g.name}`}>
               Into {g.name}
@@ -2375,7 +2506,17 @@ type MenuMore = {
   onWhatIf: (key: string) => void;
   onAddNote: () => void;
   onDeleteNote: (id: string) => void;
+  blocks: TopoBlock[];
+  onAddBlock: () => void;
+  onLeaveBlock: (canvasId: string) => void;
+  onEditBlock: (id: string, op: { toggle: true } | { rename: string } | { remove: true }) => void;
 };
+
+/** "Take out of Group 2", for a step in a group block. */
+function BlockLeave({ canvasId, more, run }: { canvasId: string; more: MenuMore; run: (f: () => void) => () => void }) {
+  const b = more.blocks.find((x) => x.members.includes(canvasId));
+  return b ? <MenuItem icon={SquareDashed} label={`Take out of ${b.name}`} onClick={run(() => more.onLeaveBlock(canvasId))} /> : null;
+}
 
 function GroupSection({ canvasId, more, run }: { canvasId: string; more: MenuMore; run: (f: () => void) => () => void }) {
   const inGroup = more.groups.find((g) => g.members.includes(canvasId));
@@ -2498,6 +2639,7 @@ function ContextMenu({
       {on.kind === "pane" && (
         <>
           <MenuItem icon={StickyNote} label="Add a note here" onClick={run(more.onAddNote)} />
+          <MenuItem icon={SquareDashed} label="Add a group block here" onClick={run(more.onAddBlock)} />
           <div className="my-1.5 h-px bg-line" />
           {steps}
           <div className="my-1.5 h-px bg-line" />
@@ -2559,7 +2701,16 @@ function ContextMenu({
       {node && isStep && (
         <>
           <MenuItem icon={Pencil} label="Edit" onClick={run(() => onOpen(node))} />
+          <BlockLeave canvasId={node.id} more={more} run={run} />
           <MenuItem icon={Trash2} label="Remove step" danger onClick={run(() => onRemoveNode(node))} />
+        </>
+      )}
+      {node?.data.role === "block" && node.data.blockId && (
+        <>
+          <p className="label px-2.5 pt-1 pb-1">Group block name</p>
+          <NameForm placeholder="Group block name" button="Rename" initial={node.data.label ?? ""} onSubmit={(name) => run(() => more.onEditBlock(node.data.blockId!, { rename: name }))()} />
+          <MenuItem icon={node.data.collapsed ? ChevronDown : ChevronUp} label={node.data.collapsed ? "Open" : "Fold"} onClick={run(() => more.onEditBlock(node.data.blockId!, { toggle: true }))} />
+          <MenuItem icon={SquareDashed} label="Remove the block (its steps stay)" onClick={run(() => more.onEditBlock(node.data.blockId!, { remove: true }))} />
         </>
       )}
       {node?.data.role === "target" && !isStep && (
@@ -2578,6 +2729,7 @@ function ContextMenu({
           {node.data.target?.serviceId && <MenuItem icon={Pencil} label="Edit service" href={`/services?open=${node.data.target.serviceId}`} />}
           <div className="my-1.5 h-px bg-line" />
           <GroupSection canvasId={node.id} more={more} run={run} />
+          <BlockLeave canvasId={node.id} more={more} run={run} />
           <div className="my-1.5 h-px bg-line" />
           {/* A destination a site on the map sends to stays drawn, so its cable has an end. */}
           {!(node.data.users ?? 0) && <MenuItem icon={EyeOff} label="Remove from map" onClick={run(() => onUnplace(node.id))} />}

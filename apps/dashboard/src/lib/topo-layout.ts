@@ -26,10 +26,16 @@ export type TopoLayout = {
   groups?: TopoGroup[];
   /** saved routes, to paste into any site */
   templates?: RouteTemplate[];
+  /**
+   * group blocks: named boxes that hold steps (and so their cables) and fold into one small box.
+   * Only how the map looks: traffic is the same. Folded, its place is under "block:ID".
+   */
+  blocks?: TopoBlock[];
 };
 
 export type TopoNote = { id: string; text: string };
 export type TopoGroup = { id: string; name: string; members: string[] };
+export type TopoBlock = { id: string; name: string; members: string[]; collapsed?: boolean };
 export type RouteTemplate = { id: string; name: string; routes: ApiDomain["routes"] };
 
 const KEY = "ayana-topology-layout";
@@ -42,6 +48,7 @@ const shape = (v: Partial<TopoLayout>): TopoLayout => ({
   notes: Array.isArray(v.notes) ? v.notes : [],
   groups: Array.isArray(v.groups) ? v.groups : [],
   templates: Array.isArray(v.templates) ? v.templates : [],
+  blocks: Array.isArray(v.blocks) ? v.blocks : [],
 });
 
 function local(): TopoLayout {

@@ -287,7 +287,11 @@ const GAP = 26;
 const TARGET_H = 64;
 
 export type TopoNodeData = {
-  role: "site" | "target" | "inner" | "visitors" | "popup" | "frame" | "note";
+  role: "site" | "target" | "inner" | "visitors" | "popup" | "frame" | "note" | "block";
+  /** block: which group block, how many steps are in it, and whether it is folded */
+  blockId?: string;
+  count?: number;
+  collapsed?: boolean;
   /** a step that leads nowhere, or another problem worth seeing on the map itself */
   warn?: string;
   /** frame: the name on a group or host frame; note: the text */
