@@ -354,12 +354,13 @@ function layoutInner(state: ApiEdgeState, opts: Parameters<typeof layout>[1]): {
   };
   const placeAt = (id: string, auto: { x: number; y: number }) => opts.positions[id] ?? free(id, auto);
 
-  // Focus: the clicked node, its neighbours and the cables between them stay lit.
-  // A picked cable ("x:SITE:EDGE") lights only itself; its site stays as lit as when the site is picked.
-  const pickedCable = opts.focus?.startsWith("x:") ? opts.focus : null;
-  const focusAt = pickedCable ? `site:${pickedCable.split(":")[1]}` : opts.focus;
+  // Focus: a picked site lights itself, everything it sends to and every cable between. A picked
+  // step, cable or destination lights only the path through it (fp): from the site, through it,
+  // to where it ends. Everything else fades.
+  const fp = focusPath(sites, opts.focus);
+  const focusAt = opts.focus;
   const lit = new Set<string>();
-  if (focusAt) {
+  if (focusAt && !fp) {
     lit.add(focusAt);
     for (const l of links) {
       if (`site:${l.site}` === focusAt || `t:${l.target}` === focusAt) {
@@ -369,7 +370,7 @@ function layoutInner(state: ApiEdgeState, opts: Parameters<typeof layout>[1]): {
       }
     }
   }
-  const dimmed = (id: string) => !!focusAt && !lit.has(id);
+  const dimmed = (id: string) => (fp ? !fp.canvas.has(id) : !!focusAt && !lit.has(id));
 
   // Sites, top to bottom.
   let y = 0;
@@ -422,7 +423,7 @@ function layoutInner(state: ApiEdgeState, opts: Parameters<typeof layout>[1]): {
             id: iid,
             type: "inner",
             position: placeAt(iid, { x: INNER_X + (d - 1) * COL, y: top }),
-            data: { role: "inner", inner: n, siteId: s.id, dim: dimmed(id), hot: opts.selected === iid, readOnly: opts.readOnly, warn: stepWarning(s, n) },
+            data: { role: "inner", inner: n, siteId: s.id, dim: fp ? dimmed(iid) : dimmed(id), hot: opts.selected === iid || opts.focus === iid, readOnly: opts.readOnly, warn: stepWarning(s, n) },
           });
         });
       }
@@ -561,8 +562,8 @@ function layoutInner(state: ApiEdgeState, opts: Parameters<typeof layout>[1]): {
             shadow,
             idle: r === 0,
             label: parts.join(" · ") || undefined,
-            dim: opts.trail ? !trail : dimmed(`site:${s.id}`),
-            hot: trail || (pickedCable ? pickedCable === `x:${s.id}:${e.id}` : opts.focus === `site:${s.id}`),
+            dim: opts.trail ? !trail : fp ? !fp.edges.has(`${s.id}:${e.id}`) : dimmed(`site:${s.id}`),
+            hot: trail || (fp ? fp.edges.has(`${s.id}:${e.id}`) : opts.focus === `site:${s.id}`),
             siteId: s.id,
             edgeId: e.id,
             weight: e.weight,
@@ -621,7 +622,8 @@ function layoutInner(state: ApiEdgeState, opts: Parameters<typeof layout>[1]): {
       type: "visitors",
       position: opts.positions.visitors ?? { x: -260, y: mid - 40 },
       draggable: true,
-      data: { role: "visitors", rps: total, dim: !!opts.focus },
+      // Every path starts with the visitors: they stay lit while a path or a site is picked.
+      data: { role: "visitors", rps: total, dim: !!opts.focus && !(fp ? fp.canvas.has("visitors") : opts.focus.startsWith("site:")) },
     });
     for (const s of sites) {
       const r = rpsOf.get(s.id) ?? 0;
@@ -636,7 +638,7 @@ function layoutInner(state: ApiEdgeState, opts: Parameters<typeof layout>[1]): {
           idle: r === 0,
           siteId: s.id,
           dim: opts.trail ? opts.trail.site !== s.id : dimmed(`site:${s.id}`),
-          hot: opts.trail ? opts.trail.site === s.id : opts.focus === `site:${s.id}`,
+          hot: opts.trail ? opts.trail.site === s.id : fp ? fp.canvas.has(`site:${s.id}`) : opts.focus === `site:${s.id}`,
         },
       });
     }
@@ -644,6 +646,68 @@ function layoutInner(state: ApiEdgeState, opts: Parameters<typeof layout>[1]): {
   // A path is being shown: everything off it fades.
   if (opts.trail) for (const n of nodes) if (n.data.role !== "frame") n.data = { ...n.data, dim: !trailNodes.has(n.id) };
   return { nodes, edges };
+}
+
+/**
+ * The path through a picked step ("in:SITE:NODE"), cable ("x:SITE:EDGE") or destination
+ * ("t:KEY"): every cable from the site card to it, and from it to where it ends, with the
+ * boxes they join. edges holds "SITE:EDGE", canvas the canvas ids. null for anything else (a
+ * site lights all of its routes, nothing picked lights everything).
+ */
+export function focusPath(sites: ApiDomain[], focus: string | null | undefined): { edges: Set<string>; canvas: Set<string> } | null {
+  if (!focus || !(focus.startsWith("in:") || focus.startsWith("x:") || focus.startsWith("t:"))) return null;
+  const edges = new Set<string>();
+  const canvas = new Set<string>([focus]);
+  for (const s of sites) {
+    const nodes = new Map(s.routes.nodes.map((n) => [n.id, n]));
+    const canvasOf = (id: string) => {
+      const n = nodes.get(id);
+      if (!n) return null;
+      if (n.kind === "router") return `site:${s.id}`;
+      if (isEnd(n.kind)) return `t:${targetKeyOf(s, n)}`;
+      return `in:${s.id}:${n.id}`;
+    };
+    const take = (e: ApiEdge) => {
+      edges.add(`${s.id}:${e.id}`);
+      for (const id of [e.from, e.to]) {
+        const c = canvasOf(id);
+        if (c) canvas.add(c);
+      }
+    };
+    // Back to the router, and on to the ends.
+    const back = (id: string, seen = new Set<string>()) => {
+      if (seen.has(id)) return;
+      seen.add(id);
+      for (const e of s.routes.edges.filter((x) => x.to === id)) {
+        take(e);
+        back(e.from, seen);
+      }
+    };
+    const fwd = (id: string, seen = new Set<string>()) => {
+      if (seen.has(id)) return;
+      seen.add(id);
+      for (const e of s.routes.edges.filter((x) => x.from === id)) {
+        take(e);
+        fwd(e.to, seen);
+      }
+    };
+    if (focus.startsWith(`in:${s.id}:`)) {
+      const id = focus.slice(`in:${s.id}:`.length);
+      back(id);
+      fwd(id);
+    } else if (focus.startsWith(`x:${s.id}:`)) {
+      const e = s.routes.edges.find((x) => x.id === focus.slice(`x:${s.id}:`.length));
+      if (e) {
+        take(e);
+        back(e.from);
+        fwd(e.to);
+      }
+    } else if (focus.startsWith("t:")) {
+      for (const n of s.routes.nodes) if (isEnd(n.kind) && `t:${targetKeyOf(s, n)}` === focus) back(n.id);
+    }
+  }
+  if (edges.size) canvas.add("visitors");
+  return { edges, canvas };
 }
 
 /** What is wrong with a step, worth saying on the map itself. */

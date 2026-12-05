@@ -907,6 +907,7 @@ function Inner() {
         setSelected(null);
         setFocus(null);
         setMenu(null);
+        setPicked(new Set());
       } else if (e.key === "Delete" || e.key === "Backspace") {
         removeSelected();
       }
@@ -918,9 +919,111 @@ function Inner() {
     return () => document.removeEventListener("keydown", onKey);
   }, []);
 
+  /* ---------------- selecting many: a box, like a desktop ---------------- */
+
+  // Hold still on empty map for a moment (or double-click) and drag: a blue box. What lies
+  // wholly inside it is selected; drag one of them and they all move; group them from the bar.
+  // Ctrl or Cmd + click adds or removes one. Esc clears.
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [marquee, setMarquee] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
+  const boxing = useRef(false);
+  const justBoxed = useRef(false);
+  const lastUp = useRef<{ x: number; y: number; t: number } | null>(null);
+  // While a box is drawn the map must not pan: stop React Flow's own mouse and touch moves.
+  // Registered once, before any drag starts, so it runs ahead of the pan handlers.
+  useEffect(() => {
+    const block = (e: Event) => {
+      if (boxing.current) e.stopImmediatePropagation();
+    };
+    window.addEventListener("mousemove", block, true);
+    window.addEventListener("touchmove", block, { capture: true, passive: false });
+    return () => {
+      window.removeEventListener("mousemove", block, true);
+      window.removeEventListener("touchmove", block, true);
+    };
+  }, []);
+  const selectable = (id: string) => id !== "popup" && !id.startsWith("group:") && !id.startsWith("frame:");
+  const onCanvasPointerDown = (e: React.PointerEvent) => {
+    const target = e.target as Element;
+    if (e.button !== 0 || readOnly || !target.closest(".react-flow__pane") || target.closest(".react-flow__node, .react-flow__edge")) return;
+    const r = canvas.current?.getBoundingClientRect();
+    if (!r) return;
+    const start = { x: e.clientX, y: e.clientY };
+    const add = e.ctrlKey || e.metaKey || e.shiftKey;
+    const begin = () => {
+      boxing.current = true;
+      setMarquee({ x0: start.x - r.left, y0: start.y - r.top, x1: start.x - r.left, y1: start.y - r.top });
+    };
+    // A second press right after a click on the same spot: draw at once.
+    const lu = lastUp.current;
+    const double = !!lu && Date.now() - lu.t < 400 && Math.hypot(lu.x - start.x, lu.y - start.y) < 8;
+    let timer = 0;
+    if (double) begin();
+    else timer = window.setTimeout(begin, 280);
+    const move = (ev: PointerEvent) => {
+      if (!boxing.current) {
+        if (Math.hypot(ev.clientX - start.x, ev.clientY - start.y) > 5) window.clearTimeout(timer); // moved first: it's a pan
+        return;
+      }
+      setMarquee((m) => m && { ...m, x1: ev.clientX - r.left, y1: ev.clientY - r.top });
+    };
+    const up = (ev: PointerEvent) => {
+      window.clearTimeout(timer);
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+      if (!boxing.current) {
+        lastUp.current = { x: ev.clientX, y: ev.clientY, t: Date.now() };
+        return;
+      }
+      boxing.current = false;
+      lastUp.current = null;
+      setMarquee(null);
+      const a = screenToFlowPosition({ x: Math.min(start.x, ev.clientX), y: Math.min(start.y, ev.clientY) });
+      const b = screenToFlowPosition({ x: Math.max(start.x, ev.clientX), y: Math.max(start.y, ev.clientY) });
+      // Wholly inside, not just touched.
+      const inside = getNodes()
+        .filter((n) => selectable(n.id) && !n.hidden)
+        .filter((n) => {
+          const w = n.measured?.width ?? n.width ?? 0;
+          const h = n.measured?.height ?? n.height ?? 0;
+          return w > 0 && n.position.x >= a.x && n.position.y >= a.y && n.position.x + w <= b.x && n.position.y + h <= b.y;
+        })
+        .map((n) => n.id);
+      setPicked((p) => new Set(add ? [...p, ...inside] : inside));
+      if (inside.length) setSelected(null);
+      justBoxed.current = true; // the click that ends the drag is not a click on the map
+      setTimeout(() => (justBoxed.current = false), 0);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+  };
+  /** Put many in one group, out of any they were in. */
+  const groupMany = (ids: string[], name: string) => {
+    if (!ids.length || !name.trim()) return;
+    remember();
+    setGroups((gs) => [
+      ...gs.map((g) => ({ ...g, members: g.members.filter((m) => !ids.includes(m)) })).filter((g) => g.members.length),
+      { id: uidShort(), name: name.trim(), members: ids },
+    ]);
+    flash(`Grouped ${ids.length} as ${name.trim()}`);
+  };
+
   const onNodesChange = (changes: NodeChange<TopoNode>[]) => {
     const moved: Record<string, { x: number; y: number }> = {};
     const sized: Record<string, { width: number; height: number }> = {};
+    // React Flow's own selection (a click, Ctrl or Cmd + click): kept in picked.
+    const selChanges = changes.filter((c): c is Extract<NodeChange<TopoNode>, { type: "select" }> => c.type === "select" && selectable(c.id));
+    if (selChanges.length)
+      setPicked((p) => {
+        const n = new Set(p);
+        for (const c of selChanges) {
+          if (c.selected) n.add(c.id);
+          else n.delete(c.id);
+        }
+        return n.size === p.size && [...n].every((x) => p.has(x)) ? p : n;
+      });
     for (const c of changes) {
       // The popup moves on its own and is not part of the saved layout.
       if (c.type === "position" && c.position && c.id === "popup") setPopupAt({ key: popupKey, pos: c.position, manual: true });
@@ -1009,7 +1112,7 @@ function Inner() {
       if (local) {
         // A fixed response or a redirect is a step of its site: edit it like one.
         setSelected({ kind: "step", site: local.site, node: local.node, at: n.id });
-        setFocus(`site:${local.site}`);
+        setFocus(n.id); // the path to it, not every cable of the site
         return;
       }
       setSelected({ kind: "target", key: n.data.target!.key, at: n.id });
@@ -1019,7 +1122,7 @@ function Inner() {
       setFocus(null);
     } else if (n.data.siteId && n.data.inner) {
       setSelected({ kind: "step", site: n.data.siteId, node: n.data.inner.id, at: n.id });
-      setFocus(`site:${n.data.siteId}`);
+      setFocus(n.id); // the path through this step only
     } else clear();
   };
 
@@ -1182,10 +1285,12 @@ function Inner() {
     return () => cancelAnimationFrame(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [popupKey, popupH]);
+  // What is selected is drawn so, and React Flow moves all of it when one is dragged.
+  const pickedNodes = picked.size ? mapNodes.map((n) => (picked.has(n.id) ? { ...n, selected: true } : n)) : mapNodes;
   const flowNodes: TopoNode[] =
     sel && popupContent
       ? [
-          ...mapNodes,
+          ...pickedNodes,
           {
             id: "popup",
             type: "popup",
@@ -1198,7 +1303,7 @@ function Inner() {
             data: { role: "popup", content: popupContent, onClose: clear, bare: sel.kind === "check", maxH: popupMaxH() },
           },
         ]
-      : mapNodes;
+      : pickedNodes;
 
   /** Right-click: a menu at the pointer, for the map or the thing under it. */
   const openMenu = (e: React.MouseEvent | MouseEvent, on: Menu["on"]) => {
@@ -1284,7 +1389,7 @@ function Inner() {
       </header>
 
       {/* The map. Fullscreen takes this alone; clip, not hidden, so focusing never scrolls it sideways. */}
-      <div ref={canvas} className="relative min-h-0 flex-1 overflow-clip bg-bg">
+      <div ref={canvas} className={cn("relative min-h-0 flex-1 overflow-clip bg-bg", marquee && "cursor-crosshair")} onPointerDown={onCanvasPointerDown}>
         {loaded && state.sites.length === 0 && state.services.length === 0 ? (
           <div className="grid h-full place-items-center px-6 text-center">
             <div>
@@ -1321,7 +1426,7 @@ function Inner() {
               (c.source.startsWith("site:") || c.source.startsWith("in:") || c.source.startsWith("draft:")) &&
               (c.target.startsWith("t:") || c.target.startsWith("in:") || c.target.startsWith("draft:"))
             }
-            onNodeClick={(_, n) => n.data.role !== "popup" && (setMenu(null), pick(n))}
+            onNodeClick={(e, n) => n.data.role !== "popup" && !(e.ctrlKey || e.metaKey || e.shiftKey) && (setMenu(null), pick(n))}
             onPaneContextMenu={(e) => openMenu(e, { kind: "pane" })}
             onNodeContextMenu={(e, n) => (n.data.role === "popup" ? undefined : openMenu(e, { kind: "node", node: n }))}
             onEdgeContextMenu={(e, edge) => openMenu(e, { kind: "edge", edge })}
@@ -1341,7 +1446,10 @@ function Inner() {
                 setFocus(`x:${d.siteId}:${d.edgeId}`); // this cable alone, not every cable of the site
               }
             }}
-            onPaneClick={() => (setMenu(null), clear())}
+            onPaneClick={() => !justBoxed.current && (setMenu(null), clear(), setPicked(new Set()))}
+            zoomOnDoubleClick={false}
+            selectionKeyCode={null}
+            multiSelectionKeyCode={["Meta", "Control", "Shift"]}
             fitView
             fitViewOptions={{ padding: 0.15, maxZoom: 1 }}
             nodesConnectable={!readOnly}
@@ -1367,6 +1475,23 @@ function Inner() {
             )}
           </ReactFlow>
         )}
+
+        {/* the selection box being drawn */}
+        {marquee && (
+          <div
+            aria-hidden
+            className="pointer-events-none absolute z-[8] rounded-[3px] border border-accent bg-accent/10"
+            style={{
+              left: Math.min(marquee.x0, marquee.x1),
+              top: Math.min(marquee.y0, marquee.y1),
+              width: Math.abs(marquee.x1 - marquee.x0),
+              height: Math.abs(marquee.y1 - marquee.y0),
+            }}
+          />
+        )}
+
+        {/* several selected: what can be done with them together */}
+        {picked.size > 1 && !readOnly && <SelectionBar count={picked.size} groups={groups} onGroup={(name) => (groupMany([...picked], name), setPicked(new Set()))} onJoin={(id) => { remember(); setGroups((gs) => gs.map((g) => ({ ...g, members: g.id === id ? [...new Set([...g.members, ...picked])] : g.members.filter((m) => !picked.has(m)) })).filter((g) => g.members.length)); setPicked(new Set()); }} onClear={() => setPicked(new Set())} />}
 
         {/* canvas tools */}
         <div className="absolute right-4 bottom-4 z-[5] flex items-center gap-1 rounded-xl bg-bg/90 p-1 shadow-[0_6px_20px_rgba(17,17,17,0.08)] backdrop-blur md:right-16">
@@ -1906,6 +2031,54 @@ function TunnelSection({ title, tunnels, onPick }: { title: string; tunnels: Tar
         </button>
       </form>
     </>
+  );
+}
+
+/** Shown while several things are selected: how many, put them in a group, or let go. */
+function SelectionBar({ count, groups, onGroup, onJoin, onClear }: { count: number; groups: TopoGroup[]; onGroup: (name: string) => void; onJoin: (groupId: string) => void; onClear: () => void }) {
+  const [naming, setNaming] = useState(false);
+  const [name, setName] = useState("");
+  return (
+    <div className="absolute top-4 left-1/2 z-[7] flex max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-2 rounded-full bg-ink py-1.5 pr-1.5 pl-4 text-[13px] whitespace-nowrap text-white shadow-[0_12px_32px_rgba(17,17,17,0.2)]">
+      <span className="num font-semibold">{count} selected</span>
+      <span className="text-white/50">· drag one to move them all</span>
+      {naming ? (
+        <form
+          className="flex items-center gap-1.5"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (name.trim()) onGroup(name);
+          }}
+        >
+          <input
+            autoFocus
+            aria-label="Group name"
+            placeholder="Group name"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            onKeyDown={(e) => e.stopPropagation()}
+            className="h-8 w-36 rounded-full bg-white/15 px-3 text-white outline-none placeholder:text-white/50"
+          />
+          <button type="submit" disabled={!name.trim()} className="btn h-8 rounded-full bg-white text-ink hover:bg-white/90">
+            Group
+          </button>
+        </form>
+      ) : (
+        <>
+          <button type="button" className="btn h-8 rounded-full bg-white/15 px-3 text-white hover:bg-white/25" onClick={() => setNaming(true)}>
+            <Group size={14} /> Group
+          </button>
+          {groups.slice(0, 3).map((g) => (
+            <button key={g.id} type="button" className="btn h-8 max-w-[140px] truncate rounded-full bg-white/15 px-3 text-white hover:bg-white/25" onClick={() => onJoin(g.id)} title={`Into ${g.name}`}>
+              Into {g.name}
+            </button>
+          ))}
+        </>
+      )}
+      <button type="button" aria-label="Clear the selection" className="grid size-8 place-items-center rounded-full text-white/70 hover:bg-white/15 hover:text-white" onClick={onClear}>
+        <X size={15} />
+      </button>
+    </div>
   );
 }
 
