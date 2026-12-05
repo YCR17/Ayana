@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Check, ShieldCheck, Trash2 } from "lucide-react";
 import type { Domain, WafMode } from "@/lib/types";
-import type { ApiWafCounts, ApiWafEvent } from "@/lib/api-types";
+import Link from "next/link";
+import type { ApiNode, ApiStepState, ApiWafCounts, ApiWafEvent, ApiWafSettings } from "@/lib/api-types";
 import { api, API_URL, type ApiError } from "@/lib/api";
 import { useEdgeData } from "@/lib/edge-data";
 import { cn, fmtInt } from "@/lib/format";
@@ -80,10 +81,19 @@ function HttpsStrip({ siteId, mode, daysLeft }: { siteId: string; mode: string; 
 }
 const clock = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
-/** The firewall on a live edge: Coraza with the OWASP core rules, its matches and exceptions. */
+const noWaf: ApiWafSettings = { mode: "detection", ruleset: "owasp-crs-v4", paranoia: 1, anomaly_threshold: 5, exclusions: [] };
+
+/**
+ * The firewall on a live edge: Coraza with the OWASP core rules, its matches and exceptions.
+ * The firewall is a step on the site's routes (Topology); this page shows and sets the first
+ * one. Its switch is the step's own: off lets traffic through, as on the map.
+ */
 export function WafLive({ domain }: { domain: Domain }) {
   const raw = domain.raw!;
-  const waf = raw.pipeline.waf;
+  const steps = raw.routes.nodes.filter((n) => n.kind === "firewall");
+  const step = steps[0];
+  const waf = { ...noWaf, ...step?.waf, exclusions: step?.waf?.exclusions ?? [] };
+  const on = !!step && !step.state;
   const [events, setEvents] = useState<ApiWafEvent[]>([]);
   const [counts, setCounts] = useState<ApiWafCounts | null>(null);
   const [engineErr, setEngineErr] = useState<string | null>(null);
@@ -111,10 +121,21 @@ export function WafLive({ domain }: { domain: Domain }) {
     return () => clearInterval(t);
   }, [pull]);
 
-  const save = async (next: Partial<typeof waf>, summary: string) => {
+  /** Change the firewall step (its settings, or its switch: "" on, "pass" off). */
+  const save = async (next: Partial<ApiWafSettings>, summary: string, state?: ApiStepState) => {
+    if (!step) return;
     setState("Saving…");
     try {
-      const cfg = { ...raw, pipeline: { ...raw.pipeline, waf: { ...waf, ...next } } };
+      const nodes = raw.routes.nodes.map((n) => {
+        if (n.id !== step.id) return n;
+        const out: ApiNode = { ...n, waf: { ...waf, ...next } };
+        if (state !== undefined) {
+          if (state) out.state = state;
+          else delete out.state;
+        }
+        return out;
+      });
+      const cfg = { ...raw, routes: { ...raw.routes, nodes } };
       await api.put(`/v1/domains/${raw.id}`, { config: cfg, summary });
       await useEdgeData.getState().refresh();
       setState("Live as a new version");
@@ -163,17 +184,27 @@ export function WafLive({ domain }: { domain: Domain }) {
       <h2 className="sr-only">Security</h2>
 
       <div className="flex flex-wrap items-center justify-between gap-4 pb-6">
-        <label className="flex items-center gap-3">
-          <Switch checked={waf.enabled} label="Firewall on" onChange={(v) => void save({ enabled: v }, `Firewall ${v ? "on" : "off"}`)} />
-          <span className="text-[15px] font-medium">
-            {!waf.enabled ? "Firewall off" : waf.mode === "prevention" ? "Blocking attacks" : "Watching only, nobody is blocked"}
-          </span>
-        </label>
+        {step ? (
+          <label className="flex items-center gap-3">
+            <Switch checked={on} label="Firewall on" onChange={(v) => void save({}, `Firewall ${v ? "on" : "off"}`, v ? "" : "pass")} />
+            <span className="text-[15px] font-medium">
+              {step.state === "block" ? "Firewall off, stopping all traffic" : !on ? "Firewall off, traffic goes through" : waf.mode === "prevention" ? "Blocking attacks" : "Watching only, nobody is blocked"}
+              {steps.length > 1 && <span className="ml-2 text-[13px] font-normal text-muted">first of {steps.length} firewall steps</span>}
+            </span>
+          </label>
+        ) : (
+          <p className="text-[15px]">
+            <span className="font-medium">No firewall on this site.</span>{" "}
+            <Link href="/topology" className="link text-accent">
+              Add a Firewall step in Topology
+            </Link>
+          </p>
+        )}
         <div className="flex flex-wrap items-center gap-3">
           {state && <span className="text-[13px] text-muted">{state}</span>}
           <div className="seg" role="group" aria-label="Mode">
             {(["detection", "prevention"] as WafMode[]).map((m) => (
-              <button key={m} type="button" aria-pressed={waf.mode === m} disabled={!waf.enabled} onClick={() => void save({ mode: m }, m === "prevention" ? "Firewall → block" : "Firewall → watch")}>
+              <button key={m} type="button" aria-pressed={waf.mode === m} disabled={!on} onClick={() => void save({ mode: m }, m === "prevention" ? "Firewall → block" : "Firewall → watch")}>
                 {m === "detection" ? "Watch" : "Block"}
               </button>
             ))}
@@ -187,7 +218,7 @@ export function WafLive({ domain }: { domain: Domain }) {
                   type="button"
                   title={p === 1 ? "Level 1: few false alarms" : p === 4 ? "Level 4: catches the most, flags real visitors too" : `Level ${p}`}
                   aria-pressed={waf.paranoia === p}
-                  disabled={!waf.enabled}
+                  disabled={!on}
                   onClick={() => void save({ paranoia: p }, `Firewall strictness ${p}`)}
                 >
                   {p}
