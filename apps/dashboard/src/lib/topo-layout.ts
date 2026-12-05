@@ -35,8 +35,14 @@ export type TopoLayout = {
 
 export type TopoNote = { id: string; text: string };
 export type TopoGroup = { id: string; name: string; members: string[] };
-/** w, h: the size it was pulled to by its corners (it always fits its steps); its place is under "block:ID". */
-export type TopoBlock = { id: string; name: string; members: string[]; collapsed?: boolean; w?: number; h?: number };
+/**
+ * w, h: the size it was pulled to by its corners (it always fits its steps); its place is under
+ * "block:ID". ins, outs: its ports, each a dot outside and one inside (missing: one of each);
+ * a port that has cables is a port step (`node`) in the routes of `site`, the one site whose
+ * steps cable through the block.
+ */
+export type TopoBlock = { id: string; name: string; members: string[]; collapsed?: boolean; w?: number; h?: number; site?: string; ins?: TopoPort[]; outs?: TopoPort[] };
+export type TopoPort = { id: string; node?: string };
 export type RouteTemplate = { id: string; name: string; routes: ApiDomain["routes"] };
 
 const KEY = "ayana-topology-layout";

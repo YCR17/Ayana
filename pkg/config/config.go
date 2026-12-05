@@ -214,6 +214,10 @@ const (
 	// rule's steps in order, and leaves down its cable; one that matches none leaves down the
 	// "else" cable.
 	NodeCondition NodeKind = "condition"
+
+	// A port does nothing to a request and passes it on down its one cable: the way into and
+	// out of a group block on the dashboard's map, so cables can go through the block.
+	NodePort NodeKind = "port"
 )
 
 // Rule is one row of a condition: what it checks, what it does, and (by its id) its cable.

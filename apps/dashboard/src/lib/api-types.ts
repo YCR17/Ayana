@@ -26,7 +26,8 @@ export type ApiNodeKind =
   | "firewall"
   | "geo"
   | "clean"
-  | "condition";
+  | "condition"
+  | "port";
 
 /** A step switched off: "pass" lets requests through as if it weren't there, "block" stops them (503). */
 export type ApiStepState = "" | "pass" | "block";

@@ -225,7 +225,7 @@ func oneWay(k config.NodeKind) bool {
 	switch k {
 	case config.NodeChaos, config.NodeRewrite, config.NodeHeaders, config.NodeBodyRewrite, config.NodeRetry,
 		config.NodeLimit, config.NodeLogin, config.NodeCache, config.NodeMaintenance, config.NodeWaitroom,
-		config.NodeFirewall, config.NodeGeo, config.NodeClean:
+		config.NodeFirewall, config.NodeGeo, config.NodeClean, config.NodePort:
 		return true
 	}
 	return false
@@ -526,6 +526,7 @@ func routes(g config.RouteGraph, serviceIDs map[string]bool) []Problem {
 			if n.MaxActive < 1 || n.MaxActive > 1000000 {
 				add(path+".max_active", "use 1 or more visitors at once")
 			}
+		case config.NodePort:
 		case config.NodeFailover:
 		case config.NodeMirror:
 			if n.SampleRatePct < 0 || n.SampleRatePct > 100 {
@@ -652,7 +653,7 @@ func routes(g config.RouteGraph, serviceIDs map[string]bool) []Problem {
 			}
 		case config.NodeChaos, config.NodeRewrite, config.NodeHeaders, config.NodeBodyRewrite, config.NodeRetry,
 			config.NodeLimit, config.NodeLogin, config.NodeCache, config.NodeMaintenance, config.NodeWaitroom,
-			config.NodeFirewall, config.NodeGeo, config.NodeClean:
+			config.NodeFirewall, config.NodeGeo, config.NodeClean, config.NodePort:
 			if len(es) > 1 {
 				add("routes", "%s %q can send to one step only", n.Kind, id)
 			}

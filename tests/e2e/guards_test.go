@@ -474,6 +474,27 @@ func TestConditionStep(t *testing.T) {
 	}
 }
 
+// A group block's ways in and out on the map are port steps: they pass requests on, untouched.
+func TestPortsPassRequestsOn(t *testing.T) {
+	e := newEdge(t)
+	e.route([]config.Node{
+		{ID: "in1", Kind: config.NodePort},
+		{ID: "h", Kind: config.NodeHeaders, SetRequest: map[string]string{"X-In-Group": "yes"}},
+		{ID: "out1", Kind: config.NodePort},
+		e.up("a", "A"),
+	}, []config.Edge{cable("e1", "router", "in1"), cable("e2", "in1", "h"), cable("e3", "h", "out1"), cable("e4", "out1", "a")})
+	r := e.send(req{Method: "POST", Path: "/x?y=1", Body: "body"})
+	if r.Status != 200 || r.From != "A" || r.Got[0].Header.Get("X-In-Group") != "yes" || r.Got[0].Path != "/x" || r.Got[0].Query != "y=1" || r.Got[0].BodySum != sum([]byte("body")) {
+		t.Fatalf("through the ports: %d %+v", r.Status, r.Got)
+	}
+	if rec := e.rayRecord(r.Ray); strings.Join(rec.Edges, ">") != "e1>e2>e3>e4" {
+		t.Fatalf("its cables: %v", rec.Edges)
+	}
+	if code, _ := e.tryRoute([]config.Node{{ID: "p", Kind: config.NodePort}, e.up("a", "A"), e.up("b", "B")}, []config.Edge{cable("e1", "router", "p"), cable("e2", "p", "a"), cable("e3", "p", "b")}); code != 422 {
+		t.Fatalf("a port has one way on: %d", code)
+	}
+}
+
 func TestSplitAndBalanceSwitchedOff(t *testing.T) {
 	e := newEdge(t)
 	w := func(n int) *int { return &n }

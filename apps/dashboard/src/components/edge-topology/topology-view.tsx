@@ -48,6 +48,7 @@ import { applyChangeset, useEdgeState } from "@/lib/edge-ops";
 import { cn, fmtMs, fmtPct, fmtRps } from "@/lib/format";
 import { MotionToggle } from "@/components/ui/motion-toggle";
 import {
+  addPort,
   addStep,
   adoptDraft,
   analyse,
@@ -98,7 +99,7 @@ import { STEP_MIME, topoEdgeTypes, topoNodeTypes, useTopoActions, useTopoMotion,
 import { Timeline, type Preview } from "./timeline";
 import { TestPanel, ThroughCable } from "./test-panel";
 import { downloadPng, downloadSvg, mapSvg } from "./export";
-import { loadLayout, saveLayout, type RouteTemplate, type TopoBlock, type TopoGroup, type TopoLayout, type TopoNote } from "@/lib/topo-layout";
+import { loadLayout, saveLayout, type RouteTemplate, type TopoBlock, type TopoGroup, type TopoLayout, type TopoNote, type TopoPort } from "@/lib/topo-layout";
 import { useSystem } from "@/lib/system";
 import { CablePanel, CheckPanel, familyTone, StepGrid, StepPanel, type Slot } from "./panels";
 
@@ -135,6 +136,9 @@ type Snap = {
 };
 
 const uidShort = () => Math.random().toString(36).slice(2, 8);
+
+/** A group block's ports: one way in and one way out, unless more were added. */
+const portsOf = (b: TopoBlock): { ins: TopoPort[]; outs: TopoPort[] } => ({ ins: b.ins ?? [{ id: "i1" }], outs: b.outs ?? [{ id: "o1" }] });
 
 /** A right-click menu, at a point inside the map. */
 type Menu = { x: number; y: number; flow: { x: number; y: number }; on: { kind: "pane" } | { kind: "node"; node: TopoNode } | { kind: "edge"; edge: TopoEdge } };
@@ -521,14 +525,17 @@ function Inner() {
     // Group blocks: open, a box behind its steps (the steps stay where they are, wired as
     // they are); folded, one small box in their place, its steps out of sight.
     const boxes: TopoNode[] = [];
-    let shown = [...frames, ...ns];
+    // A block's port steps are drawn as its dots, not as steps of their own.
+    const portSteps = new Set(blocks.flatMap((b) => (b.site ? [...portsOf(b).ins, ...portsOf(b).outs].filter((p) => p.node).map((p) => `in:${b.site}:${p.node}`) : [])));
+    let shown = [...frames, ...ns].filter((n) => !portSteps.has(n.id));
     for (const b of blocks) {
       const id = `block:${b.id}`;
       const members = ns.filter((n) => b.members.includes(n.id));
       const box = (n: TopoNode) => ({ x: n.position.x, y: n.position.y, w: n.measured?.width ?? dims[n.id]?.width ?? 240, h: n.measured?.height ?? dims[n.id]?.height ?? 60 });
       const bs = members.map(box);
       const near = bs.length ? { x: Math.min(...bs.map((r) => r.x)) - 24, y: Math.min(...bs.map((r) => r.y)) - 52 } : (positions[id] ?? { x: 0, y: 0 });
-      const data = { role: "block" as const, label: b.name, blockId: b.id, count: members.length, collapsed: !!b.collapsed, readOnly, dim: !!trail };
+      const ports = { ins: portsOf(b).ins.map((p) => p.id), outs: portsOf(b).outs.map((p) => p.id) };
+      const data = { role: "block" as const, label: b.name, blockId: b.id, count: members.length, collapsed: !!b.collapsed, readOnly, dim: !!trail, ports };
       if (b.collapsed) {
         shown = shown.filter((n) => !b.members.includes(n.id));
         boxes.push({ id, type: "block", position: positions[id] ?? near, measured: dims[id], data });
@@ -547,24 +554,60 @@ function Inner() {
         y1 = Math.max(y1, at.y + b.h);
       }
       const w = x1 - x0;
-      const h = y1 - y0;
+      // Tall enough for its ports, one under the other on each side.
+      const h = Math.max(y1 - y0, 62 + (Math.max(ports.ins.length, ports.outs.length) - 1) * 30 + 40);
       boxes.push({ id, type: "block", position: { x: x0, y: y0 }, dragHandle: ".block-drag", selectable: false, zIndex: -1, style: { width: w, height: h }, measured: { width: w, height: h }, data });
     }
     return [...boxes.filter((b) => !b.data.collapsed), ...shown, ...boxes.filter((b) => b.data.collapsed)];
   }, [nodes, probes, preview, notes, positions, readOnly, trail, groups, blocks, dims]);
 
-  // Cables of steps in a folded block start or end at the block; cables between its own steps hide.
+  // Cables to and from a block's port steps meet the block's dots: outside for the way in
+  // from beyond it (and out to beyond it), inside for the steps within. Cables of steps in a
+  // folded block start or end at the block; cables between its own steps hide.
   const mapEdges = useMemo(() => {
+    const port = new Map<string, { box: string; dir: "in" | "out"; slot: string }>();
+    for (const b of blocks) {
+      if (!b.site) continue;
+      for (const p of portsOf(b).ins) if (p.node) port.set(`in:${b.site}:${p.node}`, { box: `block:${b.id}`, dir: "in", slot: p.id });
+      for (const p of portsOf(b).outs) if (p.node) port.set(`in:${b.site}:${p.node}`, { box: `block:${b.id}`, dir: "out", slot: p.id });
+    }
+    const viaPorts: TopoEdge[] = !port.size
+      ? edges
+      : edges.map((e) => {
+          const s = port.get(e.source);
+          const t = port.get(e.target);
+          if (!s && !t) return e;
+          return {
+            ...e,
+            reconnectable: false,
+            source: s ? s.box : e.source,
+            sourceHandle: s ? `${s.dir}:${s.slot}:${s.dir === "in" ? "inner" : "outer"}` : e.sourceHandle,
+            target: t ? t.box : e.target,
+            targetHandle: t ? `${t.dir}:${t.slot}:${t.dir === "in" ? "outer" : "inner"}` : e.targetHandle,
+          };
+        });
     const folded = blocks.filter((b) => b.collapsed);
-    if (!folded.length) return edges;
+    if (!folded.length) return viaPorts;
     const home = new Map<string, string>();
     for (const b of folded) for (const m of b.members) home.set(m, `block:${b.id}`);
     const out: TopoEdge[] = [];
-    for (const e of edges) {
+    for (const raw of viaPorts) {
+      // A folded block's inside dots are gone: a cable between one of them and a step inside
+      // the block is inside it; one to or from something beyond the block meets the box.
+      const isFolded = (end: string) => folded.some((b) => `block:${b.id}` === end);
+      let e = raw;
+      if (isFolded(e.source) && e.sourceHandle?.endsWith(":inner")) {
+        if ((home.get(e.target) ?? e.target) === e.source) continue;
+        e = { ...e, sourceHandle: "fold:out" };
+      }
+      if (isFolded(e.target) && e.targetHandle?.endsWith(":inner")) {
+        if ((home.get(e.source) ?? e.source) === e.target) continue;
+        e = { ...e, targetHandle: "fold:in" };
+      }
       const s = home.get(e.source);
       const t = home.get(e.target);
       if (s && s === t) continue;
-      out.push({ ...e, source: s ?? e.source, target: t ?? e.target, sourceHandle: s ? null : e.sourceHandle, targetHandle: t ? null : e.targetHandle, reconnectable: s || t ? false : e.reconnectable });
+      out.push({ ...e, source: s ?? e.source, target: t ?? e.target, sourceHandle: s ? "fold:out" : e.sourceHandle, targetHandle: t ? "fold:in" : e.targetHandle, reconnectable: s || t ? false : e.reconnectable });
     }
     return out;
   }, [edges, blocks]);
@@ -846,9 +889,72 @@ function Inner() {
     setGroups((gs) => (gs.some((g) => g.members.includes(was)) ? gs.map((g) => ({ ...g, members: swap(g.members) })) : gs));
   };
 
+  /**
+   * A cable to or from a group block's port. Each port is a port step in one site's routes
+   * (made when its first cable is drawn): its dot outside takes cables from beyond the block
+   * (way in) or sends them on (way out), its dot inside sends to the steps within (way in) or
+   * takes them (way out). A cable from a port's dot replaces the one it had, like any step's.
+   */
+  const wirePort = (c: Connection): boolean => {
+    const end = (canvas: string, handle?: string | null) => {
+      if (!canvas.startsWith("block:") || !handle) return null;
+      const b = blocks.find((x) => `block:${x.id}` === canvas);
+      const [dir, slot] = handle.split(":");
+      return b && (dir === "in" || dir === "out") ? { b, dir: dir as "in" | "out", slot } : null;
+    };
+    const s = end(c.source!, c.sourceHandle);
+    const t = end(c.target!, c.targetHandle);
+    if (!s && !t) return false;
+    if (s && t && s.b.id === t.b.id) return void flash("A block's way in and way out meet through the steps inside it."), true;
+    // The one site whose routes the cable is part of.
+    const other = s ? c.target! : c.source!;
+    const otherSite = other.startsWith("in:") || other.startsWith("site:") || other.startsWith("t:local:") ? routeEnd(other, state.sites)?.site : undefined;
+    const known = [s?.b.site, t?.b.site].filter(Boolean) as string[];
+    const firstMember = (b: TopoBlock) => b.members.find((m) => m.startsWith("in:"))?.split(":")[1];
+    const siteId = otherSite ?? known[0] ?? (s && firstMember(s.b)) ?? (t && firstMember(t.b));
+    if (!siteId) return void flash("Cable a step of a site to the block first: its ports belong to that site's routes."), true;
+    if ([...known, otherSite].some((x) => x && x !== siteId)) return void flash("A block's ports belong to one site. Cable steps of that site to it."), true;
+    let site = siteOf(siteId);
+    if (!site) return true;
+    // The port steps the cable needs, made when missing.
+    const made: { b: TopoBlock; dir: "in" | "out"; slot: string; node: string }[] = [];
+    const nodeOf = (p: { b: TopoBlock; dir: "in" | "out"; slot: string }) => {
+      const have = (p.dir === "in" ? portsOf(p.b).ins : portsOf(p.b).outs).find((x) => x.id === p.slot)?.node;
+      if (have && site!.routes.nodes.some((n) => n.id === have)) return have;
+      const r = addPort(site!);
+      site = r.site;
+      made.push({ ...p, node: r.nodeId });
+      return r.nodeId;
+    };
+    const from = s ? nodeOf(s) : routeEnd(c.source!, state.sites)?.node;
+    if (!from) return true;
+    let to: { nodeId: string } | { target: Target } | null = null;
+    if (t) to = { nodeId: nodeOf(t) };
+    else {
+      const d = destOf(c.target!);
+      if (!d || d.draft) return void flash("Cable the loose step to its site first, then to the block."), true;
+      to = d.to;
+    }
+    const res = wire(site, from, to, s ? null : c.sourceHandle);
+    if ("error" in res) return void flash(res.error), true;
+    remember();
+    if (made.length)
+      setBlocks((bs) =>
+        bs.map((b) => {
+          const mine = made.filter((m) => m.b.id === b.id);
+          if (!mine.length) return b;
+          const fill = (ps: TopoPort[], dir: "in" | "out") => ps.map((p) => ({ ...p, node: mine.find((m) => m.dir === dir && m.slot === p.id)?.node ?? p.node }));
+          return { ...b, site: siteId, ins: fill(portsOf(b).ins, "in"), outs: fill(portsOf(b).outs, "out") };
+        }),
+      );
+    stage(res.site, `${res.site.host}: cable through ${(s ?? t)!.b.name}`);
+    return true;
+  };
+
   /** A cable drawn on the map: from a site, one of its steps or a loose step, to a step or a target. */
   const onConnect = (c: Connection) => {
     if (!c.source || !c.target) return;
+    if (wirePort(c)) return;
     const dest = destOf(c.target);
     if (!dest) return;
 
@@ -1322,7 +1428,39 @@ function Inner() {
     }
     remember();
     if ("resizeStart" in op) return;
-    if ("remove" in op) return setBlocks((bs) => bs.filter((b) => b.id !== blockId)); // its steps stay where they are
+    const block = blocks.find((b) => b.id === blockId);
+    if (!block) return;
+    // Port steps taken out of the routes, bridged: what went through the port goes straight on.
+    const dropPorts = (nodes: (string | undefined)[]) => {
+      const site = block.site ? siteOf(block.site) : undefined;
+      const ids = nodes.filter((n): n is string => !!n && !!site?.routes.nodes.some((x) => x.id === n));
+      if (!site || !ids.length) return;
+      stage(
+        ids.reduce((s, id) => removeStep(s, id), site),
+        `${site.host}: ${block.name}'s ${ids.length === 1 ? "port" : "ports"} removed`,
+      );
+    };
+    if ("remove" in op) {
+      // Its steps stay where they are; its ports go, the cables through them joined up.
+      dropPorts([...portsOf(block).ins, ...portsOf(block).outs].map((p) => p.node));
+      return setBlocks((bs) => bs.filter((b) => b.id !== blockId));
+    }
+    if ("addPort" in op) {
+      const list = op.addPort === "in" ? portsOf(block).ins : portsOf(block).outs;
+      const taken = new Set(list.map((p) => p.id));
+      let i = list.length + 1;
+      while (taken.has(`${op.addPort === "in" ? "i" : "o"}${i}`)) i++;
+      const next = [...list, { id: `${op.addPort === "in" ? "i" : "o"}${i}` }];
+      return setBlocks((bs) => bs.map((b) => (b.id === blockId ? { ...b, ...(op.addPort === "in" ? { ins: next } : { outs: next }) } : b)));
+    }
+    if ("removePort" in op) {
+      const { dir, id } = op.removePort;
+      const list = dir === "in" ? portsOf(block).ins : portsOf(block).outs;
+      if (list.length <= 1) return flash(`A block keeps at least one way ${dir}.`);
+      dropPorts([list.find((p) => p.id === id)?.node]);
+      const next = list.filter((p) => p.id !== id);
+      return setBlocks((bs) => bs.map((b) => (b.id === blockId ? { ...b, ...(dir === "in" ? { ins: next } : { outs: next }) } : b)));
+    }
     setBlocks((bs) =>
       bs.map((b) => {
         if (b.id !== blockId) return b;
@@ -1803,8 +1941,8 @@ function Inner() {
               !!c.source &&
               !!c.target &&
               c.source !== c.target &&
-              (c.source.startsWith("site:") || c.source.startsWith("in:") || c.source.startsWith("draft:")) &&
-              (c.target.startsWith("t:") || c.target.startsWith("in:") || c.target.startsWith("draft:"))
+              (c.source.startsWith("site:") || c.source.startsWith("in:") || c.source.startsWith("draft:") || c.source.startsWith("block:")) &&
+              (c.target.startsWith("t:") || c.target.startsWith("in:") || c.target.startsWith("draft:") || c.target.startsWith("block:"))
             }
             onNodeClick={(e, n) => n.data.role !== "popup" && !(e.ctrlKey || e.metaKey || e.shiftKey) && (setMenu(null), pick(n))}
             onPaneContextMenu={(e) => openMenu(e, { kind: "pane" })}

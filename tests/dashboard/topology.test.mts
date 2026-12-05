@@ -7,6 +7,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  addPort,
   addRule,
   addStep,
   findStep,
@@ -279,6 +280,22 @@ test("how each kind of step can be off, and where traffic goes then", () => {
   const off = setStepState(s, "cp", "pass");
   assert.equal(off.routes.nodes.find((n: N) => n.id === "cp").state, "pass");
   assert.equal(setStepState(off, "cp", "").routes.nodes.find((n: N) => n.id === "cp").state, undefined);
+});
+
+/* ---------------- a group block's ports ---------------- */
+
+test("a cable through a group block's port: the port is a step that passes requests on", () => {
+  const s = site([up("a", "svc-a"), { id: "h", kind: "headers" }], [{ id: "e1", from: "router", to: "a" }]);
+  const p = addPort(s);
+  // From the site into the block's way in: the everyday route now goes into the block…
+  let out = ok(wire(p.site, "router", { nodeId: p.nodeId }));
+  assert.ok(cables(out).includes(`router>${p.nodeId}`) && !cables(out).includes("router>a"));
+  assert.deepEqual(frontOf(out), [], "a port is not put in front of every route");
+  // …and from the way in, on to a step inside.
+  out = ok(wire(out, p.nodeId, { nodeId: "h" }));
+  assert.ok(cables(out).includes(`${p.nodeId}>h`));
+  // Taking the port away joins the cable up again.
+  assert.ok(cables(removeStep(out, p.nodeId)).includes("router>h"));
 });
 
 /* ---------------- in front of every route ---------------- */

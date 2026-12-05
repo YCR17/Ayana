@@ -292,6 +292,8 @@ export type TopoNodeData = {
   blockId?: string;
   count?: number;
   collapsed?: boolean;
+  /** block: its ports' ids, in and out, each with a dot outside and one inside */
+  ports?: { ins: string[]; outs: string[] };
   /** a step that leads nowhere, or another problem worth seeing on the map itself */
   warn?: string;
   /** frame: the name on a group or host frame; note: the text */
@@ -1455,6 +1457,8 @@ export function stepLabel(n: ApiNode): string {
     }
     case "clean":
       return "Clean errors";
+    case "port":
+      return "Group port";
     case "condition": {
       const k = n.rules?.length ?? 0;
       return `Condition · ${k} ${k === 1 ? "rule" : "rules"}`;
@@ -1510,7 +1514,15 @@ const siteWide: StepKind[] = ["limit", "login", "cache", "firewall", "geo", "cle
 export const isSiteWide = (k: StepKind) => siteWide.includes(k);
 /** One-way steps: one cable out; only these may stand in front of the router (validate.go oneWay). */
 export const oneWay = (k: ApiNode["kind"]) =>
-  ["chaos", "rewrite", "headers", "body_rewrite", "retry", "limit", "login", "cache", "maintenance", "waitroom", "firewall", "geo", "clean"].includes(k);
+  ["chaos", "rewrite", "headers", "body_rewrite", "retry", "limit", "login", "cache", "maintenance", "waitroom", "firewall", "geo", "clean", "port"].includes(k);
+
+/** A new port step: a group block's way in or out on the map (it passes requests on untouched). */
+export function addPort(site: ApiDomain): { site: ApiDomain; nodeId: string } {
+  const d = clone(site);
+  const id = uid("port");
+  d.routes.nodes.push({ id, kind: "port", x: 0, y: 0 });
+  return { site: d, nodeId: id };
+}
 
 /**
  * How a step can be switched off, as the edge does it (steps.go, passBy and switchedOff):
@@ -1632,7 +1644,7 @@ export function adoptDraft(site: ApiDomain, draft: Draft, targets: Map<string, T
 }
 
 /** Nodes that pass traffic on (and so can have cables leaving them). */
-export const forwards = (k: ApiNode["kind"]) => k === "router" || k === "match" || k === "mirror" || inFront.includes(k as StepKind);
+export const forwards = (k: ApiNode["kind"]) => k === "router" || k === "match" || k === "mirror" || k === "port" || inFront.includes(k as StepKind);
 
 const routerOf = (d: ApiDomain) => {
   let r = d.routes.nodes.find((n) => n.kind === "router");
@@ -2002,7 +2014,7 @@ export function wire(site: ApiDomain, fromId: string, to: { nodeId: string } | {
     // with nothing in or out yet (a limit, a firewall…) goes in front of every route instead.
     const main = mainOf(d, from);
     const empty = !d.routes.edges.some((e) => e.from === dest!.id || e.to === dest!.id);
-    if (oneWay(dest.kind) && empty) {
+    if (oneWay(dest.kind) && dest.kind !== "port" && empty) {
       const into = d.routes.edges.find((e) => e.to === from.id);
       if (into) into.to = dest.id;
       d.routes.edges.push({ id: uid("e"), from: dest.id, to: from.id });

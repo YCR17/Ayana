@@ -532,6 +532,9 @@ func (rt *Router) walk(x *exchange, n *node, retryable bool) (failed bool) {
 	case config.NodeCondition:
 		return rt.condition(x, n, retryable) // steps.go
 
+	case config.NodePort:
+		return rt.next(x, n, retryable) // into or out of a group block on the map: nothing to do
+
 	case config.NodeChaos:
 		if d := time.Duration(n.cfg.LatencyMs) * time.Millisecond; d > 0 {
 			select {
