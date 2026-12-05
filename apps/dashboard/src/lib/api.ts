@@ -1,6 +1,9 @@
 /**
- * Control plane client. Set NEXT_PUBLIC_API_URL (e.g. http://127.0.0.1:9090) to talk to the
- * Go engine; leave it empty and the dashboard runs on its built-in sample data.
+ * Control plane client. Set NEXT_PUBLIC_API_URL to talk to the Go engine; leave it empty and
+ * the dashboard runs on its built-in sample data. It is either the API's own address
+ * (http://127.0.0.1:9090 in development) or a path on this dashboard, "/edge-api", which the
+ * dashboard's server forwards to the engine (AYANA_API_INTERNAL, next.config.ts): what the
+ * Docker image does, so browsers never need to reach the engine themselves.
  */
 
 export const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? "").replace(/\/$/, "");
@@ -67,7 +70,8 @@ export const api = {
 };
 
 export function wsUrl(path: string) {
-  const u = new URL(API_URL + path);
+  // A path like /edge-api resolves against this page, so it goes to the dashboard's own host.
+  const u = new URL(API_URL + path, window.location.href);
   u.protocol = u.protocol === "https:" ? "wss:" : "ws:";
   if (token()) u.searchParams.set("token", token());
   return u.toString();

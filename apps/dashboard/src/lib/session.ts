@@ -19,7 +19,8 @@ export interface Me {
   last_login?: string;
 }
 
-type Status = "unknown" | "setup" | "signed-out" | "signed-in";
+/** "offline": the API did not answer at all, so whether anyone exists is unknown. */
+type Status = "unknown" | "setup" | "signed-out" | "signed-in" | "offline";
 
 type AuthReply = { token: string; user: Me };
 
@@ -29,6 +30,8 @@ export const useSession = create<{
   token: string;
   user: Me | null;
   status: Status;
+  /** why the edge could not be asked, when status is "offline" */
+  problem: string;
   /** ask the edge whether anyone is signed in, or whether it needs its first account */
   check: () => Promise<void>;
   login: (login: string, password: string) => Promise<void>;
@@ -43,6 +46,7 @@ export const useSession = create<{
       token: "",
       user: null,
       status: "unknown",
+      problem: "",
 
       check: async () => {
         if (!apiEnabled) {
@@ -55,9 +59,12 @@ export const useSession = create<{
           if (s.setup_needed && !s.signed_in) set({ status: "setup", user: null, token: "" });
           else if (s.signed_in) set({ status: "signed-in", user: s.user ?? get().user });
           else set({ status: "signed-out", user: null, token: "" });
-        } catch {
-          // The edge is down: keep what we had; the shell says the edge is not answering.
-          set({ status: get().token ? "signed-in" : "signed-out" });
+        } catch (e) {
+          // Signed in before: keep going; the pages say the edge is not answering. Otherwise
+          // say so on the sign-in page, instead of a form that can't work (and that hides a
+          // first install that still needs its account).
+          if (get().token) set({ status: "signed-in", problem: "" });
+          else set({ status: "offline", problem: e instanceof Error ? e.message : String(e) });
         }
       },
 

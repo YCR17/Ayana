@@ -75,9 +75,11 @@ services:
       context: .
       dockerfile: deploy/docker/dashboard.Dockerfile
       args:
-        # Where people's browsers reach the API above. Baked in at build time: after changing
-        # it, run `docker compose build dashboard`.
-        NEXT_PUBLIC_API_URL: ${DASHBOARD_API_URL:-http://localhost:9090}
+        # Browsers call /edge-api on the dashboard, which passes it to the engine over this
+        # network: nothing for browsers to reach but the dashboard. Built in: after changing
+        # either, rebuild the dashboard.
+        NEXT_PUBLIC_API_URL: ${DASHBOARD_API_URL:-/edge-api}
+        AYANA_API_INTERNAL: http://${AYANA_ALIAS:-ayana}:9090
     image: ${DASHBOARD_IMAGE:-ayana-dashboard:latest}
     restart: unless-stopped
     environment:

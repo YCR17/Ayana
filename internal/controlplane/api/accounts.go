@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"errors"
-	"net"
 	"net/http"
 	"net/mail"
 	"strings"
@@ -12,6 +11,7 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
+	"ayana/internal/dataplane/edgeguard"
 	"ayana/internal/store"
 )
 
@@ -121,12 +121,12 @@ func taken(w http.ResponseWriter) {
 	reply(w, http.StatusConflict, apiError{Error: "Someone already uses that username or email"})
 }
 
-func clientIP(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
+// clientIP is who is really asking. In Docker the dashboard forwards the browser's calls (and
+// Traefik or Cloudflare may sit in front of it), so the connection comes from a proxy; with
+// those hops in -trusted-proxies their X-Forwarded-For is believed, so wrong passwords count
+// per person and sessions show where people really are. Anyone else's headers are ignored.
+func (s *Server) clientIP(r *http.Request) string {
+	return edgeguard.Resolve(r, edgeguard.ParseIPList(s.Trusted)).ClientIP
 }
 
 // Too many wrong passwords from one address pause sign-in for it.
@@ -187,7 +187,7 @@ func (s *Server) authStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) signIn(w http.ResponseWriter, r *http.Request, u store.User, status int) {
-	token, sess, err := s.Store.CreateSession(r.Context(), u.ID, r.UserAgent(), clientIP(r))
+	token, sess, err := s.Store.CreateSession(r.Context(), u.ID, r.UserAgent(), s.clientIP(r))
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -238,7 +238,7 @@ func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &b) {
 		return
 	}
-	ip, t := clientIP(r), time.Now()
+	ip, t := s.clientIP(r), time.Now()
 	if loginFails.blocked(ip, t) {
 		reply(w, http.StatusTooManyRequests, apiError{Error: "Too many wrong passwords. Wait a few minutes and try again."})
 		return

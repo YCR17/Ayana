@@ -40,6 +40,22 @@ func TestServiceTestIsReal(t *testing.T) {
 	}
 }
 
+// Behind the dashboard's forwarding (and Traefik), each person keeps their own IP for the
+// wrong-password limit and the session list; a stranger's headers are ignored.
+func TestClientIPThroughDashboard(t *testing.T) {
+	s := &Server{Trusted: []string{"10.0.1.0/24"}}
+	r := httptest.NewRequest("POST", "/v1/auth/login", nil)
+	r.RemoteAddr = "10.0.1.7:5000"
+	r.Header.Set("X-Forwarded-For", "203.0.113.9, 10.0.1.3")
+	if got := s.clientIP(r); got != "203.0.113.9" {
+		t.Fatalf("through trusted hops: %s", got)
+	}
+	r.RemoteAddr = "198.51.100.4:5000"
+	if got := s.clientIP(r); got != "198.51.100.4" {
+		t.Fatalf("untrusted peer's header must be ignored: %s", got)
+	}
+}
+
 func TestSystemAndDNSCheck(t *testing.T) {
 	e := newEnv(t, "")
 	rec, body := e.do("GET", "/v1/system", nil)

@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Eye, EyeOff } from "lucide-react";
 import type { ApiError } from "@/lib/api";
-import { apiEnabled } from "@/lib/api";
+import { API_URL, apiEnabled } from "@/lib/api";
 import { usernameRe, useSession } from "@/lib/session";
 import { cn } from "@/lib/format";
 import { Logo } from "@/components/shell/logo";
@@ -67,6 +67,78 @@ function Strength({ value }: { value: string }) {
   );
 }
 
+/**
+ * The API did not answer, so there is no telling whether this edge needs its first account.
+ * Say which address was tried: it is built into the dashboard, and the usual mistake is an
+ * address that only works on the server itself (localhost) or a dashboard address the API
+ * does not allow.
+ */
+function Unreachable() {
+  const problem = useSession((s) => s.problem);
+  const [busy, setBusy] = useState(false);
+  const here = typeof window === "undefined" ? "" : window.location.origin;
+  const local = /^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/.test(API_URL) && !/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/.test(here);
+  // A path: this dashboard's server forwards it to the engine (the Docker setup).
+  const relayed = API_URL.startsWith("/");
+  const mono = "font-mono text-[12.5px]";
+  return (
+    <div className="flex flex-col gap-5">
+      <div>
+        <h1 className="text-h1">Can’t reach the edge</h1>
+        <p className="mt-2 text-[14.5px] text-muted">
+          {relayed ? (
+            <>This dashboard passes its calls to the Ayana engine, and the engine did not answer it.</>
+          ) : (
+            <>
+              This dashboard calls the Ayana API at <span className="font-mono text-[13px] text-ink">{API_URL}</span>, and nothing answered.
+            </>
+          )}
+        </p>
+      </div>
+      <ul className="flex list-disc flex-col gap-2 pl-5 text-[13.5px] text-ink-2">
+        {relayed ? (
+          <>
+            <li>The engine container is not running yet, or not healthy: check its logs.</li>
+            <li>
+              Both containers must be on the same network, the engine named <span className={mono}>ayana</span> there (<span className={mono}>AYANA_ALIAS</span>). After renaming it,
+              rebuild the dashboard.
+            </li>
+          </>
+        ) : (
+          <>
+            {local && (
+              <li>
+                That address points at the computer this browser runs on, not the server. Leave <span className={mono}>DASHBOARD_API_URL</span> unset in Docker (the dashboard then passes
+                calls on itself), or set it to the API’s public address and rebuild the dashboard.
+              </li>
+            )}
+            <li>
+              The API must allow this page’s address: add <span className={mono}>{here || "this dashboard’s address"}</span> to <span className={mono}>AYANA_ORIGINS</span> and restart the
+              engine.
+            </li>
+            <li>The engine is not running, or its address doesn’t lead to it.</li>
+          </>
+        )}
+      </ul>
+      {problem && <p className="font-mono text-[11.5px] break-all text-muted">{problem}</p>}
+      <button
+        type="button"
+        className="btn btn--primary h-11"
+        disabled={busy}
+        onClick={() => {
+          setBusy(true);
+          void useSession
+            .getState()
+            .check()
+            .finally(() => setBusy(false));
+        }}
+      >
+        {busy ? "Trying…" : "Try again"}
+      </button>
+    </div>
+  );
+}
+
 export function LoginView() {
   const router = useRouter();
   const params = useSearchParams();
@@ -90,6 +162,7 @@ export function LoginView() {
   }, [status, next, router]);
 
   const first = status === "setup";
+  const offline = status === "offline";
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -126,6 +199,10 @@ export function LoginView() {
           <div className="mb-10 lg:hidden">
             <Logo />
           </div>
+          {offline ? (
+            <Unreachable />
+          ) : (
+          <>
           <h1 className="text-h1">{first ? "Set up this edge" : "Sign in"}</h1>
           <p className="mt-2 text-[14.5px] text-muted">{first ? "Create the first account. You can add more people later in Settings → Users." : "With your username or email."}</p>
 
@@ -175,6 +252,8 @@ export function LoginView() {
             </button>
             {!apiEnabled && <p className="text-center text-[12.5px] text-muted">Sample data: any username and password works.</p>}
           </form>
+          </>
+          )}
         </div>
       </div>
     </div>

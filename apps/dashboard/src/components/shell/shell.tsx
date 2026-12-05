@@ -34,7 +34,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
 
   // Not signed in (or nobody set up yet): to the sign-in page, and back afterwards.
   useEffect(() => {
-    if ((status === "setup" || status === "signed-out") && !open(path)) router.replace(`/login?next=${encodeURIComponent(path)}`);
+    if ((status === "setup" || status === "signed-out" || status === "offline") && !open(path)) router.replace(`/login?next=${encodeURIComponent(path)}`);
   }, [status, path, router]);
 
   if (open(path)) return <main id="main">{children}</main>;

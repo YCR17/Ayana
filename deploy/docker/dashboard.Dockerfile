@@ -2,8 +2,10 @@
 # The Ayana dashboard (Next.js), served as a standalone Node server.
 # Built from the repository root:  docker build -f deploy/docker/dashboard.Dockerfile .
 #
-# NEXT_PUBLIC_API_URL is where visitors' browsers reach the engine's API. Next.js writes it
-# into the JavaScript at build time, so changing it means building the image again.
+# Browsers only talk to the dashboard: it passes /edge-api/* on to the engine at
+# AYANA_API_INTERNAL (inside the Docker network), WebSockets included. Both are written in at
+# build time, so changing them means building the image again. Set NEXT_PUBLIC_API_URL to a
+# full address instead (https://ayana-api.example.com) to have browsers call the API directly.
 
 ARG NODE_VERSION=22
 
@@ -21,8 +23,9 @@ RUN --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
 
 FROM deps AS build
 COPY apps/dashboard apps/dashboard
-ARG NEXT_PUBLIC_API_URL=http://localhost:9090
-ENV NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL} NEXT_OUTPUT=standalone
+ARG NEXT_PUBLIC_API_URL=/edge-api
+ARG AYANA_API_INTERNAL=http://ayana:9090
+ENV NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL} AYANA_API_INTERNAL=${AYANA_API_INTERNAL} NEXT_OUTPUT=standalone
 RUN pnpm --filter dashboard build
 
 FROM node:${NODE_VERSION}-alpine

@@ -144,20 +144,22 @@ Traefik or cloudflared, reaches them there by name:
 | Inside dokploy-network | What | Give it a domain like |
 | :--- | :--- | :--- |
 | `ayana:80` | Visitors, for every site you add | `shop.example.com`, … |
-| `ayana:9090` | The dashboard API | `ayana-api.example.com` |
 | `ayana-dashboard:3000` | The dashboard | `ayana.example.com` |
+
+The API (`ayana:9090`) needs no domain: browsers call `/edge-api` on the dashboard, and the
+dashboard passes those calls, live updates included, to the engine over the network. So
+nothing but the dashboard faces the internet, and there is no CORS to set up.
 
 In Dokploy, add those domains to the `ayana` and `dashboard` services (or as cloudflared
 public hostnames), then set in `.env`:
 
-- `DASHBOARD_API_URL=https://ayana-api.example.com`: where browsers reach the API. It is
-  built into the dashboard, so redeploy (rebuild) after changing it.
-- `AYANA_ORIGINS=https://ayana.example.com`: the dashboard's address, allowed to call the API.
 - `AYANA_TRUSTED_PROXIES`: the subnet of `dokploy-network` (`docker network inspect
-  dokploy-network`), so visitors' real IPs from Traefik or Cloudflare are believed.
+  dokploy-network`), so the real IPs of visitors (and of people signing in, through the
+  dashboard) are believed from Traefik, Cloudflare and the dashboard.
 - `AYANA_PUBLIC_IP`: the server's public address, for the DNS records the dashboard shows.
 
-Then open the dashboard and create the first account. `AYANA_HTTPS` stays empty: the proxy in
+Then open the dashboard and create the first account. If it can't reach the engine, the
+sign-in page says so and why, instead of showing a form. `AYANA_HTTPS` stays empty: the proxy in
 front does HTTPS, and Ayana redirecting to HTTPS behind it would loop.
 
 Other containers on `dokploy-network` reach Ayana as `ayana` and the dashboard as
