@@ -288,6 +288,8 @@ function Inner() {
   const [groups, setGroups] = useState<TopoGroup[]>([]);
   // Group blocks: named boxes holding steps, folded or not (only how the map looks).
   const [blocks, setBlocks] = useState<TopoBlock[]>([]);
+  // A cable to a block's port whose site is not known yet: which site, asked first.
+  const [portAsk, setPortAsk] = useState<Connection | null>(null);
   const [templates, setTemplates] = useState<RouteTemplate[]>([]);
   // A request's path being shown (from Requests, a cable, or a test request), played cable by cable.
   const [trail, setTrail] = useState<{ trail: Trail; title: string } | null>(null);
@@ -895,7 +897,7 @@ function Inner() {
    * (way in) or sends them on (way out), its dot inside sends to the steps within (way in) or
    * takes them (way out). A cable from a port's dot replaces the one it had, like any step's.
    */
-  const wirePort = (c: Connection): boolean => {
+  const wirePort = (c: Connection, chosen?: string): boolean => {
     const end = (canvas: string, handle?: string | null) => {
       if (!canvas.startsWith("block:") || !handle) return null;
       const b = blocks.find((x) => `block:${x.id}` === canvas);
@@ -911,8 +913,9 @@ function Inner() {
     const otherSite = other.startsWith("in:") || other.startsWith("site:") || other.startsWith("t:local:") ? routeEnd(other, state.sites)?.site : undefined;
     const known = [s?.b.site, t?.b.site].filter(Boolean) as string[];
     const firstMember = (b: TopoBlock) => b.members.find((m) => m.startsWith("in:"))?.split(":")[1];
-    const siteId = otherSite ?? known[0] ?? (s && firstMember(s.b)) ?? (t && firstMember(t.b));
-    if (!siteId) return void flash("Cable a step of a site to the block first: its ports belong to that site's routes."), true;
+    const siteId = otherSite ?? known[0] ?? (s && firstMember(s.b)) ?? (t && firstMember(t.b)) ?? chosen;
+    // Nothing tells which site yet (loose steps inside, no cable from outside): ask.
+    if (!siteId) return void setPortAsk(c), true;
     if ([...known, otherSite].some((x) => x && x !== siteId)) return void flash("A block's ports belong to one site. Cable steps of that site to it."), true;
     let site = siteOf(siteId);
     if (!site) return true;
@@ -926,18 +929,35 @@ function Inner() {
       made.push({ ...p, node: r.nodeId });
       return r.nodeId;
     };
-    const from = s ? nodeOf(s) : routeEnd(c.source!, state.sites)?.node;
+    // A loose step on the other end joins the site (and stays in the block it is in).
+    const adopted: { dr: Draft; nodeId: string }[] = [];
+    const stepOf = (canvas: string): string | undefined => {
+      if (!canvas.startsWith("draft:")) return routeEnd(canvas, state.sites)?.node;
+      const dr = drafts.find((x) => x.id === canvas.slice(6));
+      if (!dr) return undefined;
+      const a = adoptDraft(site!, dr, targets);
+      site = a.site;
+      adopted.push({ dr, nodeId: a.nodeId });
+      return a.nodeId;
+    };
+    const from = s ? nodeOf(s) : stepOf(c.source!);
     if (!from) return true;
     let to: { nodeId: string } | { target: Target } | null = null;
     if (t) to = { nodeId: nodeOf(t) };
-    else {
+    else if (c.target!.startsWith("draft:")) {
+      const id = stepOf(c.target!);
+      if (!id) return true;
+      to = { nodeId: id };
+    } else {
       const d = destOf(c.target!);
-      if (!d || d.draft) return void flash("Cable the loose step to its site first, then to the block."), true;
+      if (!d) return true;
+      if (d.site && d.site !== siteId) return void flash("A block's ports belong to one site. Cable steps of that site to it."), true;
       to = d.to;
     }
     const res = wire(site, from, to, s ? null : c.sourceHandle);
     if ("error" in res) return void flash(res.error), true;
     remember();
+    for (const a of adopted) joined(a.dr, res.site, a.nodeId);
     if (made.length)
       setBlocks((bs) =>
         bs.map((b) => {
@@ -2009,6 +2029,33 @@ function Inner() {
         )}
 
         {/* several selected: what can be done with them together */}
+        {portAsk && (
+          <div role="dialog" aria-label="Which site" className="absolute inset-0 z-[8] grid place-items-center bg-ink/10" onClick={() => setPortAsk(null)}>
+            <div className="w-[320px] rounded-2xl border border-line bg-bg p-5 shadow-[0_24px_60px_rgba(17,17,17,0.18)]" onClick={(e) => e.stopPropagation()}>
+              <p className="text-[15px] font-semibold">Which site do the steps in this block belong to?</p>
+              <p className="mt-1 text-[12.5px] text-muted">Its ways in and out become part of that site&apos;s routes. Loose steps cabled to them join it.</p>
+              <div className="mt-4 flex max-h-[260px] flex-col gap-1 overflow-y-auto">
+                {state.sites.map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    className="flex items-center gap-2 rounded-lg px-3 py-2 text-left text-[13.5px] font-medium transition-colors hover:bg-surface"
+                    onClick={() => {
+                      const c = portAsk;
+                      setPortAsk(null);
+                      wirePort(c, s.id);
+                    }}
+                  >
+                    <Globe size={14} className="text-muted" /> {s.host}
+                  </button>
+                ))}
+              </div>
+              <button type="button" className="btn btn--quiet btn--sm mt-3" onClick={() => setPortAsk(null)}>
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
         {picked.size > 1 && !readOnly && <SelectionBar count={picked.size} groups={groups} onBlock={() => (newBlock(undefined, [...picked]), setPicked(new Set()))} onGroup={(name) => (groupMany([...picked], name), setPicked(new Set()))} onJoin={(id) => { remember(); setGroups((gs) => gs.map((g) => ({ ...g, members: g.id === id ? [...new Set([...g.members, ...picked])] : g.members.filter((m) => !picked.has(m)) })).filter((g) => g.members.length)); setPicked(new Set()); }} onClear={() => setPicked(new Set())} />}
 
         {/* canvas tools */}
