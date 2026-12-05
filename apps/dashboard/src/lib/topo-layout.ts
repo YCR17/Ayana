@@ -35,7 +35,8 @@ export type TopoLayout = {
 
 export type TopoNote = { id: string; text: string };
 export type TopoGroup = { id: string; name: string; members: string[] };
-export type TopoBlock = { id: string; name: string; members: string[]; collapsed?: boolean };
+/** w, h: the size it was pulled to by its corners (it always fits its steps); its place is under "block:ID". */
+export type TopoBlock = { id: string; name: string; members: string[]; collapsed?: boolean; w?: number; h?: number };
 export type RouteTemplate = { id: string; name: string; routes: ApiDomain["routes"] };
 
 const KEY = "ayana-topology-layout";

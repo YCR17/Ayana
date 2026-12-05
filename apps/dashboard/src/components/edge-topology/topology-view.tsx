@@ -94,7 +94,7 @@ import {
   type TopoNode,
   type Trail,
 } from "./model";
-import { STEP_MIME, topoEdgeTypes, topoNodeTypes, useTopoActions, useTopoMotion } from "./views";
+import { STEP_MIME, topoEdgeTypes, topoNodeTypes, useTopoActions, useTopoMotion, type BlockOp } from "./views";
 import { Timeline, type Preview } from "./timeline";
 import { TestPanel, ThroughCable } from "./test-panel";
 import { downloadPng, downloadSvg, mapSvg } from "./export";
@@ -534,9 +534,21 @@ function Inner() {
         boxes.push({ id, type: "block", position: positions[id] ?? near, measured: dims[id], data });
         continue;
       }
-      const w = bs.length ? Math.max(...bs.map((r) => r.x + r.w)) + 24 - near.x : 320;
-      const h = bs.length ? Math.max(...bs.map((r) => r.y + r.h)) + 24 - near.y : 180;
-      boxes.push({ id, type: "block", position: near, dragHandle: ".block-drag", selectable: false, zIndex: -1, style: { width: w, height: h }, measured: { width: w, height: h }, data });
+      // Around its steps, and as big as it was pulled to by its corners (never smaller than its steps).
+      let x0 = near.x;
+      let y0 = near.y;
+      let x1 = bs.length ? Math.max(...bs.map((r) => r.x + r.w)) + 24 : near.x + 320;
+      let y1 = bs.length ? Math.max(...bs.map((r) => r.y + r.h)) + 24 : near.y + 180;
+      if (b.w && b.h) {
+        const at = positions[id] ?? near;
+        x0 = Math.min(x0, at.x);
+        y0 = Math.min(y0, at.y);
+        x1 = Math.max(x1, at.x + b.w);
+        y1 = Math.max(y1, at.y + b.h);
+      }
+      const w = x1 - x0;
+      const h = y1 - y0;
+      boxes.push({ id, type: "block", position: { x: x0, y: y0 }, dragHandle: ".block-drag", selectable: false, zIndex: -1, style: { width: w, height: h }, measured: { width: w, height: h }, data });
     }
     return [...boxes.filter((b) => !b.data.collapsed), ...shown, ...boxes.filter((b) => b.data.collapsed)];
   }, [nodes, probes, preview, notes, positions, readOnly, trail, groups, blocks, dims]);
@@ -1294,9 +1306,17 @@ function Inner() {
     remember();
     setBlocks((bs) => bs.map((b) => ({ ...b, members: b.members.filter((m) => m !== canvasId) })));
   };
-  const editBlock = (blockId: string, op: { toggle: true } | { rename: string } | { remove: true }) => {
+  const editBlock = (blockId: string, op: BlockOp) => {
     if (readOnly) return;
+    // Pulled by a corner or an edge: its new size and place, as it moves (one undo step for the pull).
+    if ("resize" in op) {
+      const { x, y, width, height } = op.resize;
+      setBlocks((bs) => bs.map((b) => (b.id === blockId ? { ...b, w: Math.round(width), h: Math.round(height) } : b)));
+      setPositions((p) => ({ ...p, [`block:${blockId}`]: { x, y } }));
+      return;
+    }
     remember();
+    if ("resizeStart" in op) return;
     if ("remove" in op) return setBlocks((bs) => bs.filter((b) => b.id !== blockId)); // its steps stay where they are
     setBlocks((bs) =>
       bs.map((b) => {
@@ -1356,8 +1376,10 @@ function Inner() {
           if (n) moved[m] = { x: n.position.x + dx, y: n.position.y + dy };
         }
       } else if (c.type === "position" && c.position && c.id.startsWith("block:")) {
-        // An open block is drawn around its steps: dragging it by its bar moves them by as much.
-        // Folded, it is one box with a place of its own.
+        // An open block is drawn around its steps: dragging it by its bar moves them, and its
+        // own place, by as much. Folded, it is one box with a place of its own. (Pulling its
+        // corners comes through its resizer instead: editBlock, resize.)
+        if (!c.dragging) continue;
         const box = mapNodes.find((n) => n.id === c.id);
         const b = blocks.find((x) => `block:${x.id}` === c.id);
         if (!box || !b) continue;
@@ -1371,6 +1393,7 @@ function Inner() {
           const n = mapNodes.find((x) => x.id === m);
           if (n) moved[m] = { x: n.position.x + dx, y: n.position.y + dy };
         }
+        if (b.w && b.h) moved[c.id] = { x: (positions[c.id]?.x ?? box.position.x) + dx, y: (positions[c.id]?.y ?? box.position.y) + dy };
       } else if (c.type === "position" && c.position) moved[c.id] = c.position;
       if (c.type === "dimensions" && c.dimensions) sized[c.id] = c.dimensions;
     }
@@ -2509,7 +2532,7 @@ type MenuMore = {
   blocks: TopoBlock[];
   onAddBlock: () => void;
   onLeaveBlock: (canvasId: string) => void;
-  onEditBlock: (id: string, op: { toggle: true } | { rename: string } | { remove: true }) => void;
+  onEditBlock: (id: string, op: BlockOp) => void;
 };
 
 /** "Take out of Group 2", for a step in a group block. */

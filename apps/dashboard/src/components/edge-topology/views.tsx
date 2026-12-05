@@ -3,7 +3,7 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { create } from "zustand";
-import { BaseEdge, EdgeLabelRenderer, getBezierPath, Handle, Position, type EdgeProps, type NodeProps } from "@xyflow/react";
+import { BaseEdge, EdgeLabelRenderer, getBezierPath, Handle, NodeResizer, Position, type EdgeProps, type NodeProps } from "@xyflow/react";
 import {
   ArrowLeftRight,
   ArrowRight,
@@ -63,6 +63,14 @@ export const useTopoMotion = create<{ live: boolean; toggle: () => void }>()((se
 /** What stays with the site itself rather than on a route: HTTPS. */
 type Slot = "tls";
 
+/** What can be done to a group block. */
+export type BlockOp =
+  | { toggle: true }
+  | { rename: string }
+  | { remove: true }
+  | { resizeStart: true }
+  | { resize: { x: number; y: number; width: number; height: number } };
+
 /** What a node can ask the page to do; set by the page so nodes stay plain views. */
 export const useTopoActions = create<{
   openCheck: (siteId: string, slot: Slot) => void;
@@ -86,8 +94,8 @@ export const useTopoActions = create<{
   addInside: (owner: string, condId: string, ruleId: string, choice: StepChoice) => void;
   /** a condition's rules: add one, take one out, move one, switch one on or off */
   editRule: (owner: string, condId: string, op: { add: true } | { remove: string } | { move: string; to: number } | { toggle: string }) => void;
-  /** a group block: fold or open it, name it, or take it away (its steps stay) */
-  editBlock: (id: string, op: { toggle: true } | { rename: string } | { remove: true }) => void;
+  /** a group block: fold or open it, name it, pull it bigger, or take it away (its steps stay) */
+  editBlock: (id: string, op: BlockOp) => void;
 }>()(() => ({ openCheck: () => {}, openSteps: () => {}, editNote: () => {}, switchStep: () => {}, openStep: () => {}, moveInside: () => {}, addInside: () => {}, editRule: () => {}, editBlock: () => {} }));
 
 /** What a rule can check, for its "+ check" menu. */
@@ -1001,7 +1009,18 @@ export const BlockNode = memo(function BlockNode({ data }: NodeProps<TopoNode>) 
       </div>
     );
   return (
-    <div data-block-drop={id} className={cn("size-full rounded-2xl border border-line-strong bg-bg/55 shadow-[0_1px_2px_rgba(17,17,17,0.04)] transition-opacity", data.dim && "opacity-30")}>
+    <div data-block-drop={id} className={cn("group/block size-full rounded-2xl border border-line-strong bg-bg/55 shadow-[0_1px_2px_rgba(17,17,17,0.04)] transition-opacity", data.dim && "opacity-30")}>
+      {/* Pull a corner or an edge to make it bigger (it never gets smaller than its steps). */}
+      <NodeResizer
+        isVisible={!data.readOnly}
+        minWidth={220}
+        minHeight={120}
+        color="transparent"
+        handleClassName="!size-3 !rounded-[4px] !border-2 !border-bg !bg-line-strong opacity-0 transition-opacity group-hover/block:opacity-100 hover:!bg-ink"
+        lineClassName="!border-transparent"
+        onResizeStart={() => edit(id, { resizeStart: true })}
+        onResize={(_, p) => edit(id, { resize: { x: p.x, y: p.y, width: p.width, height: p.height } })}
+      />
       <div className="block-drag flex h-10 cursor-grab items-center gap-2 rounded-t-2xl border-b border-line bg-surface/80 pr-1.5 pl-3 active:cursor-grabbing" title="Drag to move the block with its steps">
         <SquareDashed size={14} strokeWidth={1.8} className="shrink-0 text-muted" />
         <BlockName id={id} name={data.label ?? ""} readOnly={data.readOnly} className="text-[13px]" />
