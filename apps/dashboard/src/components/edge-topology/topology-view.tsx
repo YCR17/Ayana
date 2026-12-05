@@ -288,8 +288,6 @@ function Inner() {
   const [groups, setGroups] = useState<TopoGroup[]>([]);
   // Group blocks: named boxes holding steps, folded or not (only how the map looks).
   const [blocks, setBlocks] = useState<TopoBlock[]>([]);
-  // A cable to a block's port whose site is not known yet: which site, asked first.
-  const [portAsk, setPortAsk] = useState<Connection | null>(null);
   const [templates, setTemplates] = useState<RouteTemplate[]>([]);
   // A request's path being shown (from Requests, a cable, or a test request), played cable by cable.
   const [trail, setTrail] = useState<{ trail: Trail; title: string } | null>(null);
@@ -574,7 +572,7 @@ function Inner() {
       for (const p of portsOf(b).outs) if (p.node) port.set(`in:${b.site}:${p.node}`, { box: `block:${b.id}`, dir: "out", slot: p.id });
     }
     const viaPorts: TopoEdge[] = !port.size
-      ? edges
+      ? [...edges]
       : edges.map((e) => {
           const s = port.get(e.source);
           const t = port.get(e.target);
@@ -588,6 +586,24 @@ function Inner() {
             targetHandle: t ? `${t.dir}:${t.slot}:${t.dir === "in" ? "outer" : "inner"}` : e.targetHandle,
           };
         });
+    // Design cables inside blocks that belong to no site yet (folded: inside the box, hidden).
+    const shownIds = new Set(mapNodes.map((n) => n.id));
+    for (const b of blocks) {
+      if (b.collapsed) continue;
+      for (const w of b.wires ?? []) {
+        if (!shownIds.has(w.from) || !shownIds.has(w.to)) continue;
+        viaPorts.push({
+          id: `bw:${b.id}:${w.id}`,
+          source: w.from,
+          target: w.to,
+          sourceHandle: w.fromHandle ?? undefined,
+          targetHandle: w.toHandle ?? undefined,
+          type: "topo",
+          reconnectable: false,
+          data: { rps: 0, err: 0, idle: true, label: "design", blockWire: { block: b.id, wire: w.id } },
+        });
+      }
+    }
     const folded = blocks.filter((b) => b.collapsed);
     if (!folded.length) return viaPorts;
     const home = new Map<string, string>();
@@ -612,7 +628,7 @@ function Inner() {
       out.push({ ...e, source: s ?? e.source, target: t ?? e.target, sourceHandle: s ? "fold:out" : e.sourceHandle, targetHandle: t ? "fold:in" : e.targetHandle, reconnectable: s || t ? false : e.reconnectable });
     }
     return out;
-  }, [edges, blocks]);
+  }, [edges, blocks, mapNodes]);
 
   // Fit once the edge has answered, and again when the set of things on screen changes.
   const shape = `${state.sites.length}:${q}:${tag}`;
@@ -887,7 +903,11 @@ function Inner() {
     // It stays in the group block (and the group) it was in, under its new name on the map.
     const was = `draft:${dr.id}`;
     const swap = (ms: string[]) => ms.map((m) => (m === was ? keyNow : m));
-    setBlocks((bs) => (bs.some((b) => b.members.includes(was)) ? bs.map((b) => ({ ...b, members: swap(b.members) })) : bs));
+    setBlocks((bs) =>
+      bs.some((b) => b.members.includes(was) || b.wires?.some((w) => w.from === was || w.to === was))
+        ? bs.map((b) => ({ ...b, members: swap(b.members), wires: b.wires?.map((w) => ({ ...w, from: w.from === was ? keyNow : w.from, to: w.to === was ? keyNow : w.to })) }))
+        : bs,
+    );
     setGroups((gs) => (gs.some((g) => g.members.includes(was)) ? gs.map((g) => ({ ...g, members: swap(g.members) })) : gs));
   };
 
@@ -897,7 +917,7 @@ function Inner() {
    * (way in) or sends them on (way out), its dot inside sends to the steps within (way in) or
    * takes them (way out). A cable from a port's dot replaces the one it had, like any step's.
    */
-  const wirePort = (c: Connection, chosen?: string): boolean => {
+  const wirePort = (c: Connection): boolean => {
     const end = (canvas: string, handle?: string | null) => {
       if (!canvas.startsWith("block:") || !handle) return null;
       const b = blocks.find((x) => `block:${x.id}` === canvas);
@@ -913,15 +933,18 @@ function Inner() {
     const otherSite = other.startsWith("in:") || other.startsWith("site:") || other.startsWith("t:local:") ? routeEnd(other, state.sites)?.site : undefined;
     const known = [s?.b.site, t?.b.site].filter(Boolean) as string[];
     const firstMember = (b: TopoBlock) => b.members.find((m) => m.startsWith("in:"))?.split(":")[1];
-    const siteId = otherSite ?? known[0] ?? (s && firstMember(s.b)) ?? (t && firstMember(t.b)) ?? chosen;
-    // Nothing tells which site yet (loose steps inside, no cable from outside): ask.
-    if (!siteId) return void setPortAsk(c), true;
+    const siteId = otherSite ?? known[0] ?? (s && firstMember(s.b)) ?? (t && firstMember(t.b));
+    // Nothing tells which site yet (loose steps inside, no cable from outside): a design cable,
+    // kept with the block until it is cabled to a site.
+    if (!siteId) return designWire(c, (s ?? t)!.b), true;
     if ([...known, otherSite].some((x) => x && x !== siteId)) return void flash("A block's ports belong to one site. Cable steps of that site to it."), true;
     let site = siteOf(siteId);
     if (!site) return true;
     // The port steps the cable needs, made when missing.
     const made: { b: TopoBlock; dir: "in" | "out"; slot: string; node: string }[] = [];
     const nodeOf = (p: { b: TopoBlock; dir: "in" | "out"; slot: string }) => {
+      const now = made.find((m) => m.b.id === p.b.id && m.dir === p.dir && m.slot === p.slot);
+      if (now) return now.node;
       const have = (p.dir === "in" ? portsOf(p.b).ins : portsOf(p.b).outs).find((x) => x.id === p.slot)?.node;
       if (have && site!.routes.nodes.some((n) => n.id === have)) return have;
       const r = addPort(site!);
@@ -935,40 +958,81 @@ function Inner() {
       if (!canvas.startsWith("draft:")) return routeEnd(canvas, state.sites)?.node;
       const dr = drafts.find((x) => x.id === canvas.slice(6));
       if (!dr) return undefined;
+      const already = adopted.find((a) => a.dr.id === dr.id);
+      if (already) return already.nodeId;
       const a = adoptDraft(site!, dr, targets);
       site = a.site;
       adopted.push({ dr, nodeId: a.nodeId });
       return a.nodeId;
     };
-    const from = s ? nodeOf(s) : stepOf(c.source!);
+    // One end of a cable as the routes know it: a port step, a step (a loose one joins), a target.
+    const fromOf = (canvas: string, handle?: string | null) => {
+      const p = end(canvas, handle);
+      return p ? nodeOf(p) : stepOf(canvas);
+    };
+    const toOf = (canvas: string, handle?: string | null): { nodeId: string } | { target: Target } | undefined => {
+      const p = end(canvas, handle);
+      if (p) return { nodeId: nodeOf(p) };
+      if (canvas.startsWith("draft:")) {
+        const id = stepOf(canvas);
+        return id ? { nodeId: id } : undefined;
+      }
+      const d = destOf(canvas);
+      return d && (!d.site || d.site === siteId) ? d.to : undefined;
+    };
+    // The design cables drawn in these blocks while they had no site become real cables now.
+    const involved = [s?.b, t?.b].filter((b): b is TopoBlock => !!b);
+    for (const b of involved)
+      for (const w of b.wires ?? []) {
+        const f = fromOf(w.from, w.fromHandle);
+        const to = toOf(w.to, w.toHandle);
+        if (!f || !to) continue;
+        const r = wire(site!, f, to, w.from.startsWith("block:") ? null : w.fromHandle);
+        if (!("error" in r)) site = r.site;
+      }
+    const from = fromOf(c.source!, c.sourceHandle);
     if (!from) return true;
-    let to: { nodeId: string } | { target: Target } | null = null;
-    if (t) to = { nodeId: nodeOf(t) };
-    else if (c.target!.startsWith("draft:")) {
-      const id = stepOf(c.target!);
-      if (!id) return true;
-      to = { nodeId: id };
-    } else {
-      const d = destOf(c.target!);
-      if (!d) return true;
-      if (d.site && d.site !== siteId) return void flash("A block's ports belong to one site. Cable steps of that site to it."), true;
-      to = d.to;
-    }
+    const to = toOf(c.target!, c.targetHandle);
+    if (!to) return void flash("A block's ports belong to one site. Cable steps of that site to it."), true;
     const res = wire(site, from, to, s ? null : c.sourceHandle);
     if ("error" in res) return void flash(res.error), true;
     remember();
     for (const a of adopted) joined(a.dr, res.site, a.nodeId);
-    if (made.length)
-      setBlocks((bs) =>
-        bs.map((b) => {
-          const mine = made.filter((m) => m.b.id === b.id);
-          if (!mine.length) return b;
-          const fill = (ps: TopoPort[], dir: "in" | "out") => ps.map((p) => ({ ...p, node: mine.find((m) => m.dir === dir && m.slot === p.id)?.node ?? p.node }));
-          return { ...b, site: siteId, ins: fill(portsOf(b).ins, "in"), outs: fill(portsOf(b).outs, "out") };
-        }),
-      );
+    setBlocks((bs) =>
+      bs.map((b) => {
+        if (!involved.some((x) => x.id === b.id)) return b;
+        const mine = made.filter((m) => m.b.id === b.id);
+        const fill = (ps: TopoPort[], dir: "in" | "out") => ps.map((p) => ({ ...p, node: mine.find((m) => m.dir === dir && m.slot === p.id)?.node ?? p.node }));
+        return { ...b, site: siteId, ins: fill(portsOf(b).ins, "in"), outs: fill(portsOf(b).outs, "out"), wires: undefined };
+      }),
+    );
     stage(res.site, `${res.site.host}: cable through ${(s ?? t)!.b.name}`);
     return true;
+  };
+
+  /**
+   * A cable inside a block that belongs to no site yet: between its ports and its loose steps.
+   * Kept with the block as a design (it carries nothing) until the block is cabled to a site.
+   * Like a real cable, a new one from the same dot of a one-way step replaces the old one.
+   */
+  const designWire = (c: Connection, b: TopoBlock) => {
+    const from = c.source!;
+    const dr = from.startsWith("draft:") ? drafts.find((x) => x.id === from.slice(6)) : undefined;
+    const many = !!dr && manyOut(dr.kind);
+    remember();
+    setBlocks((bs) =>
+      bs.map((x) =>
+        x.id !== b.id
+          ? x
+          : {
+              ...x,
+              wires: [
+                ...(x.wires ?? []).filter((w) => many || !(w.from === from && (w.fromHandle ?? null) === (c.sourceHandle ?? null))),
+                { id: uidShort(), from, to: c.target!, fromHandle: c.sourceHandle ?? null, toHandle: c.targetHandle ?? null },
+              ],
+            },
+      ),
+    );
   };
 
   /** A cable drawn on the map: from a site, one of its steps or a loose step, to a step or a target. */
@@ -982,6 +1046,9 @@ function Inner() {
     if (c.source.startsWith("draft:")) {
       const dr = drafts.find((x) => x.id === c.source!.slice(6));
       if (!dr) return;
+      // Two loose steps in the same group block: a design cable, kept with the block.
+      const box = blocks.find((b) => b.members.includes(c.source!));
+      if (box && c.target.startsWith("draft:") && box.members.includes(c.target)) return designWire(c, box);
       if (!("target" in dest.to) || (dest.to.target.kind !== "service" && dest.to.target.kind !== "address" && dest.to.target.kind !== "tunnel"))
         return flash("A loose step can send to a service, an address or a tunnel. Connect a site to it first to wire it to other steps.");
       const key = dest.to.target.key;
@@ -2029,33 +2096,6 @@ function Inner() {
         )}
 
         {/* several selected: what can be done with them together */}
-        {portAsk && (
-          <div role="dialog" aria-label="Which site" className="absolute inset-0 z-[8] grid place-items-center bg-ink/10" onClick={() => setPortAsk(null)}>
-            <div className="w-[320px] rounded-2xl border border-line bg-bg p-5 shadow-[0_24px_60px_rgba(17,17,17,0.18)]" onClick={(e) => e.stopPropagation()}>
-              <p className="text-[15px] font-semibold">Which site do the steps in this block belong to?</p>
-              <p className="mt-1 text-[12.5px] text-muted">Its ways in and out become part of that site&apos;s routes. Loose steps cabled to them join it.</p>
-              <div className="mt-4 flex max-h-[260px] flex-col gap-1 overflow-y-auto">
-                {state.sites.map((s) => (
-                  <button
-                    key={s.id}
-                    type="button"
-                    className="flex items-center gap-2 rounded-lg px-3 py-2 text-left text-[13.5px] font-medium transition-colors hover:bg-surface"
-                    onClick={() => {
-                      const c = portAsk;
-                      setPortAsk(null);
-                      wirePort(c, s.id);
-                    }}
-                  >
-                    <Globe size={14} className="text-muted" /> {s.host}
-                  </button>
-                ))}
-              </div>
-              <button type="button" className="btn btn--quiet btn--sm mt-3" onClick={() => setPortAsk(null)}>
-                Cancel
-              </button>
-            </div>
-          </div>
-        )}
         {picked.size > 1 && !readOnly && <SelectionBar count={picked.size} groups={groups} onBlock={() => (newBlock(undefined, [...picked]), setPicked(new Set()))} onGroup={(name) => (groupMany([...picked], name), setPicked(new Set()))} onJoin={(id) => { remember(); setGroups((gs) => gs.map((g) => ({ ...g, members: g.id === id ? [...new Set([...g.members, ...picked])] : g.members.filter((m) => !picked.has(m)) })).filter((g) => g.members.length)); setPicked(new Set()); }} onClear={() => setPicked(new Set())} />}
 
         {/* canvas tools */}
@@ -2265,7 +2305,11 @@ function Inner() {
             }}
             onRemoveEdge={(edge) => {
               const d = edge.data;
-              if (d?.draftId && d.draftKey) {
+              if (d?.blockWire) {
+                const { block, wire: w } = d.blockWire;
+                remember();
+                setBlocks((bs) => bs.map((b) => (b.id === block ? { ...b, wires: (b.wires ?? []).filter((x) => x.id !== w) } : b)));
+              } else if (d?.draftId && d.draftKey) {
                 remember();
                 setDrafts((ds) => ds.map((x) => (x.id === d.draftId ? { ...x, outs: x.outs.filter((k) => k !== d.draftKey) } : x)));
               } else if (d?.siteId && d.edgeId) {

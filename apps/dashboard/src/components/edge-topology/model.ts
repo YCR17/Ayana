@@ -355,6 +355,8 @@ export type TopoEdgeData = {
   /** a cable out of a loose step, to a shared target */
   draftId?: string;
   draftKey?: string;
+  /** a design cable inside a group block that belongs to no site yet */
+  blockWire?: { block: string; wire: string };
   /** where it leads is down (red), cut off by its breaker (amber), or a tunnel nobody holds (grey) */
   status?: "down" | "degraded" | "offline";
   /** part of the path being shown (a request, a test request) */

@@ -41,8 +41,26 @@ export type TopoGroup = { id: string; name: string; members: string[] };
  * a port that has cables is a port step (`node`) in the routes of `site`, the one site whose
  * steps cable through the block.
  */
-export type TopoBlock = { id: string; name: string; members: string[]; collapsed?: boolean; w?: number; h?: number; site?: string; ins?: TopoPort[]; outs?: TopoPort[] };
+export type TopoBlock = {
+  id: string;
+  name: string;
+  members: string[];
+  collapsed?: boolean;
+  w?: number;
+  h?: number;
+  site?: string;
+  ins?: TopoPort[];
+  outs?: TopoPort[];
+  /**
+   * cables drawn inside the block while it belongs to no site yet (between its ports and loose
+   * steps): only a design. They become real cables in a site's routes once the block is
+   * cabled to that site.
+   */
+  wires?: TopoWire[];
+};
 export type TopoPort = { id: string; node?: string };
+/** A design cable: canvas ids ("draft:ID", "block:ID", "in:SITE:NODE") and their dots. */
+export type TopoWire = { id: string; from: string; to: string; fromHandle?: string | null; toHandle?: string | null };
 export type RouteTemplate = { id: string; name: string; routes: ApiDomain["routes"] };
 
 const KEY = "ayana-topology-layout";
