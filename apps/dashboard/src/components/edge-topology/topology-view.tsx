@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { ReactFlow, ReactFlowProvider, useNodesInitialized, useReactFlow, type Connection, type Edge, type NodeChange } from "@xyflow/react";
-import { ArrowUpRight, Check, Eye, History, Laptop, LayoutGrid, Maximize, Maximize2, Minimize, Pencil, Plus, Search, Server, Trash2, Unplug, X, type LucideIcon } from "lucide-react";
+import { ArrowUpRight, Check, Eye, EyeOff, Globe, History, Laptop, LayoutGrid, Maximize, Maximize2, Minimize, Pencil, Plus, Search, Server, Trash2, Unplug, X, type LucideIcon } from "lucide-react";
 import type { ApiDomain } from "@/lib/api-types";
 import { api, apiEnabled, type ApiError } from "@/lib/api";
 import { applyChangeset, useEdgeState } from "@/lib/edge-ops";
@@ -163,7 +163,7 @@ function useLiveEdgeStats(siteIds: string[], on: boolean): EdgeStatsMap {
 function Inner() {
   const { state: edgeState, loaded } = useEdgeState();
   const params = useSearchParams();
-  const { fitView, getNode, screenToFlowPosition } = useReactFlow<TopoNode, TopoEdge>();
+  const { fitView, getNode, getViewport, screenToFlowPosition } = useReactFlow<TopoNode, TopoEdge>();
   const live = useTopoMotion((s) => s.live);
   const toggleLive = useTopoMotion((s) => s.toggle);
 
@@ -188,8 +188,13 @@ function Inner() {
   // The layout as last saved; positions and loose steps differ from it until Save.
   const [saved, setSaved] = useState<TopoLayout>({ positions: {}, drafts: [] });
   const [menu, setMenu] = useState<Menu | null>(null);
-  // Where the popup was dragged to, for the item it belongs to.
-  const [popupAt, setPopupAt] = useState<{ key: string; pos: { x: number; y: number } } | null>(null);
+  // Where the popup sits for the item it belongs to: fitted on screen when it opens, or where
+  // it was dragged (manual), which then sticks.
+  const [popupAt, setPopupAt] = useState<{ key: string; pos: { x: number; y: number }; manual: boolean; h?: number } | null>(null);
+  // Sites and destinations put on the map (canvas ids). null until the layout and the edge are
+  // both known; a layout from before this existed then places everything there is.
+  const [placed, setPlaced] = useState<string[] | null>(null);
+  const [layoutReady, setLayoutReady] = useState(false);
   const canvas = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -200,8 +205,10 @@ function Inner() {
         setSaved(l);
         setPositions(l.positions);
         setDrafts(l.drafts);
+        setPlaced(l.placed ?? null);
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => !stop && setLayoutReady(true));
     return () => {
       stop = true;
     };
@@ -232,21 +239,70 @@ function Inner() {
     setTimeout(() => setToast(null), 3200);
   }, []);
 
+  // A layout from before the list existed (placed is null): everything there is counts as
+  // placed, so an old map looks the same. The first add or remove writes the list down.
+  const everything = useMemo(() => [...state.sites.map((s) => `site:${s.id}`), ...[...targets.keys()].map((k) => `t:${k}`)], [state.sites, targets]);
+  const onMapIds = placed ?? everything;
+  // Write that list down once, as soon as the map and the edge are both loaded: from then on,
+  // sites and services added elsewhere stay off the map until someone adds them here.
+  useEffect(() => {
+    if (!layoutReady || !loaded || placed !== null || preview) return;
+    const all = everything;
+    let stop = false;
+    void saveLayout({ ...saved, placed: all })
+      .catch(() => "browser" as const)
+      .then(() => {
+        if (stop) return;
+        setPlaced(all);
+        setSaved((s) => ({ ...s, placed: all }));
+      });
+    return () => {
+      stop = true;
+    };
+  }, [layoutReady, loaded, placed, preview, everything, saved]);
+
+  // What is on the map: placed sites, and placed destinations plus any a placed site sends to,
+  // so no cable ever ends in nothing. A history preview shows the whole snapshot.
+  const onMap = useMemo(() => {
+    if (preview || !layoutReady) return { sites: new Set(state.sites.map((s) => s.id)), targets: new Set(targets.keys()) };
+    const p = new Set(onMapIds);
+    const sites = new Set(state.sites.filter((s) => p.has(`site:${s.id}`)).map((s) => s.id));
+    const tg = new Set([...targets.keys()].filter((k) => p.has(`t:${k}`)));
+    for (const l of links) if (sites.has(l.site)) tg.add(l.target);
+    return { sites, targets: tg };
+  }, [preview, layoutReady, onMapIds, state.sites, targets, links]);
+  // Not on the map: offered under "Add to map" in the right-click menu.
+  const offMap = useMemo(
+    () => ({
+      sites: state.sites.filter((s) => !onMap.sites.has(s.id)),
+      targets: [...targets.values()].filter((t) => !onMap.targets.has(t.key) && (t.kind === "service" || t.kind === "address" || t.kind === "tunnel")),
+    }),
+    [state.sites, targets, onMap],
+  );
+  const place = (canvasId: string, at?: { x: number; y: number }) => {
+    setPlaced((p) => {
+      const now = p ?? everything;
+      return now.includes(canvasId) ? now : [...now, canvasId];
+    });
+    if (at) setPositions((ps) => ({ ...ps, [canvasId]: at }));
+  };
+  const unplace = (canvasId: string) => setPlaced((p) => (p ?? everything).filter((x) => x !== canvasId));
+
   // Search and tag filter: matching sites show all their cables; matching services show who uses them.
   const tags = useMemo(() => [...new Set(state.services.flatMap((s) => s.tags ?? []))].sort(), [state.services]);
   const { visibleSites, visibleTargets } = useMemo(() => {
     const term = q.trim().toLowerCase();
-    if (!term && !tag) return { visibleSites: new Set(state.sites.map((s) => s.id)), visibleTargets: new Set(targets.keys()) };
+    if (!term && !tag) return { visibleSites: onMap.sites, visibleTargets: onMap.targets };
     const tHit = (t: Target) => (!tag || t.tags.includes(tag)) && (!term || t.label.toLowerCase().includes(term) || t.sub.toLowerCase().includes(term));
-    const sHit = new Set(!tag && term ? state.sites.filter((s) => s.host.includes(term)).map((s) => s.id) : []);
-    const vt = new Set([...targets.values()].filter(tHit).map((t) => t.key));
+    const sHit = new Set(!tag && term ? state.sites.filter((s) => onMap.sites.has(s.id) && s.host.includes(term)).map((s) => s.id) : []);
+    const vt = new Set([...targets.values()].filter((t) => onMap.targets.has(t.key) && tHit(t)).map((t) => t.key));
     const vs = new Set(sHit);
     for (const l of links) {
-      if (vt.has(l.target)) vs.add(l.site);
+      if (vt.has(l.target) && onMap.sites.has(l.site)) vs.add(l.site);
       if (sHit.has(l.site)) vt.add(l.target);
     }
     return { visibleSites: vs, visibleTargets: vt };
-  }, [q, tag, state.sites, targets, links]);
+  }, [q, tag, state.sites, targets, links, onMap]);
 
   const changed = useMemo(() => (preview ? new Map(preview.changes.map((c) => [`${c.kind}:${c.id}`, c.op] as const)) : undefined), [preview]);
   const everySite = useMemo(() => new Set(state.sites.map((s) => s.id)), [state.sites]);
@@ -339,6 +395,8 @@ function Inner() {
       setDrafts((ds) => [...ds, dr]);
       if (at) setPositions((p) => ({ ...p, [`t:${key}`]: at }));
     }
+    // Picked or made here: it goes on the map (where the menu was, unless it had a place already).
+    if (!onMap.targets.has(key)) place(`t:${key}`, positions[`t:${key}`] ? undefined : at);
     const site = siteId ? siteOf(siteId) : undefined;
     if (site) {
       const res = connect(site, targets.get(key) ?? { key, kind: "tunnel", label: id, sub: "", health: "unknown", tunnelId: id, tags: [] });
@@ -354,6 +412,7 @@ function Inner() {
   const forgetTunnel = (key: string) => {
     if (links.some((l) => l.target === key)) return flash("Sites still send traffic to this tunnel. Remove their cables first.");
     setDrafts((ds) => ds.filter((d) => !(d.kind === "tunnel" && d.props.tunnel_id && tunKey(d.props.tunnel_id) === key)));
+    unplace(`t:${key}`);
     setSelected(null);
     setFocus(null);
   };
@@ -529,7 +588,7 @@ function Inner() {
     const sized: Record<string, { width: number; height: number }> = {};
     for (const c of changes) {
       // The popup moves on its own and is not part of the saved layout.
-      if (c.type === "position" && c.position && c.id === "popup") setPopupAt({ key: popupKey, pos: c.position });
+      if (c.type === "position" && c.position && c.id === "popup") setPopupAt({ key: popupKey, pos: c.position, manual: true });
       else if (c.type === "position" && c.position) moved[c.id] = c.position;
       if (c.type === "dimensions" && c.dimensions) sized[c.id] = c.dimensions;
     }
@@ -538,8 +597,10 @@ function Inner() {
     if (Object.keys(sized).length) setDims((d) => ({ ...d, ...sized }));
   };
 
-  // Anything that differs from what is saved: routes and checks, positions, loose steps.
-  const layoutDirty = !samePositions(positions, saved.positions) || JSON.stringify(drafts) !== JSON.stringify(saved.drafts);
+  // Anything that differs from what is saved: routes and checks, positions, loose steps, what is on the map.
+  const sameList = (a?: string[] | null, b?: string[] | null) => JSON.stringify([...(a ?? [])].sort()) === JSON.stringify([...(b ?? [])].sort());
+  const layoutDirty =
+    !samePositions(positions, saved.positions) || JSON.stringify(drafts) !== JSON.stringify(saved.drafts) || (placed !== null && !sameList(placed, saved.placed));
 
   /** Save: changed sites go to the edge as one changeset, then the layout is stored. */
   const save = async () => {
@@ -548,7 +609,7 @@ function Inner() {
     try {
       const sites = Object.values(pending);
       if (sites.length) await applyChangeset(sites, log.join("; ").slice(0, 240) || "Topology edit");
-      const layout: TopoLayout = { positions, drafts };
+      const layout: TopoLayout = { positions, drafts, ...(placed ? { placed } : {}) };
       const where = layoutDirty ? await saveLayout(layout) : "edge";
       setSaved(layout);
       setPending({});
@@ -576,6 +637,7 @@ function Inner() {
     setShowLog(false);
     setPositions(saved.positions);
     setDrafts(saved.drafts);
+    setPlaced(saved.placed ?? null);
     setSelected(null);
   };
 
@@ -715,15 +777,46 @@ function Inner() {
       />
     ) : null;
 
-  // Beside its item by default; where you dragged it once you have.
-  const defaultPopupAt = (): { x: number; y: number } => {
+  // Beside its item, and wholly on screen: to the right if it fits, else to the left, and moved
+  // up when it would run past the bottom (the tools and Save bar sit there). Where you dragged
+  // it once you have; that place then stays.
+  // No taller than the visible map minus the margins (16 px above, 84 below for the tools and
+  // Save bar), in map units; a longer popup scrolls inside instead of running off the screen.
+  const popupMaxH = () => Math.max(240, Math.min(580 * getViewport().zoom, box.h - 100)) / getViewport().zoom;
+  const fitPopup = (): { x: number; y: number } => {
     if (!sel) return { x: 0, y: 0 };
-    if (typeof sel.at !== "string") return { x: sel.at.x + 24, y: sel.at.y - 20 };
-    const n = nodes.find((x) => x.id === sel.at);
-    if (!n) return { x: 0, y: 0 };
-    const w = n.measured?.width ?? dims[n.id]?.width ?? 240;
-    return { x: n.position.x + w + 32, y: n.position.y - 12 };
+    const { x: vx, y: vy, zoom } = getViewport();
+    const view = { left: -vx / zoom, top: -vy / zoom, right: (box.w - vx) / zoom, bottom: (box.h - vy) / zoom };
+    const pw = dims.popup?.width ?? 380;
+    const ph = Math.min(dims.popup?.height ?? 460, popupMaxH());
+    const gap = 24 / zoom;
+    const m = { side: 16 / zoom, top: 16 / zoom, bottom: 84 / zoom };
+    let a = { x: 0, y: 0, w: 0, h: 0 };
+    if (typeof sel.at !== "string") a = { x: sel.at.x, y: sel.at.y, w: 0, h: 0 };
+    else {
+      const n = nodes.find((x) => x.id === sel.at);
+      if (n) a = { x: n.position.x, y: n.position.y, w: n.measured?.width ?? dims[n.id]?.width ?? 240, h: n.measured?.height ?? dims[n.id]?.height ?? 80 };
+    }
+    let x = a.x + a.w + gap;
+    if (x + pw > view.right - m.side) x = a.x - gap - pw; // no room on the right: the left
+    x = Math.min(Math.max(x, view.left + m.side), view.right - m.side - pw);
+    let y = a.y - 12 / zoom;
+    y = Math.min(y, view.bottom - m.bottom - ph); // not past the bottom
+    y = Math.max(y, view.top + m.top); // nor above the top (a popup taller than the view starts at the top)
+    return { x, y };
   };
+  const popupPos = popupAt?.key === popupKey ? popupAt.pos : fitPopup();
+  // Remember where it opened, so panning the map moves it with the map instead of re-fitting;
+  // fit once more when its real height is first measured, unless it was dragged.
+  const popupH = dims.popup?.height;
+  useEffect(() => {
+    if (!sel || !popupKey) return;
+    if (popupAt?.key === popupKey && (popupAt.manual || popupAt.h === popupH)) return;
+    const pos = fitPopup();
+    const id = requestAnimationFrame(() => setPopupAt({ key: popupKey, pos, manual: false, h: popupH }));
+    return () => cancelAnimationFrame(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [popupKey, popupH]);
   const flowNodes: TopoNode[] =
     sel && popupContent
       ? [
@@ -731,13 +824,13 @@ function Inner() {
           {
             id: "popup",
             type: "popup",
-            position: popupAt?.key === popupKey ? popupAt.pos : defaultPopupAt(),
+            position: popupPos,
             dragHandle: ".popup-drag",
             selectable: false,
             connectable: false,
             zIndex: 1000,
             measured: dims.popup,
-            data: { role: "popup", content: popupContent, onClose: clear, bare: sel.kind === "check" },
+            data: { role: "popup", content: popupContent, onClose: clear, bare: sel.kind === "check", maxH: popupMaxH() },
           },
         ]
       : nodes;
@@ -916,6 +1009,9 @@ function Inner() {
             onClose={() => setMenu(null)}
             tunnels={[...targets.values()].filter((t) => t.kind === "tunnel" && t.tunnelId)}
             onTunnel={(id, siteId) => pickTunnel(id, siteId, menu.flow)}
+            offMap={offMap}
+            onPlace={(id) => place(id, menu.flow)}
+            onUnplace={(id) => (unplace(id), setSelected(null), setFocus(null))}
             onAddStep={(kind) => step(kind, menu.flow)}
             onOpen={(n) => pick(n)}
             onOpenEdge={(edge) => {
@@ -992,7 +1088,7 @@ function Inner() {
                 {toast && <span className="absolute -top-10 left-1/2 -translate-x-1/2 rounded-full bg-ink px-3 py-1.5 text-[12.5px]">{toast}</span>}
                 {showLog && (
                   <ol className="absolute bottom-12 left-0 w-[340px] rounded-xl border border-line bg-bg py-2 whitespace-normal text-ink shadow-[0_16px_40px_rgba(17,17,17,0.1)]">
-                    {[...log, ...(layoutDirty ? ["Positions and loose steps on the map"] : [])].map((c, i) => (
+                    {[...log, ...(layoutDirty ? ["Positions, loose steps and what is on the map"] : [])].map((c, i) => (
                       <li key={i} className="flex gap-3 px-4 py-1.5 text-[13px]">
                         <span className="num w-4 text-muted">{i + 1}</span>
                         {c}
@@ -1279,6 +1375,9 @@ function ContextMenu({
   onClose,
   tunnels,
   onTunnel,
+  offMap,
+  onPlace,
+  onUnplace,
   onAddStep,
   onOpen,
   onOpenEdge,
@@ -1296,6 +1395,12 @@ function ContextMenu({
   tunnels: Target[];
   /** a tunnel picked or named; with a site, connect that site to it */
   onTunnel: (id: string, siteId?: string) => void;
+  /** sites and destinations that exist but are not on the map */
+  offMap: { sites: ApiDomain[]; targets: Target[] };
+  /** put one on the map (canvas id), where the menu was opened */
+  onPlace: (canvasId: string) => void;
+  /** take one off the map; it still exists on the edge */
+  onUnplace: (canvasId: string) => void;
   onAddStep: (kind: StepKind) => void;
   onOpen: (n: TopoNode) => void;
   onOpenEdge: (e: TopoEdge) => void;
@@ -1350,6 +1455,20 @@ function ContextMenu({
           <div className="my-1.5 h-px bg-line" />
           <TunnelSection title="Local tunnel" tunnels={tunnels} onPick={(id) => (onTunnel(id), onClose())} />
           <div className="my-1.5 h-px bg-line" />
+          {offMap.sites.length + offMap.targets.length > 0 && (
+            <>
+              <p className="label px-2.5 pt-1 pb-1">Add to map</p>
+              <div className="max-h-[220px] overflow-y-auto">
+                {offMap.sites.map((s) => (
+                  <MenuItem key={s.id} icon={Globe} label={s.host} onClick={run(() => onPlace(`site:${s.id}`))} />
+                ))}
+                {offMap.targets.map((t) => (
+                  <MenuItem key={t.key} icon={t.kind === "tunnel" ? Laptop : Server} label={t.kind === "tunnel" ? `Tunnel ${t.label}` : t.label} onClick={run(() => onPlace(`t:${t.key}`))} />
+                ))}
+              </div>
+              <div className="my-1.5 h-px bg-line" />
+            </>
+          )}
           <MenuItem icon={Plus} label="Add a site" href="/sites/new" />
           <MenuItem icon={Server} label="Add a service" href="/services/new" />
           <div className="my-1.5 h-px bg-line" />
@@ -1375,6 +1494,7 @@ function ContextMenu({
           <TunnelSection title="Send to a tunnel" tunnels={tunnels} onPick={(id) => (onTunnel(id, node.data.site!.id), onClose())} />
           <div className="my-1.5 h-px bg-line" />
           <MenuItem icon={ArrowUpRight} label="Site page" href={`/sites/${node.data.site!.id}`} />
+          <MenuItem icon={EyeOff} label="Remove from map" onClick={run(() => onUnplace(node.id))} />
         </>
       )}
       {node && isStep && (
@@ -1387,6 +1507,8 @@ function ContextMenu({
         <>
           <MenuItem icon={Eye} label="Details" onClick={run(() => onOpen(node))} />
           {node.data.target?.serviceId && <MenuItem icon={Pencil} label="Edit service" href={`/services?open=${node.data.target.serviceId}`} />}
+          {/* A destination a site on the map sends to stays drawn, so its cable has an end. */}
+          {!(node.data.users ?? 0) && <MenuItem icon={EyeOff} label="Remove from map" onClick={run(() => onUnplace(node.id))} />}
         </>
       )}
       {node?.data.role === "visitors" && <MenuItem icon={Maximize2} label="Fit to screen" onClick={run(onFit)} />}

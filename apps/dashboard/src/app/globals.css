@@ -530,6 +530,23 @@ input[type="range"].range {
   transform: translate(-50%, 0);
 }
 
+/* Near an edge, open inward, so the tip stays on screen (and never widens the page). */
+.tip--start > .tip__body {
+  left: 0;
+  transform: translate(0, 4px);
+}
+.tip--end > .tip__body {
+  left: auto;
+  right: 0;
+  transform: translate(0, 4px);
+}
+.tip--start:hover > .tip__body,
+.tip--start:focus-visible > .tip__body,
+.tip--end:hover > .tip__body,
+.tip--end:focus-visible > .tip__body {
+  transform: translate(0, 0);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

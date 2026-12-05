@@ -12,6 +12,7 @@ import { cn, fmtMs, fmtPct, fmtRps } from "@/lib/format";
 import { StatTile } from "@/components/charts/kit";
 import { createEditorStore, EditorContext, useEditor } from "@/components/topology/store";
 import { SlotPanel } from "@/components/topology/slot-panel";
+import { ModalFrame } from "@/components/ui/modal";
 import { analyse } from "@/components/edge-topology/model";
 
 const checks: { id: PipelineSlotId; icon: LucideIcon; word: string }[] = [
@@ -93,28 +94,12 @@ function SettingsDrawer() {
   const selection = useEditor((s) => s.selection);
   const select = useEditor((s) => s.select);
   const id = selection?.type === "slot" ? (selection.id as PipelineSlotId) : null;
-  useEffect(() => {
-    if (!id) return;
-    const esc = (e: KeyboardEvent) => e.key === "Escape" && select(null);
-    document.addEventListener("keydown", esc);
-    return () => document.removeEventListener("keydown", esc);
-  }, [id, select]);
+  // A modal in the middle of the screen (it has its own header and close button); Escape and
+  // the backdrop close it too.
   return (
-    <>
-      <div aria-hidden onClick={() => select(null)} className={cn("fixed inset-0 z-30 bg-ink/10 transition-opacity duration-200", id ? "opacity-100" : "pointer-events-none opacity-0")} />
-      <aside
-        role="dialog"
-        aria-modal="true"
-        aria-label="Check settings"
-        inert={!id}
-        className={cn(
-          "fixed inset-y-0 right-0 z-40 flex w-full max-w-[460px] flex-col bg-bg transition-[transform,box-shadow] duration-200 ease-[cubic-bezier(.2,.8,.2,1)]",
-          id ? "translate-x-0 shadow-[-24px_0_48px_rgba(17,17,17,0.08)]" : "translate-x-full",
-        )}
-      >
-        {id && <SlotPanel id={id} />}
-      </aside>
-    </>
+    <ModalFrame open={!!id} onClose={() => select(null)} label="Check settings">
+      {id && <SlotPanel id={id} />}
+    </ModalFrame>
   );
 }
 

@@ -228,7 +228,7 @@ export const InnerNode = memo(function InnerNode({ data }: NodeProps<TopoNode>) 
  */
 export const PopupNode = memo(function PopupNode({ data }: NodeProps<TopoNode>) {
   return (
-    <div role="dialog" aria-label="Details" className="flex w-[360px] flex-col overflow-hidden rounded-2xl border border-line bg-bg shadow-[0_24px_60px_rgba(17,17,17,0.18)]" style={{ maxHeight: 580 }}>
+    <div role="dialog" aria-label="Details" className="flex w-[360px] flex-col overflow-hidden rounded-2xl border border-line bg-bg shadow-[0_24px_60px_rgba(17,17,17,0.18)]" style={{ maxHeight: data.maxH ?? 580 }}>
       <div className="popup-drag relative flex h-7 shrink-0 cursor-grab items-center justify-center active:cursor-grabbing" title="Drag to move">
         <span className="h-1 w-10 rounded-full bg-line-strong" />
         {!data.bare && (

@@ -8,7 +8,7 @@ import type { Service } from "@/lib/types";
 import type { ApiError } from "@/lib/api";
 import { cn, fmtMs, fmtRps } from "@/lib/format";
 import { normalizeUrl, usedBy, useServices } from "@/lib/services-store";
-import { Drawer } from "@/components/ui/drawer";
+import { Modal } from "@/components/ui/modal";
 import { Spark, StatTile } from "@/components/charts/kit";
 import { ServiceFields, validateService, type ServiceDraft } from "@/components/services/service-fields";
 
@@ -47,7 +47,7 @@ function Editor({ s, onClose }: { s: Service; onClose: () => void }) {
   };
 
   return (
-    <Drawer
+    <Modal
       open
       onClose={onClose}
       title={s.name}
@@ -136,7 +136,7 @@ function Editor({ s, onClose }: { s: Service; onClose: () => void }) {
           }}
         />
       </div>
-    </Drawer>
+    </Modal>
   );
 }
 

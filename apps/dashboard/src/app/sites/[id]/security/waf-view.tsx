@@ -6,7 +6,7 @@ import { attackCountries, wafEvents, wafRules } from "@/lib/mock";
 import type { Domain, WafMode } from "@/lib/types";
 import { apiEnabled } from "@/lib/api";
 import { cn, fmtInt } from "@/lib/format";
-import { Drawer } from "@/components/ui/drawer";
+import { Modal } from "@/components/ui/modal";
 import { Switch } from "@/components/ui/switch";
 import { BarList, Donut, StatTile, Tile } from "@/components/charts/kit";
 import { cats, WafLive } from "./waf-live";
@@ -45,7 +45,7 @@ function AddRule({ onAdd }: { onAdd: (r: Rule) => void }) {
       <button type="button" className="btn btn--primary" onClick={() => setOpen(true)}>
         <Plus size={16} /> Add rule
       </button>
-      <Drawer
+      <Modal
         open={open}
         onClose={() => setOpen(false)}
         title="Add a firewall rule"
@@ -96,7 +96,7 @@ function AddRule({ onAdd }: { onAdd: (r: Rule) => void }) {
             )}
           </div>
         </form>
-      </Drawer>
+      </Modal>
     </>
   );
 }
@@ -187,7 +187,7 @@ function WafSample({ domain }: { domain: Domain }) {
         )}
       </Tile>
 
-      <Drawer
+      <Modal
         open={!!ev}
         onClose={() => setSelected(null)}
         title={ev ? cats[ev.category].word : ""}
@@ -212,7 +212,7 @@ function WafSample({ domain }: { domain: Domain }) {
             {ev.payload.slice(ev.match.end)}
           </pre>
         )}
-      </Drawer>
+      </Modal>
     </div>
   );
 }

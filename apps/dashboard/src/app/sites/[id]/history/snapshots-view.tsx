@@ -7,7 +7,7 @@ import type { Domain, Snapshot } from "@/lib/types";
 import type { ApiSnapshot } from "@/lib/api-types";
 import { api, apiEnabled, type ApiError } from "@/lib/api";
 import { useEdgeData } from "@/lib/edge-data";
-import { Drawer } from "@/components/ui/drawer";
+import { Modal } from "@/components/ui/modal";
 import { StatTile, Tile } from "@/components/charts/kit";
 
 /** Line diff of two config documents (live stats and version stamps left out). */
@@ -22,12 +22,37 @@ function diff(prev: ApiSnapshot["config"] | undefined, next: ApiSnapshot["config
   };
   const a = lines(prev);
   const b = lines(next);
-  const inA = new Set(a);
-  const inB = new Set(b);
+  // Ordered line diff (longest common subsequence), indentation kept, so changes read in place.
+  const n = a.length;
+  const m = b.length;
+  const lcs: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) lcs[i][j] = a[i] === b[j] ? lcs[i + 1][j + 1] + 1 : Math.max(lcs[i + 1][j], lcs[i][j + 1]);
+  const all: Snapshot["diff"] = [];
+  let i = 0;
+  let j = 0;
+  while (i < n || j < m) {
+    if (i < n && j < m && a[i] === b[j]) {
+      all.push({ kind: "context", line: a[i] });
+      i++;
+      j++;
+    } else if (j < m && (i === n || lcs[i][j + 1] >= lcs[i + 1][j])) all.push({ kind: "add", line: b[j++] });
+    else all.push({ kind: "remove", line: a[i++] });
+  }
+  if (!all.some((l) => l.kind !== "context")) return [{ kind: "context", line: "No config change" }];
+  // Three unchanged lines around each change; longer unchanged stretches fold into one line.
+  const near = all.map((_, k) => all.slice(Math.max(0, k - 3), k + 4).some((l) => l.kind !== "context"));
   const out: Snapshot["diff"] = [];
-  a.forEach((l) => !inB.has(l) && out.push({ kind: "remove", line: l.trim() }));
-  b.forEach((l) => !inA.has(l) && out.push({ kind: "add", line: l.trim() }));
-  return out.length ? out : [{ kind: "context", line: "No config change" }];
+  for (let k = 0; k < all.length; k++) {
+    if (near[k]) {
+      out.push(all[k]);
+      continue;
+    }
+    let run = 0;
+    while (k + run < all.length && !near[k + run]) run++;
+    out.push({ kind: "context", line: `⋯ ${run} unchanged ${run === 1 ? "line" : "lines"}` });
+    k += run - 1;
+  }
+  return out;
 }
 
 function fromApi(list: ApiSnapshot[], live: number): Snapshot[] {
@@ -188,7 +213,8 @@ export function SnapshotsView({ domain }: { domain: Domain }) {
       </Tile>
       </div>
 
-      <Drawer
+      <Modal
+        size="lg"
         open={!!s}
         onClose={() => setSelected(null)}
         title={s ? s.summary : ""}
@@ -221,12 +247,12 @@ export function SnapshotsView({ domain }: { domain: Domain }) {
         }
       >
         {s && (
-          <div className="font-mono text-[12.5px] leading-[1.85]" style={{ fontStretch: "75%" }}>
+          <div className="overflow-x-auto font-mono text-[12.5px] leading-[1.85]" style={{ fontStretch: "75%" }}>
             {s.diff.map((l, i) => (
               <div
                 key={i}
                 className={cn(
-                  "border-l-2 pl-3 whitespace-pre-wrap",
+                  "w-max min-w-full border-l-2 pl-3 whitespace-pre",
                   l.kind === "add" && "border-ok text-ok",
                   l.kind === "remove" && "border-err text-err line-through decoration-err/40",
                   l.kind === "context" && "border-transparent text-faint",
@@ -237,7 +263,7 @@ export function SnapshotsView({ domain }: { domain: Domain }) {
             ))}
           </div>
         )}
-      </Drawer>
+      </Modal>
     </div>
   );
 }

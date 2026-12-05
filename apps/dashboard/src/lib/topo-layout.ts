@@ -9,15 +9,23 @@
 import { api, apiEnabled, ApiError } from "./api";
 import type { Draft } from "@/components/edge-topology/model";
 
-export type TopoLayout = { positions: Record<string, { x: number; y: number }>; drafts: Draft[] };
+/**
+ * `placed`: the sites and destinations put on the map (canvas ids, "site:ID" and "t:KEY").
+ * Things added elsewhere (Add site, Add service, a tunnel connecting) stay off the map until
+ * someone adds them here. Missing in layouts saved before it existed: then everything that
+ * exists counts as placed, so an old map looks the same.
+ */
+export type TopoLayout = { positions: Record<string, { x: number; y: number }>; drafts: Draft[]; placed?: string[] };
 
 const KEY = "ayana-topology-layout";
 const empty: TopoLayout = { positions: {}, drafts: [] };
 
+const shape = (v: Partial<TopoLayout>): TopoLayout => ({ positions: v.positions ?? {}, drafts: v.drafts ?? [], ...(Array.isArray(v.placed) ? { placed: v.placed } : {}) });
+
 function local(): TopoLayout {
   try {
     const v = JSON.parse(localStorage.getItem(KEY) ?? "null");
-    return v && typeof v === "object" ? { positions: v.positions ?? {}, drafts: v.drafts ?? [] } : empty;
+    return v && typeof v === "object" ? shape(v) : empty;
   } catch {
     return empty;
   }
@@ -27,7 +35,7 @@ export async function loadLayout(): Promise<TopoLayout> {
   if (apiEnabled) {
     try {
       const v = await api.get<TopoLayout>("/v1/ui/topology");
-      return { positions: v.positions ?? {}, drafts: v.drafts ?? [] };
+      return shape(v);
     } catch (e) {
       // 404: nothing stored yet, or an edge without the layout store.
       if (!(e instanceof ApiError) || e.status !== 404) throw e;

@@ -169,6 +169,8 @@ export type TopoNodeData = {
   content?: ReactNode;
   onClose?: () => void;
   bare?: boolean;
+  /** popup: tallest it may be, in map units, so it fits the visible map (it scrolls inside) */
+  maxH?: number;
   /** a loose step, not part of any site yet */
   draft?: boolean;
   /** visitors: requests a second across every site on screen */
@@ -277,6 +279,38 @@ function layoutInner(state: ApiEdgeState, opts: Parameters<typeof layout>[1]): {
   }
   const targetX = INNER_X + Math.max(1, maxDepth) * COL + 90;
 
+  // Things with a place (dragged, or put there from the menu) stay exactly there. Anything
+  // placed automatically moves down until it overlaps none of them and none placed before it,
+  // so a new or tidied item never lands on top of another.
+  const PAD = 16;
+  const sizeOf = (id: string) =>
+    opts.measured?.[id] ?? (id.startsWith("site:") ? { width: SITE_W, height: SITE_H } : id.startsWith("t:") ? { width: 236, height: TARGET_H } : { width: 180, height: 48 });
+  const drawn = new Set<string>(["visitors"]);
+  for (const s of sites) {
+    drawn.add(`site:${s.id}`);
+    for (const n of s.routes.nodes) if (!isEnd(n.kind) && n.kind !== "router") drawn.add(`in:${s.id}:${n.id}`);
+  }
+  for (const t of targets.values()) if (opts.visibleTargets.has(t.key)) drawn.add(`t:${t.key}`);
+  for (const dr of opts.drafts ?? []) drawn.add(`draft:${dr.id}`);
+  const taken: { x: number; y: number; w: number; h: number }[] = [];
+  for (const [id, p] of Object.entries(opts.positions)) {
+    if (!drawn.has(id)) continue;
+    const { width, height } = sizeOf(id);
+    taken.push({ x: p.x, y: p.y, w: width, h: height });
+  }
+  const free = (id: string, p: { x: number; y: number }) => {
+    const { width: w, height: h } = sizeOf(id);
+    const q = { ...p };
+    for (let i = 0; i < 500; i++) {
+      const hit = taken.find((r) => q.x < r.x + r.w + PAD && q.x + w + PAD > r.x && q.y < r.y + r.h + PAD && q.y + h + PAD > r.y);
+      if (!hit) break;
+      q.y = hit.y + hit.h + PAD;
+    }
+    taken.push({ x: q.x, y: q.y, w, h });
+    return q;
+  };
+  const placeAt = (id: string, auto: { x: number; y: number }) => opts.positions[id] ?? free(id, auto);
+
   // Focus: the clicked node, its neighbours and the cables between them stay lit.
   const lit = new Set<string>();
   if (opts.focus) {
@@ -306,7 +340,9 @@ function layoutInner(state: ApiEdgeState, opts: Parameters<typeof layout>[1]): {
       }
       h = Math.max(SITE_H, Math.max(0, ...perCol.values()) * ROW);
     }
-    const pos = opts.positions[id] ?? { x: 0, y: y + (h - SITE_H) / 2 };
+    const auto = !opts.positions[id];
+    const pos = placeAt(id, { x: 0, y: y + (h - SITE_H) / 2 });
+    if (auto) y = Math.max(y, pos.y - (h - SITE_H) / 2); // pushed down: the next site follows on
     siteY.set(s.id, pos.y + SITE_H / 2);
     nodes.push({
       id,
@@ -339,7 +375,7 @@ function layoutInner(state: ApiEdgeState, opts: Parameters<typeof layout>[1]): {
           nodes.push({
             id: iid,
             type: "inner",
-            position: opts.positions[iid] ?? { x: INNER_X + (d - 1) * COL, y: top },
+            position: placeAt(iid, { x: INNER_X + (d - 1) * COL, y: top }),
             data: { role: "inner", inner: n, siteId: s.id, dim: dimmed(id), hot: opts.selected === iid, readOnly: opts.readOnly },
           });
         });
@@ -362,11 +398,13 @@ function layoutInner(state: ApiEdgeState, opts: Parameters<typeof layout>[1]): {
   for (const t of shown) {
     const id = `t:${t.key}`;
     const want = Number.isFinite(bary(t)) ? bary(t) - TARGET_H / 2 : ty;
-    const at = Math.max(ty, want);
+    const auto = !opts.positions[id];
+    const pos = placeAt(id, { x: targetX, y: Math.max(ty, want) });
+    const at = auto ? pos.y : Math.max(ty, want);
     nodes.push({
       id,
       type: "target",
-      position: opts.positions[id] ?? { x: targetX, y: at },
+      position: pos,
       data: {
         role: "target",
         target: t,
@@ -464,7 +502,7 @@ function layoutInner(state: ApiEdgeState, opts: Parameters<typeof layout>[1]): {
     nodes.push({
       id,
       type: "inner",
-      position: opts.positions[id] ?? { x: INNER_X, y: bottom + 40 + i * 64 },
+      position: placeAt(id, { x: INNER_X, y: bottom + 40 + i * 64 }),
       data: { role: "inner", inner: draftNode(dr), draft: true, hot: opts.selected === id, readOnly: opts.readOnly },
     });
     for (const key of dr.outs) {

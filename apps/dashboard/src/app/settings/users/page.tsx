@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Pencil, Plus, Trash2 } from "lucide-react";
 import { api, apiEnabled, type ApiError } from "@/lib/api";
 import { initials, sampleUser, useSession, usernameRe, type Me } from "@/lib/session";
-import { Drawer } from "@/components/ui/drawer";
+import { Modal } from "@/components/ui/modal";
 import { Card } from "@/components/settings/card";
 
 type Draft = { name: string; username: string; email: string; password: string };
@@ -164,7 +164,7 @@ export default function UsersSettingsPage() {
         <Plus size={15} /> Add a user
       </button>
 
-      <Drawer
+      <Modal
         open={adding}
         onClose={() => setAdding(false)}
         title="Add a user"
@@ -179,9 +179,9 @@ export default function UsersSettingsPage() {
         }
       >
         <UserForm d={add} set={(p) => (setAdd((d) => ({ ...d, ...p })), setErr(null))} isNew idp="add" />
-      </Drawer>
+      </Modal>
 
-      <Drawer
+      <Modal
         open={!!editing}
         onClose={() => setEditing(null)}
         title={editing ? `Edit ${editing.name}` : ""}
@@ -196,9 +196,9 @@ export default function UsersSettingsPage() {
         }
       >
         <UserForm d={edit} set={(p) => (setEdit((d) => ({ ...d, ...p })), setErr(null))} isNew={false} idp="edit" />
-      </Drawer>
+      </Modal>
 
-      <Drawer
+      <Modal
         open={!!removing}
         onClose={() => setRemoving(null)}
         title={removing ? `Remove ${removing.name}?` : ""}
@@ -215,7 +215,7 @@ export default function UsersSettingsPage() {
         <p className="text-[14px] text-ink-2">
           {removing?.email} · @{removing?.username}
         </p>
-      </Drawer>
+      </Modal>
     </Card>
   );
 }

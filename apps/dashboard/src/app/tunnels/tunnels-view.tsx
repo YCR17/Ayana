@@ -9,7 +9,7 @@ import { useEdgeData } from "@/lib/edge-data";
 import { domains as sampleDomains, tunnels as sampleTunnels } from "@/lib/mock";
 import { useSystem, type SystemInfo } from "@/lib/system";
 import { fmtInt } from "@/lib/format";
-import { Drawer } from "@/components/ui/drawer";
+import { Modal } from "@/components/ui/modal";
 import { StatTile, Tile } from "@/components/charts/kit";
 
 /**
@@ -102,7 +102,7 @@ function LinkDrawer({ open, onClose, steps, pick, sys }: { open: boolean; onClos
   const known = [...new Set(steps.map((s) => s.tunnel))];
 
   return (
-    <Drawer open={open} onClose={onClose} title="Connect a tunnel" sub="Name a tunnel and run one command where your app runs. Sites you send to that tunnel in Topology are answered by that app.">
+    <Modal open={open} onClose={onClose} title="Connect a tunnel" sub="Name a tunnel and run one command where your app runs. Sites you send to that tunnel in Topology are answered by that app.">
         <div className="flex flex-col gap-6">
           <div className="grid grid-cols-[1fr_120px] gap-3">
             <div className="field">
@@ -134,7 +134,7 @@ function LinkDrawer({ open, onClose, steps, pick, sys }: { open: boolean; onClos
           {valid && (!step || !step.wired) && <NotWired />}
           {step?.wired && <HowToSend step={step} />}
         </div>
-    </Drawer>
+    </Modal>
   );
 }
 

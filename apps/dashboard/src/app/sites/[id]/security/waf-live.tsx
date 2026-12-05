@@ -7,7 +7,7 @@ import type { ApiWafCounts, ApiWafEvent } from "@/lib/api-types";
 import { api, API_URL, type ApiError } from "@/lib/api";
 import { useEdgeData } from "@/lib/edge-data";
 import { cn, fmtInt } from "@/lib/format";
-import { Drawer } from "@/components/ui/drawer";
+import { Modal } from "@/components/ui/modal";
 import { Switch } from "@/components/ui/switch";
 import { BarList, Donut, StatTile, Tile } from "@/components/charts/kit";
 
@@ -300,7 +300,7 @@ export function WafLive({ domain }: { domain: Domain }) {
         </Tile>
       </div>
 
-      <Drawer
+      <Modal
         open={!!ev}
         onClose={() => setSelected(null)}
         title={ev ? (cats[ev.category]?.word ?? ev.category) : ""}
@@ -345,7 +345,7 @@ export function WafLive({ domain }: { domain: Domain }) {
             <p className="text-[13px] text-muted">Allowing switches these rules off for {ev.path} and below. Every other path stays protected, and the change is a new version you can roll back.</p>
           </div>
         )}
-      </Drawer>
+      </Modal>
     </div>
   );
 }

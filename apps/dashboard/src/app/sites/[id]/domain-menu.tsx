@@ -6,7 +6,7 @@ import { Download, MoreHorizontal, Trash2 } from "lucide-react";
 import { api, apiEnabled, type ApiError } from "@/lib/api";
 import { useEdgeData } from "@/lib/edge-data";
 import { downloadText } from "@/lib/download";
-import { Drawer } from "@/components/ui/drawer";
+import { Modal } from "@/components/ui/modal";
 import { useCurrentDomain } from "./domain-frame";
 
 /** Domain-level actions: export its config as code, or remove it from the edge. */
@@ -70,7 +70,7 @@ export function DomainMenu() {
         </div>
       )}
 
-      <Drawer
+      <Modal
         open={confirm}
         onClose={() => setConfirm(false)}
         title={`Remove ${d.host}?`}
@@ -88,7 +88,7 @@ export function DomainMenu() {
           <label htmlFor="confirm-host">Type {d.host} to confirm</label>
           <input id="confirm-host" className="input" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" />
         </div>
-      </Drawer>
+      </Modal>
     </div>
   );
 }

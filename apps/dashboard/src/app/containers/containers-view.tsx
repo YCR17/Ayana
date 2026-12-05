@@ -5,7 +5,7 @@ import Link from "next/link";
 import { Check, Plug, RotateCw } from "lucide-react";
 import { containerLoad, containers, domains } from "@/lib/mock";
 import { cn } from "@/lib/format";
-import { Drawer } from "@/components/ui/drawer";
+import { Modal } from "@/components/ui/modal";
 import { Spark, StatTile } from "@/components/charts/kit";
 
 const word = { healthy: "Healthy", degraded: "Slow", draining: "Draining", down: "Down", unknown: "Checking" } as const;
@@ -26,7 +26,7 @@ function ConnectHost() {
       <button type="button" className="btn btn--primary" onClick={() => setOpen(true)}>
         <Plug size={16} /> Connect Docker host
       </button>
-      <Drawer
+      <Modal
         open={open}
         onClose={() => setOpen(false)}
         title="Connect a Docker host"
@@ -65,7 +65,7 @@ function ConnectHost() {
           </div>
           {kind === "tcp" && <p className="text-[13px] text-muted">Use TLS on remote hosts. Put the client certificate in Settings first.</p>}
         </form>
-      </Drawer>
+      </Modal>
     </>
   );
 }
@@ -124,7 +124,7 @@ export function ContainersView() {
         })}
       </ul>
 
-      <Drawer
+      <Modal
         open={!!c}
         onClose={() => setSelected(null)}
         title={c?.name ?? ""}
@@ -186,7 +186,7 @@ export function ContainersView() {
             )}
           </dl>
         )}
-      </Drawer>
+      </Modal>
     </div>
   );
 }

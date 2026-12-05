@@ -5,7 +5,7 @@ import { Check, Copy } from "lucide-react";
 import { containers, requests as seed } from "@/lib/mock";
 import type { RequestRecord } from "@/lib/types";
 import { cn, fmtMs } from "@/lib/format";
-import { Drawer } from "@/components/ui/drawer";
+import { Modal } from "@/components/ui/modal";
 import { MotionToggle } from "@/components/ui/motion-toggle";
 import { BarList, Donut, Tile } from "@/components/charts/kit";
 import { api, apiEnabled, wsUrl, type ApiError } from "@/lib/api";
@@ -398,14 +398,19 @@ export function LiveInspector({ host, domainId }: { host: string; domainId: stri
         <span className="num absolute left-0 -translate-y-full pb-1 text-[12px] text-faint" style={{ bottom: "33%" }}>
           30 ms
         </span>
-        <div className="absolute inset-0 flex items-end justify-end gap-[3px] pl-12">
-          {visible.map((x) => (
+        {/* Clipped across: on a narrow screen the oldest bars drop off the left instead of
+            spilling out of the card. Tips rise above, so only the sides are clipped. */}
+        <div className="absolute inset-y-0 right-0 left-12 flex items-end justify-end gap-[3px] overflow-x-clip">
+          {visible.map((x, i) => (
             <button
               key={x.ray_id}
               type="button"
               onClick={() => setSelected(x.ray_id)}
               aria-label={`${x.status} ${x.method} ${x.path}, ${fmtMs(x.latency_ms)}`}
-              className="tip group flex h-full max-w-[12px] min-w-[3px] flex-1 items-end"
+              className={cn(
+                "tip group flex h-full max-w-[12px] min-w-[3px] flex-1 shrink-0 items-end",
+                i >= visible.length - 12 ? "tip--end" : i < 6 ? "tip--start" : "",
+              )}
             >
               <span
                 className={cn("block w-full rounded-t-[2px] transition-[opacity,transform] duration-150 group-hover:opacity-70", barTone(x), selected === x.ray_id && "ring-2 ring-accent ring-offset-2")}
@@ -470,14 +475,15 @@ export function LiveInspector({ host, domainId }: { host: string; domainId: stri
         </ul>
       </Tile>
 
-      <Drawer
+      <Modal
+        size="lg"
         open={!!r}
         onClose={() => setSelected(null)}
         title={r ? `${r.method} ${r.path}` : ""}
         sub={r ? `${r.host} · ${r.client_ip} (${r.country}) · ray ${r.ray_id}` : undefined}
       >
         {r && <Detail key={r.ray_id} r={r} />}
-      </Drawer>
+      </Modal>
     </div>
   );
 }
