@@ -139,10 +139,13 @@ func (b *breaker) report(now time.Time, failed bool, threshold int, cooldown tim
 type Pool struct {
 	mu      sync.Mutex
 	targets map[string]*Target
-	client  *http.Client
+	// Targets a config change removed, still draining. A request that began on the previous
+	// routing table can still find its target here, so a change never fails it.
+	retiring map[string]*Target
+	client   *http.Client
 }
 
-func NewPool() *Pool { return &Pool{targets: map[string]*Target{}} }
+func NewPool() *Pool { return &Pool{targets: map[string]*Target{}, retiring: map[string]*Target{}} }
 
 // How long the edge waits on a service; Settings → Routing shows these.
 const (
@@ -180,7 +183,8 @@ func (p *Pool) Sync(specs []Spec, drain time.Duration) {
 			continue
 		}
 		delete(p.targets, key)
-		go retire(t, drain)
+		p.retiring[key] = t
+		go p.retire(key, t, drain)
 	}
 	for key, s := range want {
 		if _, ok := p.targets[key]; ok {
@@ -195,11 +199,15 @@ func (p *Pool) Sync(specs []Spec, drain time.Duration) {
 	}
 }
 
-// Get returns the live target for a key.
+// Get returns the live target for a key, or one still draining after a config change took it
+// out (for requests that started before the change).
 func (p *Pool) Get(key string) *Target {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.targets[key]
+	if t, ok := p.targets[key]; ok {
+		return t
+	}
+	return p.retiring[key]
 }
 
 // All returns every live target, for the dashboard's service health.
@@ -221,16 +229,30 @@ func (p *Pool) Close() {
 		t.stop()
 		delete(p.targets, k)
 	}
+	for k, t := range p.retiring {
+		t.stop()
+		delete(p.retiring, k)
+	}
 }
+
+// retireGrace is how long a removed target stays findable even with nothing in flight: long
+// enough for requests already walking the previous routing table to reach it.
+const retireGrace = 10 * time.Second
 
 // retire waits for in-flight requests to finish (connection draining), then closes idle
 // connections. Long streams (WebSocket, SSE) are cut after the drain timeout.
-func retire(t *Target, drain time.Duration) {
+func (p *Pool) retire(key string, t *Target, drain time.Duration) {
 	t.stop()
 	deadline := time.Now().Add(drain)
+	time.Sleep(min(retireGrace, drain))
 	for t.InFlight() > 0 && time.Now().Before(deadline) {
 		time.Sleep(100 * time.Millisecond)
 	}
+	p.mu.Lock()
+	if p.retiring[key] == t {
+		delete(p.retiring, key)
+	}
+	p.mu.Unlock()
 	t.Transport.CloseIdleConnections()
 }
 

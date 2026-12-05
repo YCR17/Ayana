@@ -28,7 +28,7 @@ type Record struct {
 	Sanitized         bool              `json:"sanitized"`
 	RawResponse       string            `json:"raw_response,omitempty"`
 	SanitizedResponse string            `json:"sanitized_response,omitempty"`
-	Edges             []string          `json:"-"`
+	Edges             []string          `json:"edges,omitempty"` // the route cables it took, in order (the map lights them)
 }
 
 // Stats is the live state of one domain or one cable on the canvas.
@@ -37,6 +37,9 @@ type Stats struct {
 	P95Ms    float64   `json:"p95_ms"`
 	ErrorPct float64   `json:"error_pct"`
 	Series   []float64 `json:"series,omitempty"` // requests per second, oldest first
+	// Checks: per check, how many requests it acted on in the last minute (sites only):
+	// rate_limit, geo_ip, waf, auth, loop (stopped there), cache_hit, cleaned.
+	Checks map[string]int `json:"checks,omitempty"`
 }
 
 const window = 60 // seconds of history kept per counter
@@ -110,6 +113,10 @@ type Hub struct {
 	subs    map[chan Record]struct{}
 	now     func() time.Time
 
+	checks      map[string]*counter       // domainID + "#" + check (history.go)
+	siteMinutes map[string]*minuteCounter // domainID
+	edgeMinutes map[string]*minuteCounter // domainID + "/" + edgeID
+
 	waf       []WAFEvent // firewall events, a ring of their own (see waf.go)
 	wafNext   int
 	wafFull   bool
@@ -121,7 +128,10 @@ func New(size int) *Hub {
 	if size <= 0 {
 		size = 10000
 	}
-	return &Hub{ring: make([]Record, size), domains: map[string]*counter{}, edges: map[string]*counter{}, subs: map[chan Record]struct{}{}, now: time.Now}
+	return &Hub{
+		ring: make([]Record, size), domains: map[string]*counter{}, edges: map[string]*counter{}, subs: map[chan Record]struct{}{}, now: time.Now,
+		checks: map[string]*counter{}, siteMinutes: map[string]*minuteCounter{}, edgeMinutes: map[string]*minuteCounter{},
+	}
 }
 
 // Observe stores a finished request and updates the counters it passed through.
@@ -139,6 +149,7 @@ func (h *Hub) Observe(r Record) {
 		for _, e := range r.Edges {
 			h.counterFor(h.edges, r.DomainID+"/"+e).add(sec, r.LatencyMs, isErr)
 		}
+		h.observeExtra(r)
 	}
 	subs := make([]chan Record, 0, len(h.subs))
 	for c := range h.subs {
@@ -204,7 +215,9 @@ func (h *Hub) DomainStats() map[string]Stats {
 	now := h.now().Unix()
 	out := map[string]Stats{}
 	for id, c := range h.domains {
-		out[id] = c.stats(now, 10, true)
+		s := c.stats(now, 10, true)
+		s.Checks = h.checksOf(id, now)
+		out[id] = s
 	}
 	return out
 }

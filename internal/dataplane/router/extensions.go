@@ -91,11 +91,14 @@ func (d discard) Header() http.Header         { return d.h }
 func (d discard) Write(b []byte) (int, error) { return len(b), nil }
 func (d discard) WriteHeader(int)             {}
 
-// toTunnel sends the request to the developer's machine holding the step's tunnel.
-func (rt *Router) toTunnel(x *exchange, tunnelID string) (failed bool) {
+// toTunnel sends the request to the developer's machine holding the step's tunnel. With
+// retryable, a tunnel that is not connected fails quietly so a failover can move on.
+func (rt *Router) toTunnel(x *exchange, tunnelID string, retryable bool) (failed bool) {
 	h := rt.ext.tunnels.Load()
-	if h == nil {
-		rt.fail(x, http.StatusBadGateway, "tunnel_not_connected")
+	if h == nil || retryable && !h.Connected(tunnelID) {
+		if !retryable {
+			rt.fail(x, http.StatusBadGateway, "tunnel_not_connected")
+		}
 		return true
 	}
 	x.rec.Upstream = "tunnel " + tunnelID

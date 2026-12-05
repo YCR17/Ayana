@@ -53,8 +53,21 @@ func TestPoolHealthCheck(t *testing.T) {
 		t.Fatalf("want healthy, got %v", h)
 	}
 
-	p.Sync(nil, 0)
+	// Taken out of the config: no longer listed, but still findable while it drains, so a
+	// request that started on the previous routing table reaches it. Then it is gone.
+	old := p.Get("a")
+	p.Sync(nil, 300*time.Millisecond)
+	if len(p.All()) != 0 {
+		t.Fatal("a removed target is not listed any more")
+	}
+	if p.Get("a") != old {
+		t.Fatal("a removed target stays findable while it drains")
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for p.Get("a") != nil && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
 	if p.Get("a") != nil {
-		t.Fatal("removed target should leave the pool")
+		t.Fatal("removed target should leave the pool once drained")
 	}
 }

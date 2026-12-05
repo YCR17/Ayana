@@ -290,6 +290,12 @@ func (s *Server) changeset(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusUnprocessableEntity, apiError{Error: "Some settings need fixing", Problems: problems})
 		return
 	}
+	for i := range b.Sites {
+		if err := sealRouteSecrets(&b.Sites[i]); err != nil {
+			s.fail(w, err)
+			return
+		}
+	}
 	summary := strings.TrimSpace(b.Summary)
 	if summary == "" {
 		summary = fmt.Sprintf("Changed %d sites", len(b.Sites))
@@ -404,6 +410,9 @@ func (s *Server) prepare(st config.EdgeState, cur config.EdgeState) (config.Edge
 			problems = append(problems, validate.Problem{Path: "sites." + d.Host, Message: "Two sites share this address"})
 		}
 		hosts[d.Host] = true
+		if err := sealRouteSecrets(d); err != nil {
+			problems = append(problems, validate.Problem{Path: "sites." + d.Host, Message: err.Error()})
+		}
 	}
 	if st.Sites == nil {
 		st.Sites = []config.Domain{}

@@ -249,9 +249,73 @@ func routes(g config.RouteGraph, serviceIDs map[string]bool) []Problem {
 				add(path+".circuit_breaker.error_threshold_pct", "use 1 to 100")
 			}
 		case config.NodeMatch:
-			if n.Header == "" || n.Value == "" {
-				add(path, "a header match needs a header and a value")
+			for _, p := range match(n) {
+				add(path+p.Path, "%s", p.Message)
 			}
+		case config.NodeRewrite:
+			if n.StripPrefix == "" && n.AddPrefix == "" {
+				add(path, "a path rewrite needs a prefix to remove or to add")
+			}
+			for f, v := range map[string]string{"strip_prefix": n.StripPrefix, "add_prefix": n.AddPrefix} {
+				if v != "" && !strings.HasPrefix(v, "/") {
+					add(path+"."+f, "start it with /, like /api")
+				}
+			}
+		case config.NodeHeaders:
+			if len(n.SetRequest)+len(n.RemoveRequest)+len(n.SetResponse)+len(n.RemoveResponse) == 0 {
+				add(path, "a headers step needs at least one header to set or remove")
+			}
+			for _, h := range append(append(keys(n.SetRequest), n.RemoveRequest...), append(keys(n.SetResponse), n.RemoveResponse...)...) {
+				if !headerName.MatchString(h) {
+					add(path, "%q is not a header name", h)
+				} else if reservedHeader(h) {
+					add(path, "%s is set by Ayana itself and can't be changed here", h)
+				}
+			}
+		case config.NodeBalance:
+			switch n.Balance {
+			case "", config.BalanceRoundRobin, config.BalanceLeastConn, config.BalanceSticky, config.BalanceRandom:
+			default:
+				add(path+".balance", "use round_robin, least_conn, sticky or random")
+			}
+		case config.NodeRetry:
+			if n.Retries < 0 || n.Retries > 5 {
+				add(path+".retries", "use 0 to 5")
+			}
+			if n.TimeoutMs < 0 || n.TimeoutMs > 300000 {
+				add(path+".timeout_ms", "use 0 (no limit) to 300000 ms")
+			}
+		case config.NodeLimit:
+			if n.LimitRPS < 1 || n.LimitRPS > 100000 {
+				add(path+".limit_rps", "use 1 to 100000 requests per second")
+			}
+			if n.LimitBurst < 0 {
+				add(path+".limit_burst", "can't be negative")
+			}
+		case config.NodeLogin:
+			if strings.TrimSpace(n.LoginUser) == "" || strings.ContainsAny(n.LoginUser, ":") {
+				add(path+".login_user", "write a username, without a colon")
+			}
+			if n.LoginHash == "" && n.LoginPassword == "" {
+				add(path+".login_password", "set a password")
+			} else if n.LoginPassword != "" && len(n.LoginPassword) < 8 {
+				add(path+".login_password", "use at least 8 characters")
+			}
+		case config.NodeCache:
+			if n.CacheTTLS < 1 || n.CacheTTLS > 86400*7 {
+				add(path+".cache_ttl_s", "use 1 second to 7 days")
+			}
+		case config.NodeMaintenance:
+			for _, ip := range n.AllowIPs {
+				if !ipOrCIDR(ip) {
+					add(path+".allow_ips", "%q is not an address or a range like 10.0.0.0/8", ip)
+				}
+			}
+		case config.NodeWaitroom:
+			if n.MaxActive < 1 || n.MaxActive > 1000000 {
+				add(path+".max_active", "use 1 or more visitors at once")
+			}
+		case config.NodeFailover:
 		case config.NodeMirror:
 			if n.SampleRatePct < 0 || n.SampleRatePct > 100 {
 				add(path+".sample_rate_pct", "use 0 to 100")
@@ -314,7 +378,8 @@ func routes(g config.RouteGraph, serviceIDs map[string]bool) []Problem {
 			if len(es) > 0 {
 				add("routes", "%s %q is an end point and can't send traffic on", n.Kind, id)
 			}
-		case config.NodeMatch, config.NodeMirror, config.NodeChaos:
+		case config.NodeMatch, config.NodeMirror, config.NodeChaos, config.NodeRewrite, config.NodeHeaders, config.NodeRetry,
+			config.NodeLimit, config.NodeLogin, config.NodeCache, config.NodeMaintenance, config.NodeWaitroom:
 			if len(es) > 1 {
 				add("routes", "%s %q can send to one step only", n.Kind, id)
 			}
@@ -338,6 +403,128 @@ func routes(g config.RouteGraph, serviceIDs map[string]bool) []Problem {
 
 	if cyc := findCycle(nodes, outs); cyc != "" {
 		add("routes", "traffic would loop through %s", cyc)
+	}
+	return out
+}
+
+var (
+	headerName = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
+	countryRe  = regexp.MustCompile(`^[A-Za-z]{2}$`)
+	clockRe    = regexp.MustCompile(`^([01]\d|2[0-3]):[0-5]\d$`)
+)
+
+// reservedHeader: headers the edge sets or relies on; a headers step may not touch them.
+func reservedHeader(h string) bool {
+	switch strings.ToLower(h) {
+	case "host", "content-length", "transfer-encoding", "connection", "ayana-ray", "ayana-hop", "ayana-test", "ayana-mirror",
+		"x-forwarded-for", "x-real-ip", "x-forwarded-proto", "x-forwarded-host":
+		return true
+	}
+	return false
+}
+
+func keys(m map[string]string) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
+}
+
+func ipOrCIDR(s string) bool {
+	s = strings.TrimSpace(s)
+	if net.ParseIP(s) != nil {
+		return true
+	}
+	_, _, err := net.ParseCIDR(s)
+	return err == nil
+}
+
+// list splits a comma-separated field, dropping blanks.
+func list(s string) []string {
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// match checks one match step for what it compares. Paths in Problems are suffixes.
+func match(n config.Node) []Problem {
+	var out []Problem
+	add := func(p, m string) { out = append(out, Problem{p, m}) }
+	switch n.MatchOn {
+	case "", config.MatchHeader:
+		if n.Header == "" || n.Value == "" {
+			add("", "a header match needs a header and a value")
+		}
+	case config.MatchPath:
+		ps := list(n.Value)
+		if len(ps) == 0 {
+			add(".value", "write at least one path, like /api")
+		}
+		for _, p := range ps {
+			if !strings.HasPrefix(p, "/") {
+				add(".value", fmt.Sprintf("%q: paths start with /", p))
+			}
+		}
+	case config.MatchMethod:
+		ms := list(n.Value)
+		if len(ms) == 0 {
+			add(".value", "pick at least one method")
+		}
+		for _, m := range ms {
+			switch strings.ToUpper(m) {
+			case "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS":
+			default:
+				add(".value", fmt.Sprintf("%q is not a method", m))
+			}
+		}
+	case config.MatchQuery:
+		if strings.TrimSpace(n.Header) == "" {
+			add(".header", "write the query parameter, like preview")
+		}
+	case config.MatchIP:
+		ips := list(n.Value)
+		if len(ips) == 0 {
+			add(".value", "write at least one address or range")
+		}
+		for _, ip := range ips {
+			if !ipOrCIDR(ip) {
+				add(".value", fmt.Sprintf("%q is not an address or a range like 10.0.0.0/8", ip))
+			}
+		}
+	case config.MatchCountry:
+		cs := list(n.Value)
+		if len(cs) == 0 {
+			add(".value", "write at least one country code, like ID")
+		}
+		for _, c := range cs {
+			if !countryRe.MatchString(c) {
+				add(".value", fmt.Sprintf("%q is not a two-letter country code", c))
+			}
+		}
+	case config.MatchSchedule:
+		if !clockRe.MatchString(n.TimeFrom) || !clockRe.MatchString(n.TimeTo) {
+			add(".time_from", "write both times as HH:MM, like 09:00 and 17:00")
+		} else if n.TimeFrom == n.TimeTo {
+			add(".time_to", "the window starts and ends at the same time")
+		}
+		for _, d := range n.Days {
+			if d < 0 || d > 6 {
+				add(".days", "days are 0 (Sunday) to 6 (Saturday)")
+				break
+			}
+		}
+		if n.TZ != "" {
+			if _, err := time.LoadLocation(n.TZ); err != nil {
+				add(".tz", fmt.Sprintf("%q is not a time zone, like Asia/Jakarta", n.TZ))
+			}
+		}
+	default:
+		add(".match_on", "use header, path, method, query, ip, country or schedule")
 	}
 	return out
 }

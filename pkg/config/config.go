@@ -4,6 +4,7 @@ import (
 	"net"
 	"strings"
 	"time"
+	_ "time/tzdata" // schedule matches name time zones; the edge may run where none are installed
 )
 
 // HostName is an address without its port: "shop.example.com:8443" → "shop.example.com",
@@ -183,6 +184,41 @@ const (
 	NodeChaos    NodeKind = "chaos"
 	NodeRedirect NodeKind = "redirect"
 	NodeTunnel   NodeKind = "tunnel"
+
+	// Steps that change the request or the answer, then pass it on (one cable out).
+	NodeRewrite NodeKind = "rewrite" // path prefix: strip and/or add
+	NodeHeaders NodeKind = "headers" // set or remove request and answer headers
+
+	// Steps that keep a route up.
+	NodeFailover NodeKind = "failover" // the first cable; the next only when it fails
+	NodeBalance  NodeKind = "balance"  // spread over every cable: round robin, least busy, sticky
+	NodeRetry    NodeKind = "retry"    // try again on 502/503/504, with a time limit per try
+
+	// Steps that guard one route rather than the whole site.
+	NodeLimit       NodeKind = "limit"       // requests per second per visitor
+	NodeLogin       NodeKind = "login"       // a username and password
+	NodeCache       NodeKind = "cache"       // keep GET answers for a while
+	NodeMaintenance NodeKind = "maintenance" // a maintenance page, except for listed addresses
+	NodeWaitroom    NodeKind = "waitroom"    // at most N visitors at once, the rest wait
+)
+
+// What a match step compares. Empty is a header (or cookie), as before.
+const (
+	MatchHeader   = "header"
+	MatchPath     = "path"     // Value: paths, comma separated; "/api" covers /api and /api/…, "/a*" any start
+	MatchMethod   = "method"   // Value: GET,HEAD
+	MatchQuery    = "query"    // Header: the parameter; Value: what it must be ("" = present at all)
+	MatchIP       = "ip"       // Value: addresses and CIDRs, comma separated
+	MatchCountry  = "country"  // Value: ISO codes, comma separated
+	MatchSchedule = "schedule" // Days, TimeFrom, TimeTo, TZ
+)
+
+// How a balance step picks a cable.
+const (
+	BalanceRoundRobin = "round_robin"
+	BalanceLeastConn  = "least_conn"
+	BalanceSticky     = "sticky" // the same visitor address keeps the same cable
+	BalanceRandom     = "random"
 )
 
 // RouteGraph is the canvas: nodes and the cables between them. Exactly one router.
@@ -200,8 +236,39 @@ type Node struct {
 	Drain     int      `json:"drain_timeout_sec,omitempty"`
 	Breaker   *Breaker `json:"circuit_breaker,omitempty"`
 	// match
-	Header string `json:"header,omitempty"`
-	Value  string `json:"value,omitempty"`
+	MatchOn  string `json:"match_on,omitempty"` // header (empty) | path | method | query | ip | country | schedule
+	Header   string `json:"header,omitempty"`
+	Value    string `json:"value,omitempty"`
+	Days     []int  `json:"days,omitempty"`      // schedule: 0 Sunday … 6 Saturday; empty = every day
+	TimeFrom string `json:"time_from,omitempty"` // schedule: "09:00"; after TimeTo = overnight
+	TimeTo   string `json:"time_to,omitempty"`
+	TZ       string `json:"tz,omitempty"` // schedule: IANA zone, like Asia/Jakarta; empty = UTC
+	// rewrite
+	StripPrefix string `json:"strip_prefix,omitempty"`
+	AddPrefix   string `json:"add_prefix,omitempty"`
+	// headers
+	SetRequest     map[string]string `json:"set_request_headers,omitempty"`
+	RemoveRequest  []string          `json:"remove_request_headers,omitempty"`
+	SetResponse    map[string]string `json:"set_response_headers,omitempty"`
+	RemoveResponse []string          `json:"remove_response_headers,omitempty"`
+	// balance
+	Balance string `json:"balance,omitempty"`
+	// retry
+	Retries   int `json:"retries,omitempty"`
+	TimeoutMs int `json:"timeout_ms,omitempty"`
+	// limit
+	LimitRPS   int `json:"limit_rps,omitempty"`
+	LimitBurst int `json:"limit_burst,omitempty"`
+	// login: the password arrives once and is kept only as a bcrypt hash
+	LoginUser     string `json:"login_user,omitempty"`
+	LoginPassword string `json:"login_password,omitempty"` // write-only
+	LoginHash     string `json:"login_hash,omitempty"`     // never leaves the edge
+	HasLogin      bool   `json:"has_login,omitempty"`      // in answers: a password is set
+	// cache
+	CacheTTLS int `json:"cache_ttl_s,omitempty"`
+	// maintenance (MockBody is the message) and waiting room
+	AllowIPs  []string `json:"allow_ips,omitempty"`
+	MaxActive int      `json:"max_active,omitempty"`
 	// mirror
 	SampleRatePct int `json:"sample_rate_pct,omitempty"`
 	// mock

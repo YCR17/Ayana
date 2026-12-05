@@ -117,6 +117,9 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("POST /v1/domains/{id}/snapshots/{version}/rollback", s.rollback)
 	m.HandleFunc("GET /v1/domains/{id}/requests", s.domainRequests)
 	m.HandleFunc("GET /v1/domains/{id}/edges", s.edgeStats)
+	m.HandleFunc("GET /v1/domains/{id}/edges/{edge}/requests", s.edgeRequests)
+	m.HandleFunc("POST /v1/domains/{id}/trace", s.trace)
+	m.HandleFunc("GET /v1/history/traffic", s.trafficHistory)
 	m.HandleFunc("POST /v1/domains/{id}/api-keys", s.createAPIKey)
 	m.HandleFunc("POST /v1/domains/{id}/users", s.createUser)
 	m.HandleFunc("GET /v1/domains/{id}/waf/events", s.wafEvents)
@@ -379,6 +382,10 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, d config.Domain, s
 		reply(w, http.StatusUnprocessableEntity, apiError{Error: "Some settings need fixing", Problems: ps})
 		return
 	}
+	if err := sealRouteSecrets(&d); err != nil {
+		s.fail(w, err)
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	saved, err := s.Store.ApplyDomain(r.Context(), d, author(r), summary)
@@ -448,6 +455,14 @@ func public(d config.Domain) config.Domain {
 		keys[i] = k
 	}
 	a.Users, a.APIKeys = users, keys
+	// A login step's password hash stays as well; the dashboard learns only that one is set.
+	nodes := make([]config.Node, len(d.Routes.Nodes))
+	for i, n := range d.Routes.Nodes {
+		n.HasLogin = n.LoginHash != ""
+		n.LoginHash, n.LoginPassword = "", ""
+		nodes[i] = n
+	}
+	d.Routes.Nodes = nodes
 	// Certificate secrets stay too; the dashboard only learns that they exist.
 	d.Cert.HasKey, d.Cert.HasToken = d.Cert.KeyPEM != "", d.Cert.DNSToken != ""
 	d.Cert.KeyPEM, d.Cert.DNSToken = "", ""
@@ -483,6 +498,35 @@ func keepSecrets(next *config.Domain, cur config.Domain) {
 			next.Pipeline.Auth.APIKeys[i].Hash = keys[k.ID]
 		}
 	}
+	// A login step sent back without a new password keeps its hash, while its user is the same.
+	logins := map[string]config.Node{}
+	for _, n := range cur.Routes.Nodes {
+		if n.Kind == config.NodeLogin {
+			logins[n.ID] = n
+		}
+	}
+	for i, n := range next.Routes.Nodes {
+		if c, ok := logins[n.ID]; ok && n.Kind == config.NodeLogin && n.LoginPassword == "" && n.LoginHash == "" && n.LoginUser == c.LoginUser {
+			next.Routes.Nodes[i].LoginHash = c.LoginHash
+		}
+	}
+}
+
+// sealRouteSecrets turns a login step's new password into a bcrypt hash; the password itself
+// is never stored. Call it after keepSecrets and validation.
+func sealRouteSecrets(d *config.Domain) error {
+	for i, n := range d.Routes.Nodes {
+		n.HasLogin = false
+		if n.LoginPassword != "" {
+			h, err := auth.HashPassword(n.LoginPassword)
+			if err != nil {
+				return err
+			}
+			n.LoginHash, n.LoginPassword = h, ""
+		}
+		d.Routes.Nodes[i] = n
+	}
+	return nil
 }
 
 func (s *Server) deleteDomain(w http.ResponseWriter, r *http.Request) {

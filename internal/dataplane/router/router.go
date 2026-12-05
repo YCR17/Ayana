@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	mrand "math/rand/v2"
 	"net/http"
@@ -125,6 +126,21 @@ type node struct {
 	out  []*link
 	key  string // upstream pool key
 	name string // what the Requests tab shows as "served by"
+
+	// compiled once per swap for the steps that need them (steps.go)
+	ips     edgeguard.IPList   // match on ip, maintenance allow list
+	paths   []string           // match on path
+	methods map[string]bool    // match on method
+	codes   map[string]bool    // match on country
+	loc     *time.Location     // match on schedule
+	from    int                // schedule window, minutes after midnight
+	to      int                //
+	days    map[time.Weekday]bool
+	limiter *edgeguard.Limiter // limit
+	rr      atomic.Uint64      // balance: round robin
+	active  atomic.Int64       // waiting room: visitors inside now
+	loginMu sync.Mutex         // login: pairs that passed lately
+	logins  map[string]time.Time
 }
 
 type link struct {
@@ -179,7 +195,14 @@ func (rt *Router) Swap(domains []config.Domain, services []config.Service) {
 		if d.Pipeline.Cache.Enabled {
 			cached[d.ID] = true
 		}
-		s.root = compile(d.Routes, svc, specs)
+		s.root = compile(d.Routes, svc, specs, func(nodeID string, rps, burst int) *edgeguard.Limiter {
+			return rt.limiterFor(d.ID+"/"+nodeID, rps, burst)
+		})
+		for _, n := range d.Routes.Nodes {
+			if n.Kind == config.NodeCache {
+				cached[d.ID] = true // a cache step keeps its answers under the site, like the site cache
+			}
+		}
 		for _, n := range d.Routes.Nodes {
 			if n.Drain > 0 && time.Duration(n.Drain)*time.Second > drain {
 				drain = time.Duration(n.Drain) * time.Second
@@ -230,11 +253,12 @@ func (rt *Router) limiterFor(id string, rps, burst int) *edgeguard.Limiter {
 	return e.l
 }
 
-func compile(g config.RouteGraph, svc map[string]config.Service, specs map[string]upstream.Spec) *node {
+func compile(g config.RouteGraph, svc map[string]config.Service, specs map[string]upstream.Spec, limiter func(nodeID string, rps, burst int) *edgeguard.Limiter) *node {
 	nodes := map[string]*node{}
 	var root *node
 	for _, c := range g.Nodes {
 		n := &node{cfg: c}
+		prepare(n, limiter) // steps.go
 		if c.Kind == config.NodeUpstream {
 			n.key = UpstreamKey(c)
 			if s, ok := svc[c.ServiceID]; ok {
@@ -273,7 +297,7 @@ func compile(g config.RouteGraph, svc map[string]config.Service, specs map[strin
 /* ---------------- Serving ---------------- */
 
 type exchange struct {
-	w      *sanitizer.Writer
+	w      http.ResponseWriter // the error cleaner, wrapped by steps that edit the answer
 	r      *http.Request
 	body   []byte // nil when the body is streamed (too big to replay)
 	rec    *telemetry.Record
@@ -487,11 +511,12 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (rt *Router) walk(x *exchange, n *node, retryable bool) (failed bool) {
 	switch n.cfg.Kind {
 	case config.NodeRouter:
+		start := time.Now()
 		var mains []*link
 		for _, l := range n.out {
 			switch l.to.cfg.Kind {
 			case config.NodeMatch:
-				if rt.matches(x.r, l.to.cfg) {
+				if rt.matches(x, l.to, start) {
 					x.rec.Edges = append(x.rec.Edges, l.id)
 					return rt.walk(x, l.to, false)
 				}
@@ -511,7 +536,7 @@ func (rt *Router) walk(x *exchange, n *node, retryable bool) (failed bool) {
 		return rt.walk(x, l.to, false)
 
 	case config.NodeSplitter:
-		return rt.split(x, n)
+		return rt.split(x, n, retryable)
 
 	case config.NodeMatch, config.NodeMirror:
 		if len(n.out) == 0 {
@@ -534,7 +559,10 @@ func (rt *Router) walk(x *exchange, n *node, retryable bool) (failed bool) {
 			if status == 0 {
 				status = http.StatusServiceUnavailable
 			}
-			rt.fail(x, status, "injected_fault")
+			// Under a retry or failover, a 502/503/504 fault is held back like a real one.
+			if !retryable || status != http.StatusBadGateway && status != http.StatusServiceUnavailable && status != http.StatusGatewayTimeout {
+				rt.fail(x, status, "injected_fault")
+			}
 			return true
 		}
 		if len(n.out) == 0 {
@@ -573,28 +601,22 @@ func (rt *Router) walk(x *exchange, n *node, retryable bool) (failed bool) {
 		return false
 
 	case config.NodeTunnel:
-		return rt.toTunnel(x, n.cfg.TunnelID) // a developer's machine: extensions.go
+		return rt.toTunnel(x, n.cfg.TunnelID, retryable) // a developer's machine: extensions.go
 
 	case config.NodeUpstream:
 		return rt.proxy(x, n, retryable)
+
+	case config.NodeRewrite, config.NodeHeaders, config.NodeFailover, config.NodeBalance, config.NodeRetry,
+		config.NodeLimit, config.NodeLogin, config.NodeCache, config.NodeMaintenance, config.NodeWaitroom:
+		return rt.step(x, n, retryable) // steps.go
 	}
 	rt.fail(x, http.StatusBadGateway, "no_route")
 	return true
 }
 
-func (rt *Router) matches(r *http.Request, c config.Node) bool {
-	if r.Header.Get(c.Header) == c.Value {
-		return true
-	}
-	if ck, err := r.Cookie(c.Header); err == nil && ck.Value == c.Value {
-		return true
-	}
-	return false
-}
-
 // split picks a branch by weight among available targets; on a retryable failure it tries
 // the next branch once (passive retry).
-func (rt *Router) split(x *exchange, n *node) bool {
+func (rt *Router) split(x *exchange, n *node, retryable bool) bool {
 	now := time.Now()
 	var cands []*link
 	total := 0
@@ -606,7 +628,9 @@ func (rt *Router) split(x *exchange, n *node) bool {
 		total += l.weight
 	}
 	if len(cands) == 0 {
-		rt.fail(x, http.StatusServiceUnavailable, "no_healthy_upstream")
+		if !retryable {
+			rt.fail(x, http.StatusServiceUnavailable, "no_healthy_upstream")
+		}
 		return true
 	}
 	pick := mrand.IntN(total)
@@ -619,16 +643,30 @@ func (rt *Router) split(x *exchange, n *node) bool {
 		pick -= l.weight
 	}
 	order := append([]*link{cands[first]}, append(append([]*link{}, cands[:first]...), cands[first+1:]...)...)
-	canRetry := len(order) > 1 && (x.body != nil || x.r.Body == nil || x.r.Body == http.NoBody)
+	return rt.tryInOrder(x, order, 2, retryable)
+}
 
-	for i, l := range order[:min(2, len(order))] {
-		last := i == 1 || !canRetry
+// tryInOrder sends the request down each cable in turn until one answers, at most tries of
+// them. Every try but the last holds back a 502/503/504, so the next can take over. With
+// retryable, even the last may fail quietly: a step further up still has another try.
+func (rt *Router) tryInOrder(x *exchange, order []*link, tries int, retryable bool) bool {
+	if !x.replayable() {
+		tries = 1
+	}
+	order = order[:min(tries, len(order))]
+	for i, l := range order {
+		last := i == len(order)-1
 		x.rec.Edges = append(x.rec.Edges, l.id)
-		if failed := rt.walk(x, l.to, !last); !failed || last {
+		if failed := rt.walk(x, l.to, !last || retryable); !failed || last {
 			return failed
 		}
 	}
 	return true
+}
+
+// replayable: the body was kept (or there is none), so the request can be sent again.
+func (x *exchange) replayable() bool {
+	return x.body != nil || x.r.Body == nil || x.r.Body == http.NoBody
 }
 
 // reachable reports whether traffic sent to n would find an available target.
@@ -700,7 +738,7 @@ func (rt *Router) proxy(x *exchange, n *node, retryable bool) bool {
 func errorsIsTimeout(err error) bool {
 	type timeout interface{ Timeout() bool }
 	te, ok := err.(timeout)
-	return ok && te.Timeout() || err == context.DeadlineExceeded
+	return ok && te.Timeout() || errors.Is(err, context.DeadlineExceeded)
 }
 
 // mirror sends a copy in the background; its answer is read and thrown away.
