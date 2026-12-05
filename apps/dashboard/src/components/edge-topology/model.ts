@@ -682,15 +682,17 @@ function layoutInner(state: ApiEdgeState, opts: Parameters<typeof layout>[1]): {
       const live = guess ? undefined : opts.edgeStats?.[s.id];
       const onTrail = opts.trail?.site === s.id ? new Set(opts.trail.edges.slice(0, opts.trail.upto ?? opts.trail.edges.length)) : null;
       // Into the first step in front: from the site card, carrying all of the site's traffic.
-      if (front.length && !s.routes.unplugged) {
-        const head = `in:${s.id}:${front[0]}`;
+      // Or wherever that cable was moved to (routes.entry), like any cable.
+      const entry = s.routes.entry ? nodeId(s.routes.entry) : front.length ? `in:${s.id}:${front[0]}` : null;
+      if (entry && !s.routes.unplugged) {
+        const head = entry;
         const on = !!onTrail || (fp ? fp.canvas.has(head) : opts.focus === `site:${s.id}`);
         edges.push({
           id: `front:${s.id}`,
           source: `site:${s.id}`,
           target: head,
           type: "topo",
-          reconnectable: false,
+          reconnectable: opts.readOnly ? false : "target",
           data: { rps: siteRps, err, idle: siteRps === 0, siteId: s.id, edgeId: FRONT_CABLE, front: true, dim: opts.trail ? !onTrail : fp ? !on : dimmed(`site:${s.id}`), hot: on, trail: !!onTrail },
         });
       }
@@ -893,10 +895,12 @@ export function focusPath(sites: ApiDomain[], focus: string | null | undefined):
       back(id);
       fwd(id);
     } else if (focus === `x:${s.id}:${FRONT_CABLE}`) {
-      // From the site card into its first step in front, and on from there.
-      const head = frontOf(s)[0];
+      // From the site card into where its cable goes, and on from there.
+      const head = s.routes.entry ?? frontOf(s)[0];
       if (head) {
-        canvas.add(`site:${s.id}`).add(`in:${s.id}:${head}`);
+        canvas.add(`site:${s.id}`);
+        const c = canvasOf(head);
+        if (c) canvas.add(c);
         fwd(head);
       }
     } else if (focus.startsWith(`x:${s.id}:`)) {
@@ -917,9 +921,9 @@ export function focusPath(sites: ApiDomain[], focus: string | null | undefined):
 /** What is wrong with a step, worth saying on the map itself. */
 function stepWarning(site: ApiDomain, n: ApiNode): string | undefined {
   const outs = site.routes.edges.filter((e) => e.from === n.id);
-  const front = frontOf(site);
-  if (n.kind !== "router" && !site.routes.edges.some((e) => e.to === n.id) && (!front.includes(n.id) || (site.routes.unplugged && front[0] === n.id)))
-    return "not connected: draw a cable to it";
+  // Where the site's own cable goes: its first step in front, or where that cable was moved.
+  const siteCable = site.routes.unplugged ? undefined : (site.routes.entry ?? frontOf(site)[0]);
+  if (n.kind !== "router" && !site.routes.edges.some((e) => e.to === n.id) && n.id !== siteCable) return "not connected: draw a cable to it";
   if (n.kind === "maintenance") return outs.length ? undefined : "everyone sees the page";
   // A copy or a match further along needs both of its cables.
   if (twoWay(site, n) && outs.length) {
@@ -1240,7 +1244,7 @@ function dropUnusedServiceEnds(d: ApiDomain, ids: Iterable<string>) {
   const gone = new Set<string>();
   for (const id of ids) {
     const n = d.routes.nodes.find((x) => x.id === id);
-    if (n?.kind === "upstream" && n.service_id && !d.routes.edges.some((e) => e.to === id || e.from === id)) gone.add(id);
+    if (n?.kind === "upstream" && n.service_id && id !== d.routes.entry && !d.routes.edges.some((e) => e.to === id || e.from === id)) gone.add(id);
   }
   if (gone.size) d.routes.nodes = d.routes.nodes.filter((n) => !gone.has(n.id));
 }
@@ -1971,6 +1975,14 @@ export function removeStep(site: ApiDomain, nodeId: string): ApiDomain {
       : undefined;
   if (usual && ins.length === 1) ins[0].to = usual.to;
   else d.routes.edges = d.routes.edges.filter((e) => e.to !== nodeId);
+  // The site's cable went to it: joined up the same way, or gone with it.
+  if (d.routes.entry === nodeId) {
+    if (usual) d.routes.entry = usual.to;
+    else {
+      delete d.routes.entry;
+      d.routes.unplugged = true;
+    }
+  }
   const after = outs.map((e) => e.to);
   d.routes.edges = d.routes.edges.filter((e) => e.from !== nodeId);
   d.routes.nodes = d.routes.nodes.filter((x) => x.id !== nodeId);
@@ -1998,6 +2010,8 @@ export function wire(site: ApiDomain, fromId: string, to: { nodeId: string } | {
     if (fromId !== lastFront(site)) return { error: "This step is in front of every route. Drag from the last step in front to add a route." };
     return wire(site, into.to, to);
   }
+  // The site's cable was removed: a new cable from the site is that cable again, to wherever it goes.
+  if (site.routes.unplugged && site.routes.nodes.find((n) => n.id === fromId)?.kind === "router") return rerouteSite(site, to);
   const d = clone(site);
   const from = d.routes.nodes.find((n) => n.id === fromId);
   if (!from || !forwards(from.kind)) return { error: "Cables leave the site or one of its steps." };
@@ -2005,11 +2019,6 @@ export function wire(site: ApiDomain, fromId: string, to: { nodeId: string } | {
   if ("nodeId" in to) {
     dest = d.routes.nodes.find((n) => n.id === to.nodeId);
     if (!dest || dest.kind === "router" || dest.id === fromId) return { error: "That step can’t take traffic." };
-    // The site's own cable into its first step in front, removed before: this puts it back.
-    if (from.kind === "router" && d.routes.unplugged && frontOf(d)[0] === dest.id) {
-      delete d.routes.unplugged;
-      return { site: d };
-    }
     // No loops: the destination must not lead back to the source.
     const reaches = (a: string, b: string, seen = new Set<string>()): boolean =>
       a === b || (!seen.has(a) && (seen.add(a), d.routes.edges.filter((e) => e.from === a).some((e) => reaches(e.to, b, seen))));
@@ -2025,7 +2034,6 @@ export function wire(site: ApiDomain, fromId: string, to: { nodeId: string } | {
   }
   // Two rules of a condition may well go to the same place; anything else has one cable there.
   if (from.kind !== "condition" && d.routes.edges.some((e) => e.from === fromId && e.to === dest!.id)) return { error: "That cable is already there." };
-  if (frontOf(d).includes(dest.id)) return { error: "That step is in front of every route already." };
   if (from.kind === "mirror" && offRouter(d, fromId) && !copyable(dest)) return { error: "A shadow copy goes to a service, an address or a local tunnel." };
   if (from.kind === "router") {
     // A site has one everyday route; matches and copies branch off beside it. A new everyday
@@ -2095,6 +2103,7 @@ export function wire(site: ApiDomain, fromId: string, to: { nodeId: string } | {
  * keeping its weight. What it led to before stays on the map, not connected.
  */
 export function reroute(site: ApiDomain, edgeId: string, to: { nodeId: string } | { target: Target }): { site: ApiDomain } | { error: string } {
+  if (edgeId === FRONT_CABLE) return rerouteSite(site, to);
   const d = clone(site);
   const e = d.routes.edges.find((x) => x.id === edgeId);
   if (!e) return { error: "That cable is gone." };
@@ -2116,7 +2125,6 @@ export function reroute(site: ApiDomain, edgeId: string, to: { nodeId: string } 
   }
   if (dest.id === e.to) return { site: d };
   if (d.routes.edges.some((x) => x !== e && x.from === e.from && x.to === dest!.id)) return { error: "That branch is already there." };
-  if (frontOf(d).includes(dest.id)) return { error: "That step is in front of every route already." };
   if (isCopyCable(d, e) && !copyable(dest)) return { error: "A shadow copy goes to a service, an address or a local tunnel." };
   const old = e.to;
   e.to = dest.id;
@@ -2176,8 +2184,8 @@ export const FRONT_CABLE = "@front";
 
 /** That cable as a route cable, for the cable panel: from the site to its first step in front. */
 export function frontCable(site: ApiDomain): ApiEdge | undefined {
-  const head = frontOf(site)[0];
-  return head && !site.routes.unplugged ? { id: FRONT_CABLE, from: FRONT_CABLE, to: head } : undefined;
+  const to = site.routes.entry ?? frontOf(site)[0];
+  return to && !site.routes.unplugged ? { id: FRONT_CABLE, from: FRONT_CABLE, to } : undefined;
 }
 
 /**
@@ -2187,8 +2195,33 @@ export function frontCable(site: ApiDomain): ApiEdge | undefined {
  */
 export function cutFront(site: ApiDomain): ApiDomain {
   const d = clone(site);
-  if (frontOf(d).length) d.routes.unplugged = true;
+  if (frontOf(d).length || d.routes.entry) d.routes.unplugged = true;
+  delete d.routes.entry;
   return d;
+}
+
+/**
+ * The far end of that cable dragged onto another step or end, like any cable: requests start
+ * there now (routes.entry). Every other step and cable stays where it is.
+ */
+function rerouteSite(site: ApiDomain, to: { nodeId: string } | { target: Target }): { site: ApiDomain } | { error: string } {
+  const d = clone(site);
+  let dest: ApiNode | undefined;
+  if ("nodeId" in to) {
+    dest = d.routes.nodes.find((n) => n.id === to.nodeId);
+    if (!dest || dest.kind === "router") return { error: "That step can’t take traffic." };
+  } else {
+    dest = d.routes.nodes.find((n) => isEnd(n.kind) && targetKeyOf(d, n) === to.target.key);
+    if (!dest) {
+      dest = endNode(to.target, 240, 0) ?? undefined;
+      if (!dest) return { error: "Only services and addresses can be connected here." };
+      d.routes.nodes.push(dest);
+    }
+  }
+  if (dest.id === frontOf(d)[0]) delete d.routes.entry;
+  else d.routes.entry = dest.id;
+  delete d.routes.unplugged;
+  return { site: d };
 }
 
 export function setEdgeWeight(site: ApiDomain, edgeId: string, weight: number): ApiDomain {

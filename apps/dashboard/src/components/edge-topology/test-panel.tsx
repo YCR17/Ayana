@@ -338,8 +338,8 @@ export function dryRun(site: ApiDomain, req: Req, services: ApiService[]): { edg
   // Every request passes the steps in front of the router first.
   const front = frontOf(site);
   // The site's cable into its first step in front was removed: nothing goes in.
-  if (front.length && site.routes.unplugged) steps.push({ word: "Not connected", detail: `no cable from ${site.host} to ${stepName(site, front[0], services)}: 502`, state: "stop" });
-  else follow(front[0] ?? router.id);
+  if ((front.length || site.routes.entry) && site.routes.unplugged) steps.push({ word: "Not connected", detail: `no cable from ${site.host}: 502`, state: "stop" });
+  else follow(site.routes.entry ?? front[0] ?? router.id);
   return { edges, steps };
 }
 
@@ -349,7 +349,7 @@ function realSteps(site: ApiDomain, r: TraceResult, services: ApiService[]): Ste
   if (r.blocked === "loop") steps.push({ word: "Loop", detail: "it came back to this edge: 508", state: "stop" });
   if (r.blocked !== "loop") {
     // The first step in front of the router has no cable into it: it is where requests start.
-    const head = site.routes.unplugged ? undefined : frontOf(site)[0];
+    const head = site.routes.unplugged ? undefined : (site.routes.entry ?? frontOf(site)[0]);
     if (head) steps.push({ word: stepName(site, head, services), detail: "every request starts here", state: "pass" });
     for (const id of r.edges) {
       const e = site.routes.edges.find((x) => x.id === id);

@@ -196,7 +196,7 @@ func (rt *Router) Swap(domains []config.Domain, services []config.Service) {
 		d.Routes.Nodes = append([]config.Node(nil), d.Routes.Nodes...)
 		d.Routes.Edges = append([]config.Edge(nil), d.Routes.Edges...)
 		d.GuardsAsSteps()
-		s := &site{d: d, unplugged: d.Routes.Unplugged && len(d.Routes.Front()) > 0}
+		s := &site{d: d, unplugged: d.Routes.Unplugged && (len(d.Routes.Front()) > 0 || d.Routes.Entry != "")}
 		s.root = compile(d.Routes, svc, specs, prep{
 			limiter: func(nodeID string, rps, burst int) *edgeguard.Limiter {
 				return rt.limiterFor(d.ID+"/"+nodeID, rps, burst)
@@ -344,6 +344,10 @@ func compile(g config.RouteGraph, svc map[string]config.Service, specs map[strin
 		}
 		from.out = append(from.out, &link{id: e.ID, to: to, weight: w, branch: e.Branch})
 	}
+	// The site's cable moved to another step or end: requests start there.
+	if n := nodes[g.Entry]; g.Entry != "" && n != nil {
+		return n
+	}
 	// Steps in front of the router come first: every request passes them.
 	if front := g.Front(); len(front) > 0 && nodes[front[0]] != nil {
 		return nodes[front[0]]
@@ -461,7 +465,9 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		rt.fail(x, http.StatusBadGateway, "site_not_connected")
 		return
 	}
-	if s.root == nil || len(s.root.out) == 0 {
+	// A site with no routes yet shows its placeholder; the site's cable straight to an end (a
+	// service, a redirect…) is a route of its own.
+	if s.root == nil || len(s.root.out) == 0 && !isEnd(s.root.cfg.Kind) {
 		rt.placeholder(x)
 		return
 	}

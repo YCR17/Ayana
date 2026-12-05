@@ -178,6 +178,20 @@ func TestSiteCableUnplugged(t *testing.T) {
 	if r := e.send(req{}); r.Status != 200 || r.From != "A" {
 		t.Fatalf("cabled again: %d from %q", r.Status, r.From)
 	}
+
+	// The site's cable moved to another end, like any cable: requests start there.
+	e.route([]config.Node{
+		{ID: "clean", Kind: config.NodeClean, Masking: &config.Masking{}},
+		e.up("a", "A"), e.up("b", "B"),
+	}, []config.Edge{cable("f1", "clean", "router"), cable("e1", "router", "a")})
+	d := e.site
+	d.Routes.Entry = "b"
+	if code, raw := e.apiCall("POST", "/v1/changeset", map[string]any{"summary": "e2e", "sites": []config.Domain{d}}); code != 200 {
+		t.Fatalf("save: %d %s", code, raw)
+	}
+	if r := e.send(req{}); r.Status != 200 || r.From != "B" {
+		t.Fatalf("the site's cable on B: %d from %q", r.Status, r.From)
+	}
 }
 
 func TestFirewallStep(t *testing.T) {

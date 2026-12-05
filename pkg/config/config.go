@@ -274,6 +274,9 @@ type RouteGraph struct {
 	// then go nowhere (502 site_not_connected); the steps and their cables stay as they are.
 	// Only means something while there are steps in front (Front).
 	Unplugged bool `json:"unplugged,omitempty"`
+	// Entry: where the site's cable goes when it was moved off its first step in front, to any
+	// other step or end. Empty: that first step (or the router when there is none).
+	Entry string `json:"entry,omitempty"`
 }
 
 type Node struct {
@@ -581,6 +584,16 @@ func (d *Domain) Defaults() {
 	}
 	if d.Sanitizer == nil {
 		d.Sanitizer = []SanitizerRule{}
+	}
+	// The site's cable went to a step that is gone: the cable went with it.
+	if e := d.Routes.Entry; e != "" {
+		found := false
+		for _, n := range d.Routes.Nodes {
+			found = found || n.ID == e && n.Kind != NodeRouter
+		}
+		if !found {
+			d.Routes.Entry, d.Routes.Unplugged = "", true
+		}
 	}
 	d.GuardsAsSteps()
 }

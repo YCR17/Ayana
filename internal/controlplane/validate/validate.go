@@ -561,6 +561,11 @@ func routes(g config.RouteGraph, serviceIDs map[string]bool) []Problem {
 	if routers != 1 {
 		add("routes.nodes", "needs exactly one router, found %d", routers)
 	}
+	if e := g.Entry; e != "" {
+		if n, ok := nodes[e]; !ok || n.Kind == config.NodeRouter || inner[e] {
+			add("routes.entry", "the site's cable goes to a step that is not on its routes")
+		}
+	}
 
 	// Steps straight off the router: a match there has one cable, a copy's one cable is the copy.
 	offRouter := map[string]bool{}

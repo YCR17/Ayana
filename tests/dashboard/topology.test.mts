@@ -12,6 +12,7 @@ import {
   addStep,
   cutFront,
   findStep,
+  FRONT_CABLE,
   frontCable,
   frontOf,
   guardsAsSteps,
@@ -328,6 +329,20 @@ test("cutting the cable from the site to its first step in front cuts that cable
   const back = ok(wire(out, "router", { nodeId: one.nodeId }));
   assert.ok(!back.routes.unplugged);
   assert.deepEqual(cables(back), cables(two.site));
+  // Its far end dragged onto another step, like any cable: only where it goes changes.
+  const moved = ok(reroute(back, FRONT_CABLE, { nodeId: two.nodeId }));
+  assert.equal(moved.routes.entry, two.nodeId);
+  assert.deepEqual(cables(moved), cables(two.site));
+  assert.equal(frontCable(moved)?.to, two.nodeId);
+  // and back onto the first step: as it was.
+  assert.equal(ok(reroute(moved, FRONT_CABLE, { nodeId: one.nodeId })).routes.entry, undefined);
+});
+
+test("a cable into a step in front of the site is a cable like any other", () => {
+  const s = site([up("a", "svc-a"), { id: "c", kind: "clean" } as any], [{ id: "e1", from: "router", to: "a" }]);
+  const one = addStep(s, "firewall") as any;
+  const out = ok(wire(one.site, "c", { nodeId: one.nodeId }));
+  assert.ok(cables(out).includes(`c>${one.nodeId}`));
 });
 
 /* ---------------- what lights up ---------------- */
