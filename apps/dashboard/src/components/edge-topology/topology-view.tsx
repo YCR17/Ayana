@@ -103,7 +103,7 @@ import { TestPanel, ThroughCable } from "./test-panel";
 import { downloadPng, downloadSvg, mapSvg } from "./export";
 import { loadLayout, saveLayout, type RouteTemplate, type TopoBlock, type TopoGroup, type TopoLayout, type TopoNote, type TopoPort } from "@/lib/topo-layout";
 import { useSystem } from "@/lib/system";
-import { CablePanel, CheckPanel, familyTone, StepGrid, StepPanel, type Slot } from "./panels";
+import { CablePanel, CheckPanel, familyTone, nodeName, StepGrid, StepPanel, type Slot } from "./panels";
 
 /** Where a popup hangs: a node on the map (it follows drags), or the point a cable was clicked. */
 type Anchor = string | { x: number; y: number };
@@ -114,6 +114,7 @@ type Selected =
   | { kind: "step"; site: string; node: string; at: Anchor }
   | { kind: "draft"; id: string; at: Anchor }
   | { kind: "cable"; site: string; edge: string; at: Anchor }
+  | { kind: "wire"; block: string; wire: string; at: Anchor }
   | { kind: "check"; site: string; slot: Slot; at: Anchor }
   | { kind: "test"; site: string; at: Anchor }
   | null;
@@ -604,8 +605,15 @@ function Inner() {
           sourceHandle: w.fromHandle ?? undefined,
           targetHandle: w.toHandle ?? undefined,
           type: "topo",
-          reconnectable: false,
-          data: { rps: 0, err: 0, idle: true, label: "design", blockWire: { block: b.id, wire: w.id } },
+          reconnectable: readOnly ? false : "target",
+          data: {
+            rps: 0,
+            err: 0,
+            idle: true,
+            label: "design",
+            hot: selected?.kind === "wire" && selected.block === b.id && selected.wire === w.id,
+            blockWire: { block: b.id, wire: w.id },
+          },
         });
       }
     }
@@ -633,7 +641,7 @@ function Inner() {
       out.push({ ...e, source: s ?? e.source, target: t ?? e.target, sourceHandle: s ? "fold:out" : e.sourceHandle, targetHandle: t ? "fold:in" : e.targetHandle, reconnectable: s || t ? false : e.reconnectable });
     }
     return out;
-  }, [edges, blocks, mapNodes]);
+  }, [edges, blocks, mapNodes, readOnly, selected]);
 
   // Fit once the edge has answered, and again when the set of things on screen changes.
   const shape = `${state.sites.length}:${q}:${tag}`;
@@ -922,17 +930,18 @@ function Inner() {
    * (way in) or sends them on (way out), its dot inside sends to the steps within (way in) or
    * takes them (way out). A cable from a port's dot replaces the one it had, like any step's.
    */
-  const wirePort = (c: Connection): boolean => {
+  // undefined: not a cable to or from a port; true: made; false: refused (said why).
+  const wirePort = (c: Connection, bs: TopoBlock[] = blocks): boolean | undefined => {
     const end = (canvas: string, handle?: string | null) => {
       if (!canvas.startsWith("block:") || !handle) return null;
-      const b = blocks.find((x) => `block:${x.id}` === canvas);
+      const b = bs.find((x) => `block:${x.id}` === canvas);
       const [dir, slot] = handle.split(":");
       return b && (dir === "in" || dir === "out") ? { b, dir: dir as "in" | "out", slot } : null;
     };
     const s = end(c.source!, c.sourceHandle);
     const t = end(c.target!, c.targetHandle);
-    if (!s && !t) return false;
-    if (s && t && s.b.id === t.b.id) return void flash("A block's way in and way out meet through the steps inside it."), true;
+    if (!s && !t) return undefined;
+    if (s && t && s.b.id === t.b.id) return void flash("A block's way in and way out meet through the steps inside it."), false;
     // The one site whose routes the cable is part of.
     const other = s ? c.target! : c.source!;
     const otherSite = other.startsWith("in:") || other.startsWith("site:") || other.startsWith("t:local:") ? routeEnd(other, state.sites)?.site : undefined;
@@ -942,9 +951,9 @@ function Inner() {
     // Nothing tells which site yet (loose steps inside, no cable from outside): a design cable,
     // kept with the block until it is cabled to a site.
     if (!siteId) return designWire(c, (s ?? t)!.b), true;
-    if ([...known, otherSite].some((x) => x && x !== siteId)) return void flash("A block's ports belong to one site. Cable steps of that site to it."), true;
+    if ([...known, otherSite].some((x) => x && x !== siteId)) return void flash("A block's ports belong to one site. Cable steps of that site to it."), false;
     let site = siteOf(siteId);
-    if (!site) return true;
+    if (!site) return false;
     // The port steps the cable needs, made when missing.
     const made: { b: TopoBlock; dir: "in" | "out"; slot: string; node: string }[] = [];
     const nodeOf = (p: { b: TopoBlock; dir: "in" | "out"; slot: string }) => {
@@ -996,11 +1005,11 @@ function Inner() {
         if (!("error" in r)) site = r.site;
       }
     const from = fromOf(c.source!, c.sourceHandle);
-    if (!from) return true;
+    if (!from) return false;
     const to = toOf(c.target!, c.targetHandle);
-    if (!to) return void flash("A block's ports belong to one site. Cable steps of that site to it."), true;
+    if (!to) return void flash("A block's ports belong to one site. Cable steps of that site to it."), false;
     const res = wire(site, from, to, s ? null : c.sourceHandle);
-    if ("error" in res) return void flash(res.error), true;
+    if ("error" in res) return void flash(res.error), false;
     remember();
     for (const a of adopted) joined(a.dr, res.site, a.nodeId);
     setBlocks((bs) =>
@@ -1040,50 +1049,82 @@ function Inner() {
     );
   };
 
-  /** A cable drawn on the map: from a site, one of its steps or a loose step, to a step or a target. */
-  const onConnect = (c: Connection) => {
-    if (!c.source || !c.target) return;
-    if (wirePort(c)) return;
+  /**
+   * A cable drawn on the map: from a site, one of its steps or a loose step, to a step or a target.
+   * True when it was made. `bs`: the group blocks as they are (one cable moved out of them).
+   */
+  const onConnect = (c: Connection, bs: TopoBlock[] = blocks): boolean => {
+    if (!c.source || !c.target) return false;
+    const viaPort = wirePort(c, bs);
+    if (viaPort !== undefined) return viaPort;
     const dest = destOf(c.target);
-    if (!dest) return;
+    if (!dest) return false;
 
     // Out of a loose step: only to shared services and addresses, kept until the step joins a site.
     if (c.source.startsWith("draft:")) {
       const dr = drafts.find((x) => x.id === c.source!.slice(6));
-      if (!dr) return;
+      if (!dr) return false;
       // Two loose steps in the same group block: a design cable, kept with the block.
-      const box = blocks.find((b) => b.members.includes(c.source!));
-      if (box && c.target.startsWith("draft:") && box.members.includes(c.target)) return designWire(c, box);
+      const box = bs.find((b) => b.members.includes(c.source!));
+      if (box && c.target.startsWith("draft:") && box.members.includes(c.target)) return designWire(c, box), true;
       if (!("target" in dest.to) || (dest.to.target.kind !== "service" && dest.to.target.kind !== "address" && dest.to.target.kind !== "tunnel"))
-        return flash("A loose step can send to a service, an address or a tunnel. Connect a site to it first to wire it to other steps.");
+        return flash("A loose step can send to a service, an address or a tunnel. Connect a site to it first to wire it to other steps."), false;
       const key = dest.to.target.key;
       remember();
       if (!manyOut(dr.kind) && dr.outs.length) setDrafts((ds) => ds.map((x) => (x.id === dr.id ? { ...x, outs: [key] } : x)));
       else if (!dr.outs.includes(key)) setDrafts((ds) => ds.map((x) => (x.id === dr.id ? { ...x, outs: [...x.outs, key] } : x)));
-      return;
+      return true;
     }
 
     const from = routeEnd(c.source, state.sites);
     const site = from && siteOf(from.site);
-    if (!from || !site) return;
-    if (dest.site && dest.site !== from.site) return flash("Steps belong to one site. Connect to a shared service instead.");
+    if (!from || !site) return false;
+    if (dest.site && dest.site !== from.site) return flash("Steps belong to one site. Connect to a shared service instead."), false;
     // A copy or a match further along has two handles: which one the cable was drawn from.
     const handle = (c.sourceHandle as WayHandle | null) ?? null;
     if (dest.draft) {
       const a = adoptDraft(site, dest.draft, targets);
       const res = wire(a.site, from.node, { nodeId: a.nodeId }, handle);
-      if ("error" in res) return flash(res.error); // the step stays loose
+      if ("error" in res) return flash(res.error), false; // the step stays loose
       joined(dest.draft, res.site, a.nodeId);
-      return stage(res.site, `${site.host}: connected ${stepWord[dest.draft.kind]}`);
+      stage(res.site, `${site.host}: connected ${stepWord[dest.draft.kind]}`);
+      return true;
     }
     const res = wire(site, from.node, dest.to, handle);
-    if ("error" in res) return flash(res.error);
+    if ("error" in res) return flash(res.error), false;
     stage(res.site, "target" in dest.to ? `${site.host} → ${dest.to.target.label}` : `${site.host}: new cable`);
+    return true;
+  };
+
+  /** A cable kept with a group block (it belongs to no site yet) taken away. */
+  const dropBlockWire = (block: string, wire: string) =>
+    setBlocks((bs) => bs.map((b) => (b.id === block ? { ...b, wires: (b.wires ?? []).filter((x) => x.id !== wire) } : b)));
+
+  /**
+   * The far end of a cable kept with a group block dragged onto something else. Inside the same
+   * block it just goes there; beyond it, it is drawn again from the same dot (and so may join a
+   * site), and the old one goes only when the new one was made.
+   */
+  const moveBlockWire = (bw: { block: string; wire: string }, c: Connection) => {
+    const b = blocks.find((x) => x.id === bw.block);
+    const w = b?.wires?.find((x) => x.id === bw.wire);
+    if (!b || !w || !c.target) return;
+    const toHandle = c.targetHandle ?? null;
+    if (c.target === w.to && toHandle === (w.toHandle ?? null)) return;
+    if (c.target === w.from) return;
+    if (b.members.includes(c.target) || c.target === `block:${b.id}`) {
+      remember();
+      setBlocks((bs) => bs.map((x) => (x.id !== b.id ? x : { ...x, wires: (x.wires ?? []).map((y) => (y.id === w.id ? { ...y, to: c.target!, toHandle } : y)) })));
+      return;
+    }
+    const without = blocks.map((x) => (x.id === b.id ? { ...x, wires: (x.wires ?? []).filter((y) => y.id !== w.id) } : x));
+    if (onConnect({ source: w.from, sourceHandle: w.fromHandle ?? null, target: c.target, targetHandle: toHandle }, without)) dropBlockWire(b.id, w.id);
   };
 
   /** The far end of a cable dragged onto something else: abc-1 → abc-2, or onto a loose step. */
   const onReconnect = (old: Edge, c: Connection) => {
     const d = (old as TopoEdge).data;
+    if (d?.blockWire) return moveBlockWire(d.blockWire, c);
     if (!d?.siteId || !d.edgeId || !c.target) return;
     const site = siteOf(d.siteId);
     const dest = destOf(c.target);
@@ -1761,10 +1802,25 @@ function Inner() {
   const selCable =
     sel?.kind === "cable" && ownerSite ? (sel.edge === FRONT_CABLE ? frontCable(ownerSite) : ownerSite.routes.edges.find((e) => e.id === sel.edge)) : undefined;
   const selDraft = sel?.kind === "draft" ? drafts.find((x) => x.id === sel.id) : undefined;
+  const selWire = sel?.kind === "wire" ? blocks.find((b) => b.id === sel.block)?.wires?.find((w) => w.id === sel.wire) : undefined;
+  /** One end of a cable kept with a group block: a port of the block, or a loose step in it. */
+  const wireEnd = (canvas: string, handle?: string | null) => {
+    if (canvas.startsWith("block:")) {
+      const b = blocks.find((x) => `block:${x.id}` === canvas);
+      const [dir, slot] = (handle ?? "").split(":");
+      const ps = b ? (dir === "in" ? portsOf(b).ins : portsOf(b).outs) : [];
+      const i = ps.findIndex((p) => p.id === slot);
+      return ps[i]?.name || `${dir}${ps.length > 1 ? ` ${i + 1}` : ""}`;
+    }
+    const dr = canvas.startsWith("draft:") ? drafts.find((x) => x.id === canvas.slice(6)) : undefined;
+    if (!dr) return canvas;
+    const n = draftNode(dr);
+    return nodeName({ ...looseSite, routes: { nodes: [n], edges: [] } }, n.id, state.services);
+  };
   const backToSite = (id: string) => setSelected({ kind: "site", id, at: `site:${id}` });
 
   // The selected thing's details, shown in a popup that is itself a node on the map.
-  const popupKey = sel ? `${sel.kind}:${"id" in sel ? sel.id : ""}${"key" in sel ? sel.key : ""}${"node" in sel ? sel.node : ""}${"edge" in sel ? sel.edge : ""}${"slot" in sel ? sel.slot : ""}` : "";
+  const popupKey = sel ? `${sel.kind}:${"id" in sel ? sel.id : ""}${"key" in sel ? sel.key : ""}${"node" in sel ? sel.node : ""}${"edge" in sel ? sel.edge : ""}${"slot" in sel ? sel.slot : ""}${"wire" in sel ? sel.wire : ""}` : "";
   const testSite = sel?.kind === "test" ? siteOf(sel.site) : undefined;
   const popupContent: React.ReactNode =
     testSite ? (
@@ -1858,6 +1914,22 @@ function Inner() {
         onBack={() => backToSite(ownerSite.id)}
       />
       {!preview && !pending[ownerSite.id] && selCable.id !== FRONT_CABLE && <ThroughCable key={`thru:${ownerSite.id}:${selCable.id}`} siteId={ownerSite.id} edgeId={selCable.id} onTrail={showTrail} />}
+      </div>
+    ) : sel?.kind === "wire" && selWire ? (
+      <div className="flex flex-col gap-6">
+        <div>
+          <p className="label">Cable</p>
+          <h2 className="display mt-1 text-[20px] leading-snug break-all">
+            {wireEnd(selWire.from, selWire.fromHandle)}
+            <span className="text-faint"> → </span>
+            {wireEnd(selWire.to, selWire.toHandle)}
+          </h2>
+        </div>
+        {!readOnly && (
+          <button type="button" className="btn btn--danger self-start" onClick={() => (remember(), dropBlockWire(sel.block, sel.wire), setSelected(null))}>
+            <Unplug size={15} /> Remove cable
+          </button>
+        )}
       </div>
     ) : null;
 
@@ -2061,6 +2133,9 @@ function Inner() {
               const d = edge.data;
               if (d?.draftId) {
                 setSelected({ kind: "draft", id: d.draftId, at: `draft:${d.draftId}` });
+                setFocus(null);
+              } else if (d?.blockWire) {
+                setSelected({ kind: "wire", ...d.blockWire, at: screenToFlowPosition({ x: e.clientX, y: e.clientY }) });
                 setFocus(null);
               } else if (edge.id.startsWith("v:") && d?.siteId) {
                 setSelected({ kind: "site", id: d.siteId, at: `site:${d.siteId}` });
@@ -2305,6 +2380,7 @@ function Inner() {
             onOpenEdge={(edge) => {
               const d = edge.data;
               if (d?.draftId) setSelected({ kind: "draft", id: d.draftId, at: `draft:${d.draftId}` });
+              else if (d?.blockWire) setSelected({ kind: "wire", ...d.blockWire, at: menu.flow });
               else if (d?.siteId && d.edgeId) {
                 setSelected({ kind: "cable", site: d.siteId, edge: d.edgeId, at: menu.flow });
                 setFocus(`x:${d.siteId}:${d.edgeId}`);
@@ -2325,9 +2401,8 @@ function Inner() {
             onRemoveEdge={(edge) => {
               const d = edge.data;
               if (d?.blockWire) {
-                const { block, wire: w } = d.blockWire;
                 remember();
-                setBlocks((bs) => bs.map((b) => (b.id === block ? { ...b, wires: (b.wires ?? []).filter((x) => x.id !== w) } : b)));
+                dropBlockWire(d.blockWire.block, d.blockWire.wire);
               } else if (d?.draftId && d.draftKey) {
                 remember();
                 setDrafts((ds) => ds.map((x) => (x.id === d.draftId ? { ...x, outs: x.outs.filter((k) => k !== d.draftKey) } : x)));
