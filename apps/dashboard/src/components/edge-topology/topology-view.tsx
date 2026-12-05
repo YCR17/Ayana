@@ -839,6 +839,11 @@ function Inner() {
       return n;
     });
     setDrafts((ds) => ds.filter((x) => x.id !== dr.id));
+    // It stays in the group block (and the group) it was in, under its new name on the map.
+    const was = `draft:${dr.id}`;
+    const swap = (ms: string[]) => ms.map((m) => (m === was ? keyNow : m));
+    setBlocks((bs) => (bs.some((b) => b.members.includes(was)) ? bs.map((b) => ({ ...b, members: swap(b.members) })) : bs));
+    setGroups((gs) => (gs.some((g) => g.members.includes(was)) ? gs.map((g) => ({ ...g, members: swap(g.members) })) : gs));
   };
 
   /** A cable drawn on the map: from a site, one of its steps or a loose step, to a step or a target. */
