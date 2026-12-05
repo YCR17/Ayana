@@ -270,6 +270,10 @@ const (
 type RouteGraph struct {
 	Nodes []Node `json:"nodes"`
 	Edges []Edge `json:"edges"`
+	// Unplugged: the cable from the site into its first step in front was removed. Requests
+	// then go nowhere (502 site_not_connected); the steps and their cables stay as they are.
+	// Only means something while there are steps in front (Front).
+	Unplugged bool `json:"unplugged,omitempty"`
 }
 
 type Node struct {

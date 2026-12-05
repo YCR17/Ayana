@@ -12,6 +12,7 @@ import {
   addStep,
   cutFront,
   findStep,
+  frontCable,
   frontOf,
   guardsAsSteps,
   moveRule,
@@ -314,15 +315,19 @@ test("site-wide checks go in front of the router, in a line, and every request p
   assert.deepEqual(frontOf(guardsAsSteps(moved)), ["guard-limit", "guard-firewall"], "twice changes nothing");
 });
 
-test("cutting the cable from the site to its first step in front: that step stays, not connected", () => {
+test("cutting the cable from the site to its first step in front cuts that cable only", () => {
   const s = site([up("a", "svc-a")], [{ id: "e1", from: "router", to: "a" }]);
   const one = addStep(s, "limit") as any;
   const two = addStep(one.site, "firewall") as any;
   const out = cutFront(two.site);
-  assert.deepEqual(frontOf(out), [two.nodeId], "the next step is now first");
-  assert.ok(findStep(out, one.nodeId), "the step is not removed");
-  assert.ok(!cables(out).some((c) => c.startsWith(`${one.nodeId}>`)), "and has no cable on");
-  assert.deepEqual(frontOf(cutFront(out)), [], "cut again: nothing in front");
+  assert.equal(out.routes.unplugged, true);
+  assert.deepEqual(cables(out), cables(two.site), "every other cable stays");
+  assert.deepEqual(frontOf(out), [one.nodeId, two.nodeId], "no step moves up to take its place");
+  assert.equal(frontCable(out), undefined, "the cable is gone from the map");
+  // A cable from the site to that step puts it back.
+  const back = ok(wire(out, "router", { nodeId: one.nodeId }));
+  assert.ok(!back.routes.unplugged);
+  assert.deepEqual(cables(back), cables(two.site));
 });
 
 /* ---------------- what lights up ---------------- */

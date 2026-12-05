@@ -114,6 +114,8 @@ func (t *table) lookup(host string) *site {
 type site struct {
 	d    config.Domain
 	root *node // where requests start: the first step in front of the router, or the router
+	// unplugged: the site's cable into its first step in front was removed (502 for all)
+	unplugged bool
 }
 
 type node struct {
@@ -194,7 +196,7 @@ func (rt *Router) Swap(domains []config.Domain, services []config.Service) {
 		d.Routes.Nodes = append([]config.Node(nil), d.Routes.Nodes...)
 		d.Routes.Edges = append([]config.Edge(nil), d.Routes.Edges...)
 		d.GuardsAsSteps()
-		s := &site{d: d}
+		s := &site{d: d, unplugged: d.Routes.Unplugged && len(d.Routes.Front()) > 0}
 		s.root = compile(d.Routes, svc, specs, prep{
 			limiter: func(nodeID string, rps, burst int) *edgeguard.Limiter {
 				return rt.limiterFor(d.ID+"/"+nodeID, rps, burst)
@@ -454,6 +456,11 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		x.body = b
 	}
 
+	// The site's cable into its first step in front was removed: nothing goes in.
+	if s.unplugged {
+		rt.fail(x, http.StatusBadGateway, "site_not_connected")
+		return
+	}
 	if s.root == nil || len(s.root.out) == 0 {
 		rt.placeholder(x)
 		return

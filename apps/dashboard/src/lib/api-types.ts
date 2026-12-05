@@ -224,7 +224,11 @@ export interface ApiDomain {
   aliases: string[];
   cert: ApiCert;
   pipeline: ApiPipeline;
-  routes: { nodes: ApiNode[]; edges: ApiEdge[] };
+  /**
+   * unplugged: the cable from the site into its first step in front was removed; requests go
+   * nowhere (502 site_not_connected) and the steps keep their cables (pkg/config RouteGraph).
+   */
+  routes: { nodes: ApiNode[]; edges: ApiEdge[]; unplugged?: boolean };
   placeholder: { kind: "soon" | "404" | "redirect"; url?: string };
   response_sanitizer: ApiSanitizerRule[];
   version: number;

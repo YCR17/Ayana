@@ -682,7 +682,7 @@ function layoutInner(state: ApiEdgeState, opts: Parameters<typeof layout>[1]): {
       const live = guess ? undefined : opts.edgeStats?.[s.id];
       const onTrail = opts.trail?.site === s.id ? new Set(opts.trail.edges.slice(0, opts.trail.upto ?? opts.trail.edges.length)) : null;
       // Into the first step in front: from the site card, carrying all of the site's traffic.
-      if (front.length) {
+      if (front.length && !s.routes.unplugged) {
         const head = `in:${s.id}:${front[0]}`;
         const on = !!onTrail || (fp ? fp.canvas.has(head) : opts.focus === `site:${s.id}`);
         edges.push({
@@ -917,7 +917,9 @@ export function focusPath(sites: ApiDomain[], focus: string | null | undefined):
 /** What is wrong with a step, worth saying on the map itself. */
 function stepWarning(site: ApiDomain, n: ApiNode): string | undefined {
   const outs = site.routes.edges.filter((e) => e.from === n.id);
-  if (n.kind !== "router" && !site.routes.edges.some((e) => e.to === n.id) && !frontOf(site).includes(n.id)) return "not connected: draw a cable to it";
+  const front = frontOf(site);
+  if (n.kind !== "router" && !site.routes.edges.some((e) => e.to === n.id) && (!front.includes(n.id) || (site.routes.unplugged && front[0] === n.id)))
+    return site.routes.unplugged && front[0] === n.id ? "not connected: draw a cable from the site to it" : "not connected: draw a cable to it";
   if (n.kind === "maintenance") return outs.length ? undefined : "everyone sees the page";
   // A copy or a match further along needs both of its cables.
   if (twoWay(site, n) && outs.length) {
@@ -2003,6 +2005,11 @@ export function wire(site: ApiDomain, fromId: string, to: { nodeId: string } | {
   if ("nodeId" in to) {
     dest = d.routes.nodes.find((n) => n.id === to.nodeId);
     if (!dest || dest.kind === "router" || dest.id === fromId) return { error: "That step can’t take traffic." };
+    // The site's own cable into its first step in front, removed before: this puts it back.
+    if (from.kind === "router" && d.routes.unplugged && frontOf(d)[0] === dest.id) {
+      delete d.routes.unplugged;
+      return { site: d };
+    }
     // No loops: the destination must not lead back to the source.
     const reaches = (a: string, b: string, seen = new Set<string>()): boolean =>
       a === b || (!seen.has(a) && (seen.add(a), d.routes.edges.filter((e) => e.from === a).some((e) => reaches(e.to, b, seen))));
@@ -2164,25 +2171,23 @@ export function unwire(site: ApiDomain, edgeId: string): ApiDomain {
   return d;
 }
 
-/**
- * Cut the cable from the site card to its first step in front: that step leaves the way every
- * request takes (its cable on is removed), and stays on the map, not connected, like any step
- * whose cable was cut. The step after it, if any, is now the first in front.
- */
 /** The id the map gives the cable from a site card to its first step in front. */
 export const FRONT_CABLE = "@front";
 
 /** That cable as a route cable, for the cable panel: from the site to its first step in front. */
 export function frontCable(site: ApiDomain): ApiEdge | undefined {
   const head = frontOf(site)[0];
-  return head ? { id: FRONT_CABLE, from: FRONT_CABLE, to: head } : undefined;
+  return head && !site.routes.unplugged ? { id: FRONT_CABLE, from: FRONT_CABLE, to: head } : undefined;
 }
 
+/**
+ * Cut the cable from the site card to its first step in front, and nothing else: every step
+ * and every other cable stays where it is. Until a cable goes from the site to that step
+ * again, requests to the site go nowhere (502 site_not_connected).
+ */
 export function cutFront(site: ApiDomain): ApiDomain {
-  const head = frontOf(site)[0];
-  if (!head) return clone(site);
   const d = clone(site);
-  d.routes.edges = d.routes.edges.filter((e) => e.from !== head);
+  if (frontOf(d).length) d.routes.unplugged = true;
   return d;
 }
 

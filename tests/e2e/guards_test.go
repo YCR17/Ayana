@@ -145,6 +145,41 @@ func TestStepsInFrontOfTheRouter(t *testing.T) {
 	}
 }
 
+// The cable from the site into its first step in front, removed: nothing goes in, and the
+// steps and their cables stay as they were. Cabled again, everything works as before.
+func TestSiteCableUnplugged(t *testing.T) {
+	e := newEdge(t)
+	e.route([]config.Node{
+		{ID: "clean", Kind: config.NodeClean, Masking: &config.Masking{}},
+		{ID: "lim", Kind: config.NodeLimit, LimitRPS: 100, LimitBurst: 100},
+		e.up("a", "A"),
+	}, []config.Edge{cable("f1", "clean", "lim"), cable("f2", "lim", "router"), cable("e1", "router", "a")})
+	if r := e.send(req{}); r.Status != 200 || r.From != "A" {
+		t.Fatalf("plugged in: %d from %q", r.Status, r.From)
+	}
+
+	plug := func(off bool) {
+		t.Helper()
+		d := e.site
+		d.Routes.Unplugged = off
+		if code, raw := e.apiCall("POST", "/v1/changeset", map[string]any{"summary": "e2e", "sites": []config.Domain{d}}); code != 200 {
+			t.Fatalf("save: %d %s", code, raw)
+		}
+		e.site = d
+	}
+	plug(true)
+	if r := e.send(req{}); r.Status != 502 || !strings.Contains(r.Body, "site_not_connected") || len(r.Got) != 0 {
+		t.Fatalf("unplugged: %d %q, %d reached a backend", r.Status, r.Body, len(r.Got))
+	}
+	if f := e.site.Routes.Front(); strings.Join(f, ">") != "clean>lim" {
+		t.Fatalf("the steps in front stay as they were: %v", f)
+	}
+	plug(false)
+	if r := e.send(req{}); r.Status != 200 || r.From != "A" {
+		t.Fatalf("cabled again: %d from %q", r.Status, r.From)
+	}
+}
+
 func TestFirewallStep(t *testing.T) {
 	e := newEdge(t)
 	sqli := "/products?id=" + url.QueryEscape("1' OR '1'='1")
