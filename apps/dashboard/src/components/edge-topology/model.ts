@@ -2004,11 +2004,18 @@ export function removeStep(site: ApiDomain, nodeId: string): ApiDomain {
  *   what the old one led to stays on the map, not connected
  */
 export function wire(site: ApiDomain, fromId: string, to: { nodeId: string } | { target: Target }, handle?: string | null): { site: ApiDomain } | { error: string } {
-  // From the step that hands requests to the router: a cable out of the router.
+  // From the step that hands requests on to the site's routes (its cables to them are drawn
+  // from it): like any one-way step, the new cable takes the old ones' place. The site's cable
+  // stays where it goes; what the old cables led to stays on the map, not connected.
   const into = site.routes.edges.find((e) => e.from === fromId && site.routes.nodes.find((n) => n.id === e.to)?.kind === "router");
   if (into) {
-    if (fromId !== lastFront(site)) return { error: "This step is in front of every route. Drag from the last step in front to add a route." };
-    return wire(site, into.to, to);
+    const d = clone(site);
+    const head = frontOf(d)[0];
+    if (!d.routes.unplugged && !d.routes.entry && head) d.routes.entry = head;
+    const old = d.routes.edges.filter((e) => e.from === into.to).map((e) => e.to);
+    d.routes.edges = d.routes.edges.filter((e) => e.id !== into.id && e.from !== into.to);
+    dropUnusedServiceEnds(d, old);
+    return wire(d, fromId, to, handle);
   }
   // The site's cable was removed: a new cable from the site is that cable again, to wherever it goes.
   if (site.routes.unplugged && site.routes.nodes.find((n) => n.id === fromId)?.kind === "router") return rerouteSite(site, to);

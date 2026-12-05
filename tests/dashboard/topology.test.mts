@@ -338,6 +338,17 @@ test("cutting the cable from the site to its first step in front cuts that cable
   assert.equal(ok(reroute(moved, FRONT_CABLE, { nodeId: one.nodeId })).routes.entry, undefined);
 });
 
+test("a cable from the last step in front goes from that step, not from the site", () => {
+  const s = site([up("a", "svc-a"), { id: "h", kind: "headers" } as any], [{ id: "e1", from: "router", to: "a" }]);
+  const one = addStep(s, "clean") as any;
+  const two = addStep(one.site, "firewall") as any;
+  const out = ok(wire(two.site, two.nodeId, { nodeId: "h" }));
+  assert.ok(cables(out).includes(`${two.nodeId}>h`), "the cable leaves the firewall");
+  assert.ok(!cables(out).some((c) => c.startsWith("router>")), "the site gets no new cable");
+  assert.equal(frontCable(out)?.to, one.nodeId, "the site's cable stays on the first step");
+  assert.ok(cables(out).includes(`${one.nodeId}>${two.nodeId}`));
+});
+
 test("a cable into a step in front of the site is a cable like any other", () => {
   const s = site([up("a", "svc-a"), { id: "c", kind: "clean" } as any], [{ id: "e1", from: "router", to: "a" }]);
   const one = addStep(s, "firewall") as any;
