@@ -10,6 +10,13 @@ import { FormSection, FormSummary } from "@/components/ui/form-section";
 import { BasicFields, ConnectionFields, emptyService, HealthFields, MetaFields, validateService, type ServiceDraft } from "@/components/services/service-fields";
 
 export default function NewServicePage() {
+  // Next keeps this page alive (hidden) after you leave it; a new key after each service added
+  // means the next visit starts empty instead of showing the last one (and its test result).
+  const [round, setRound] = useState(0);
+  return <NewServiceForm key={round} onAdded={() => setRound((r) => r + 1)} />;
+}
+
+function NewServiceForm({ onAdded }: { onAdded: () => void }) {
   const router = useRouter();
   const items = useServices((s) => s.items);
   const add = useServices((s) => s.add);
@@ -37,7 +44,10 @@ export default function NewServicePage() {
           return;
         }
         add({ ...d, url: normalizeUrl(d.url), host_header: d.host_header || undefined })
-          .then(() => router.push("/services"))
+          .then(() => {
+            router.push("/services");
+            onAdded();
+          })
           .catch((err: ApiError) => {
             setErrors(Object.fromEntries((err.problems ?? []).map((p) => [p.path, p.message])));
             setSubmitErr(err.message);

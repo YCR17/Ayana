@@ -111,7 +111,8 @@ function CopyLine({ value, label }: { value: string; label?: string }) {
   );
 }
 
-export function NewSiteForm() {
+/** `onAdded` runs once the site exists, so the page can start a fresh form for next time. */
+export function NewSiteForm({ onAdded }: { onAdded?: () => void } = {}) {
   const router = useRouter();
   const add = useAddedDomains((s) => s.add);
   const taken = useAddedDomains((s) => s.items).map((d) => d.host);
@@ -230,6 +231,7 @@ export function NewSiteForm() {
       rateLimit: rateOn ? (d.rateLimit ?? 100) : undefined,
     });
     router.push("/sites");
+    onAdded?.();
   };
 
   /** The route graph for what the form says: nothing yet, one target, or a weighted split. */
@@ -292,6 +294,7 @@ export function NewSiteForm() {
       const created = await api.post<ApiDomain>("/v1/domains", body);
       await useEdgeData.getState().refresh();
       router.push(`/sites/${created.id}`);
+      onAdded?.();
     } catch (e) {
       const err = e as ApiError;
       setSubmitErr(err.problems?.length ? err.problems.map((p) => `${p.path}: ${p.message}`).join(" · ") : err.message);
