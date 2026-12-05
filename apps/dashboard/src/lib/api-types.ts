@@ -2,7 +2,29 @@
 
 import type { PipelineConfig } from "./types";
 
-export type ApiNodeKind = "router" | "splitter" | "match" | "upstream" | "mirror" | "mock" | "chaos" | "redirect" | "tunnel";
+export type ApiNodeKind =
+  | "router"
+  | "splitter"
+  | "match"
+  | "upstream"
+  | "mirror"
+  | "mock"
+  | "chaos"
+  | "redirect"
+  | "tunnel"
+  | "rewrite"
+  | "headers"
+  | "failover"
+  | "balance"
+  | "retry"
+  | "limit"
+  | "login"
+  | "cache"
+  | "maintenance"
+  | "waitroom";
+
+/** What a match step compares (pkg/config Match*). Missing is a header or cookie. */
+export type MatchOn = "header" | "path" | "method" | "query" | "ip" | "country" | "schedule";
 
 export interface ApiNode {
   id: string;
@@ -11,8 +33,32 @@ export interface ApiNode {
   address?: string;
   drain_timeout_sec?: number;
   circuit_breaker?: { error_threshold_pct: number; cooldown_sec: number };
+  match_on?: MatchOn;
   header?: string;
   value?: string;
+  days?: number[];
+  time_from?: string;
+  time_to?: string;
+  tz?: string;
+  strip_prefix?: string;
+  add_prefix?: string;
+  set_request_headers?: Record<string, string>;
+  remove_request_headers?: string[];
+  set_response_headers?: Record<string, string>;
+  remove_response_headers?: string[];
+  balance?: "round_robin" | "least_conn" | "sticky" | "random";
+  retries?: number;
+  timeout_ms?: number;
+  limit_rps?: number;
+  limit_burst?: number;
+  login_user?: string;
+  /** write-only: sent once, hashed on the edge */
+  login_password?: string;
+  /** in answers: a password is set */
+  has_login?: boolean;
+  cache_ttl_s?: number;
+  allow_ips?: string[];
+  max_active?: number;
   sample_rate_pct?: number;
   mock_status?: number;
   mock_body?: string;
@@ -59,6 +105,8 @@ export interface ApiStats {
   p95_ms: number;
   error_pct: number;
   series?: number[];
+  /** per check, requests it acted on in the last minute: rate_limit, geo_ip, waf, auth, loop, cache_hit, cleaned */
+  checks?: Record<string, number>;
 }
 
 export type ApiAccess = "tunnel" | "direct" | "local";

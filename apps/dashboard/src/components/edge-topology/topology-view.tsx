@@ -3,8 +3,41 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { ReactFlow, ReactFlowProvider, useNodesInitialized, useReactFlow, type Connection, type Edge, type NodeChange } from "@xyflow/react";
-import { ArrowUpRight, Check, Eye, EyeOff, Globe, History, Laptop, LayoutGrid, Maximize, Maximize2, Minimize, Pencil, Plus, Search, Server, Trash2, Unplug, X, type LucideIcon } from "lucide-react";
+import { Background, BackgroundVariant, MiniMap, ReactFlow, ReactFlowProvider, useNodesInitialized, useReactFlow, type Connection, type Edge, type NodeChange } from "@xyflow/react";
+import {
+  ArrowUpRight,
+  Check,
+  ClipboardCopy,
+  ClipboardPaste,
+  Download,
+  Eye,
+  EyeOff,
+  Globe,
+  Grid3x3,
+  Group,
+  History,
+  Laptop,
+  LayoutGrid,
+  Map as MapIcon,
+  Maximize,
+  Maximize2,
+  Minimize,
+  Pencil,
+  Plus,
+  PlugZap,
+  Redo2,
+  Rewind,
+  Search,
+  Send,
+  Server,
+  StickyNote,
+  Trash2,
+  TriangleAlert,
+  Undo2,
+  Unplug,
+  X,
+  type LucideIcon,
+} from "lucide-react";
 import type { ApiDomain } from "@/lib/api-types";
 import { api, apiEnabled, type ApiError } from "@/lib/api";
 import { applyChangeset, useEdgeState } from "@/lib/edge-ops";
@@ -23,22 +56,27 @@ import {
   reroute,
   setEdgeWeight,
   stepWord,
+  manyOut,
+  promoteEdge,
   tunKey,
   unwire,
   updateStep,
   wire,
   type EdgeStatsMap,
   type Link as TopoLink,
-  type StepKind,
+  type StepChoice,
   type Target,
   type TopoEdge,
   type TopoNode,
+  type Trail,
 } from "./model";
 import { topoEdgeTypes, topoNodeTypes, useTopoActions, useTopoMotion } from "./views";
 import { Timeline, type Preview } from "./timeline";
-import { loadLayout, saveLayout, type TopoLayout } from "@/lib/topo-layout";
+import { TestPanel, ThroughCable } from "./test-panel";
+import { downloadPng, downloadSvg, mapSvg } from "./export";
+import { loadLayout, saveLayout, type RouteTemplate, type TopoGroup, type TopoLayout, type TopoNote } from "@/lib/topo-layout";
 import { useSystem } from "@/lib/system";
-import { CablePanel, CheckGrid, CheckPanel, checkList, StepGrid, StepPanel, stepList, type Slot } from "./panels";
+import { CablePanel, CheckGrid, CheckPanel, checkList, familyTone, StepGrid, StepPanel, type Slot } from "./panels";
 
 /** Where a popup hangs: a node on the map (it follows drags), or the point a cable was clicked. */
 type Anchor = string | { x: number; y: number };
@@ -50,7 +88,28 @@ type Selected =
   | { kind: "draft"; id: string; at: Anchor }
   | { kind: "cable"; site: string; edge: string; at: Anchor }
   | { kind: "check"; site: string; slot: Slot; at: Anchor }
+  | { kind: "test"; site: string; at: Anchor }
   | null;
+
+/** The last hour of traffic, minute by minute (GET /v1/history/traffic), for replaying the map. */
+type Traffic = {
+  minutes: number[];
+  sites: Record<string, { rps: number[]; error_pct: number[] }>;
+  edges: Record<string, Record<string, { rps: number[]; error_pct: number[] }>>;
+};
+
+/** Everything an edit on the map can change, kept for undo and redo. */
+type Snap = {
+  pending: Record<string, ApiDomain>;
+  log: string[];
+  drafts: Draft[];
+  positions: Record<string, { x: number; y: number }>;
+  placed: string[] | null;
+  notes: TopoNote[];
+  groups: TopoGroup[];
+};
+
+const uidShort = () => Math.random().toString(36).slice(2, 8);
 
 /** A right-click menu, at a point inside the map. */
 type Menu = { x: number; y: number; flow: { x: number; y: number }; on: { kind: "pane" } | { kind: "node"; node: TopoNode } | { kind: "edge"; edge: TopoEdge } };
@@ -163,7 +222,7 @@ function useLiveEdgeStats(siteIds: string[], on: boolean): EdgeStatsMap {
 function Inner() {
   const { state: edgeState, loaded } = useEdgeState();
   const params = useSearchParams();
-  const { fitView, getNode, getViewport, screenToFlowPosition } = useReactFlow<TopoNode, TopoEdge>();
+  const { fitView, getNode, getNodes, getEdges, getViewport, screenToFlowPosition } = useReactFlow<TopoNode, TopoEdge>();
   const live = useTopoMotion((s) => s.live);
   const toggleLive = useTopoMotion((s) => s.toggle);
 
@@ -195,6 +254,24 @@ function Inner() {
   // both known; a layout from before this existed then places everything there is.
   const [placed, setPlaced] = useState<string[] | null>(null);
   const [layoutReady, setLayoutReady] = useState(false);
+  // Notes, groups and saved routes live in the layout too.
+  const [notes, setNotes] = useState<TopoNote[]>([]);
+  const [groups, setGroups] = useState<TopoGroup[]>([]);
+  const [templates, setTemplates] = useState<RouteTemplate[]>([]);
+  // A request's path being shown (from Requests, a cable, or a test request), played cable by cable.
+  const [trail, setTrail] = useState<{ trail: Trail; title: string } | null>(null);
+  // Destinations pretended down, to see where traffic would go.
+  const [whatIf, setWhatIf] = useState<Set<string>>(new Set());
+  // Probes run from the map: the answer shows on the destination for a while.
+  const [probes, setProbes] = useState<Record<string, { ok: boolean; text: string }>>({});
+  const [infra, setInfra] = useState(false);
+  const [miniMap, setMiniMap] = useState(false);
+  const [snap, setSnap] = useState(false);
+  // A site's route copied, to paste into another.
+  const [clip, setClip] = useState<{ from: string; routes: ApiDomain["routes"] } | null>(null);
+  // Replaying the last hour: the minute shown, or null for live.
+  const [replay, setReplay] = useState<{ data: Traffic; at: number } | null>(null);
+  const [exportOpen, setExportOpen] = useState(false);
   const canvas = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -206,6 +283,9 @@ function Inner() {
         setPositions(l.positions);
         setDrafts(l.drafts);
         setPlaced(l.placed ?? null);
+        setNotes(l.notes ?? []);
+        setGroups(l.groups ?? []);
+        setTemplates(l.templates ?? []);
       })
       .catch(() => {})
       .finally(() => !stop && setLayoutReady(true));
@@ -215,10 +295,18 @@ function Inner() {
   }, []);
 
   // What the canvas draws: a snapshot being looked at, or the edge with unapplied edits on top.
-  const state = useMemo(
-    () => (preview ? preview.snapshot.state : { sites: edgeState.sites.map((s) => pending[s.id] ?? s), services: edgeState.services }),
-    [preview, edgeState, pending],
-  );
+  // While replaying, every site's numbers are those of the minute picked on the slider.
+  const state = useMemo(() => {
+    const base = preview ? preview.snapshot.state : { sites: edgeState.sites.map((s) => pending[s.id] ?? s), services: edgeState.services };
+    if (!replay || preview) return base;
+    return {
+      ...base,
+      sites: base.sites.map((s) => {
+        const h = replay.data.sites[s.id];
+        return { ...s, stats: { p95_ms: 0, rps: h?.rps[replay.at] ?? 0, error_pct: h?.error_pct[replay.at] ?? 0 } };
+      }),
+    };
+  }, [preview, edgeState, pending, replay]);
   // Tunnels on the map: connected ones, plus tunnels put there before any site used them.
   const connected = useConnectedTunnels();
   const tunnelDrafts = useMemo(() => drafts.filter((d) => d.kind === "tunnel" && d.props.tunnel_id), [drafts]);
@@ -229,15 +317,46 @@ function Inner() {
   );
   const { targets, links } = useMemo(() => analyse(state, tunnels), [state, tunnels]);
   const readOnly = !!preview;
-  const edgeStats = useLiveEdgeStats(
+  const liveEdgeStats = useLiveEdgeStats(
     useMemo(() => state.sites.map((s) => s.id), [state.sites]),
-    !preview,
+    !preview && !replay,
   );
+  // Replaying: the cables' numbers of the minute picked, from the same hour of history.
+  const edgeStats = useMemo<EdgeStatsMap>(() => {
+    if (!replay) return liveEdgeStats;
+    const out: EdgeStatsMap = {};
+    for (const [site, es] of Object.entries(replay.data.edges))
+      out[site] = Object.fromEntries(Object.entries(es).map(([e, h]) => [e, { rps: h.rps[replay.at] ?? 0, error_pct: h.error_pct[replay.at] ?? 0, p95_ms: 0 }]));
+    return out;
+  }, [replay, liveEdgeStats]);
 
   const flash = useCallback((m: string) => {
     setToast(m);
     setTimeout(() => setToast(null), 3200);
   }, []);
+
+  // Opened from a request ("Show on map"): light the path that request took.
+  const rayParam = params.get("ray");
+  useEffect(() => {
+    if (!rayParam || !apiEnabled) return;
+    let stop = false;
+    api
+      .get<{ domain_id: string; edges?: string[]; method: string; path: string; status: number }>(`/v1/requests/${encodeURIComponent(rayParam)}`)
+      .then((r) => !stop && setTrail({ trail: { site: r.domain_id, edges: r.edges ?? [], upto: 0 }, title: `${r.method} ${r.path} · ${r.status}` }))
+      .catch((e: ApiError) => !stop && flash(e.message));
+    return () => {
+      stop = true;
+    };
+  }, [rayParam, flash]);
+
+  // A path plays out one cable at a time, like a packet crossing a network.
+  useEffect(() => {
+    if (!trail) return;
+    const t = trail.trail;
+    if ((t.upto ?? t.edges.length) >= t.edges.length) return;
+    const id = setTimeout(() => setTrail((cur) => (cur ? { ...cur, trail: { ...cur.trail, upto: (cur.trail.upto ?? 0) + 1 } } : cur)), 420);
+    return () => clearTimeout(id);
+  }, [trail]);
 
   // A layout from before the list existed (placed is null): everything there is counts as
   // placed, so an old map looks the same. The first add or remove writes the list down.
@@ -304,6 +423,16 @@ function Inner() {
     return { visibleSites: vs, visibleTargets: vt };
   }, [q, tag, state.sites, targets, links, onMap]);
 
+  // The status strip: traffic and errors across the sites on the map, and how many destinations are up.
+  const totals = useMemo(() => {
+    const ss = state.sites.filter((s) => onMap.sites.has(s.id));
+    const rps = ss.reduce((a, s) => a + (s.stats?.rps ?? 0), 0);
+    const err = rps ? ss.reduce((a, s) => a + (s.stats?.rps ?? 0) * (s.stats?.error_pct ?? 0), 0) / rps : 0;
+    const ts = [...targets.values()].filter((t) => onMap.targets.has(t.key) && (t.kind === "service" || t.kind === "address" || t.kind === "tunnel"));
+    const down = ts.filter((t) => t.health === "down" || whatIf.has(t.key)).length;
+    return { rps, err, all: ts.length, up: ts.filter((t) => t.health === "healthy" && !whatIf.has(t.key)).length, down };
+  }, [state.sites, targets, onMap, whatIf]);
+
   const changed = useMemo(() => (preview ? new Map(preview.changes.map((c) => [`${c.kind}:${c.id}`, c.op] as const)) : undefined), [preview]);
   const everySite = useMemo(() => new Set(state.sites.map((s) => s.id)), [state.sites]);
   const selectedNode = (selected?.kind === "step" || selected?.kind === "draft") && typeof selected.at === "string" ? selected.at : undefined;
@@ -323,9 +452,46 @@ function Inner() {
         measured: dims,
         drafts: preview ? [] : stepDrafts,
         tunnels: preview ? undefined : tunnels,
+        trail: trail?.trail ?? null,
+        whatIf,
+        infra,
       }),
-    [state, everySite, visibleSites, visibleTargets, focus, positions, changed, pending, readOnly, selectedNode, edgeStats, preview, dims, stepDrafts, tunnels],
+    [state, everySite, visibleSites, visibleTargets, focus, positions, changed, pending, readOnly, selectedNode, edgeStats, preview, dims, stepDrafts, tunnels, trail, whatIf, infra],
   );
+
+  // On top of the routes: probe results on destinations, notes, and frames around groups.
+  const mapNodes = useMemo(() => {
+    const ns: TopoNode[] = nodes.map((n) => (n.type === "target" && probes[n.data.target!.key] ? { ...n, data: { ...n.data, probe: probes[n.data.target!.key] } } : n));
+    if (preview) return ns;
+    for (const note of notes) {
+      const id = `note:${note.id}`;
+      // measured: what React Flow measured last time, or it hides the node while measuring again
+      ns.push({ id, type: "note", position: positions[id] ?? { x: -260, y: -180 }, measured: dims[id], dragHandle: ".note-drag", data: { role: "note", label: note.text, noteId: note.id, readOnly, dim: !!trail } });
+    }
+    const frames: TopoNode[] = [];
+    for (const g of groups) {
+      const members = ns.filter((n) => g.members.includes(n.id));
+      if (!members.length) continue;
+      const box = (n: TopoNode) => ({ x: n.position.x, y: n.position.y, w: n.measured?.width ?? dims[n.id]?.width ?? 240, h: n.measured?.height ?? dims[n.id]?.height ?? 60 });
+      const bs = members.map(box);
+      const x = Math.min(...bs.map((b) => b.x)) - 22;
+      const y = Math.min(...bs.map((b) => b.y)) - 30;
+      const w = Math.max(...bs.map((b) => b.x + b.w)) + 22 - x;
+      const h = Math.max(...bs.map((b) => b.y + b.h)) + 22 - y;
+      frames.push({
+        id: `group:${g.id}`,
+        type: "frame",
+        position: { x, y },
+        dragHandle: ".frame-drag",
+        selectable: false,
+        zIndex: -1,
+        style: { width: w, height: h },
+        measured: { width: w, height: h },
+        data: { role: "frame", label: g.name, groupId: g.id, dim: !!trail },
+      });
+    }
+    return [...frames, ...ns];
+  }, [nodes, probes, preview, notes, positions, readOnly, trail, groups, dims]);
 
   // Fit once the edge has answered, and again when the set of things on screen changes.
   const shape = `${state.sites.length}:${q}:${tag}`;
@@ -366,10 +532,155 @@ function Inner() {
   /* ---------------- edits ---------------- */
 
   const siteOf = (id: string) => state.sites.find((s) => s.id === id);
+
+  // Undo and redo: every edit on the map first remembers how things were. Several remembers
+  // within a moment (one action touching a site and the layout) count as one step.
+  const undoStack = useRef<Snap[]>([]);
+  const redoStack = useRef<Snap[]>([]);
+  const lastRemember = useRef(0);
+  // How many steps back and forward there are, for the buttons (refs are not read while drawing).
+  const [stacks, setStacks] = useState({ undo: 0, redo: 0 });
+  const bumpHistory = () => setStacks({ undo: undoStack.current.length, redo: redoStack.current.length });
+  const current = (): Snap => ({ pending, log, drafts, positions, placed, notes, groups });
+  const restore = (s: Snap) => {
+    setPending(s.pending);
+    setLog(s.log);
+    setDrafts(s.drafts);
+    setPositions(s.positions);
+    setPlaced(s.placed);
+    setNotes(s.notes);
+    setGroups(s.groups);
+    setProblems([]);
+  };
+  const remember = () => {
+    const now = Date.now();
+    if (now - lastRemember.current < 80) return;
+    lastRemember.current = now;
+    undoStack.current = [...undoStack.current.slice(-49), current()];
+    redoStack.current = [];
+    bumpHistory();
+  };
+  const undo = () => {
+    const prev = undoStack.current.at(-1);
+    if (!prev || readOnly) return;
+    undoStack.current = undoStack.current.slice(0, -1);
+    redoStack.current = [...redoStack.current, current()];
+    restore(prev);
+    bumpHistory();
+  };
+  const redo = () => {
+    const next = redoStack.current.at(-1);
+    if (!next || readOnly) return;
+    redoStack.current = redoStack.current.slice(0, -1);
+    undoStack.current = [...undoStack.current, current()];
+    restore(next);
+    bumpHistory();
+  };
+
   const stage = (next: ApiDomain, what: string) => {
-    setPending((p) => ({ ...p, [next.id]: next }));
+    remember();
+    // Replay numbers are a view of the past, never part of what is saved.
+    const real = edgeState.sites.find((s) => s.id === next.id);
+    setPending((p) => ({ ...p, [next.id]: real ? { ...next, stats: real.stats } : next }));
     setLog((l) => [...l, what]);
     setProblems([]);
+  };
+
+  /* Notes, groups, copy and paste, templates: all part of the layout, saved with it. */
+  const addNote = (at: { x: number; y: number }) => {
+    remember();
+    const id = uidShort();
+    setNotes((ns) => [...ns, { id, text: "" }]);
+    setPositions((p) => ({ ...p, [`note:${id}`]: at }));
+  };
+  const deleteNote = (id: string) => {
+    remember();
+    setNotes((ns) => ns.filter((n) => n.id !== id));
+  };
+  const joinGroup = (canvasId: string, groupId: string | null, name?: string) => {
+    remember();
+    setGroups((gs) => {
+      const out = gs.map((g) => ({ ...g, members: g.members.filter((m) => m !== canvasId) }));
+      if (groupId) return out.map((g) => (g.id === groupId ? { ...g, members: [...g.members, canvasId] } : g)).filter((g) => g.members.length);
+      if (name?.trim()) return [...out, { id: uidShort(), name: name.trim(), members: [canvasId] }].filter((g) => g.members.length);
+      return out.filter((g) => g.members.length);
+    });
+  };
+  const renameGroup = (id: string, name: string) => {
+    if (!name.trim()) return;
+    remember();
+    setGroups((gs) => gs.map((g) => (g.id === id ? { ...g, name: name.trim() } : g)));
+  };
+  const ungroup = (id: string) => {
+    remember();
+    setGroups((gs) => gs.filter((g) => g.id !== id));
+  };
+  const copyRoute = (siteId: string) => {
+    const s = siteOf(siteId);
+    if (!s) return;
+    setClip({ from: s.host, routes: JSON.parse(JSON.stringify(s.routes)) });
+    flash(`Copied the route of ${s.host}. Right-click another site to paste it.`);
+  };
+  const pasteRoute = (siteId: string, routes: ApiDomain["routes"], from: string) => {
+    const s = siteOf(siteId);
+    if (!s) return;
+    stage({ ...s, routes: JSON.parse(JSON.stringify(routes)) }, `${s.host}: route from ${from}`);
+  };
+  const saveTemplate = (siteId: string, name: string) => {
+    const s = siteOf(siteId);
+    if (!s || !name.trim()) return;
+    setTemplates((ts) => [...ts.filter((t) => t.name !== name.trim()), { id: uidShort(), name: name.trim(), routes: JSON.parse(JSON.stringify(s.routes)) }]);
+    flash(`Saved "${name.trim()}". Right-click any site to apply it; Save keeps it.`);
+  };
+
+  /** Ask the edge to call a destination now; the answer shows on it for half a minute. */
+  const probe = async (t: Target) => {
+    const svc = t.serviceId ? state.services.find((s) => s.id === t.serviceId) : undefined;
+    const url = svc?.url ?? t.address;
+    if (!url) return;
+    setProbes((p) => ({ ...p, [t.key]: { ok: true, text: "Probing…" } }));
+    try {
+      const r = await api.post<{ ok: boolean; status: number; ms: number; error?: string; self?: boolean }>("/v1/services/test", {
+        url,
+        health_path: svc?.health_path || "/",
+        timeout_s: svc?.timeout_s || 3,
+        skip_tls_verify: svc?.skip_tls_verify ?? false,
+      });
+      const text = r.self ? "this is the edge itself" : r.status ? `${r.status} in ${r.ms} ms` : (r.error ?? "no answer").replace(/^.*: /, "");
+      setProbes((p) => ({ ...p, [t.key]: { ok: r.ok, text } }));
+    } catch (e) {
+      setProbes((p) => ({ ...p, [t.key]: { ok: false, text: (e as ApiError).message } }));
+    }
+    setTimeout(() => setProbes((p) => Object.fromEntries(Object.entries(p).filter(([k]) => k !== t.key))), 30000);
+  };
+
+  const toggleWhatIf = (key: string) =>
+    setWhatIf((w) => {
+      const n = new Set(w);
+      if (n.has(key)) n.delete(key);
+      else n.add(key);
+      return n;
+    });
+
+  /** Show a path on the map, played cable by cable. */
+  const showTrail = (t: Trail, title: string) => setTrail({ trail: { ...t, upto: 0 }, title });
+
+  const startReplay = async () => {
+    try {
+      const data = await api.get<Traffic>("/v1/history/traffic");
+      setReplay({ data, at: data.minutes.length - 1 });
+      setSelected(null);
+    } catch (e) {
+      flash((e as ApiError).message);
+    }
+  };
+
+  const exportMap = async (kind: "svg" | "png") => {
+    setExportOpen(false);
+    const svg = mapSvg(getNodes(), getEdges());
+    const name = `ayana-topology-${new Date().toISOString().slice(0, 10)}`;
+    if (kind === "svg") downloadSvg(svg, `${name}.svg`);
+    else await downloadPng(svg, `${name}.png`).catch((e: Error) => flash(e.message));
   };
 
   const link = (siteId: string, key: string) => {
@@ -390,8 +701,9 @@ function Inner() {
     if (!tunnelIdRe.test(id)) return flash("Tunnel ids are 3 to 64 lowercase letters, digits, dots, dashes or underscores, like tun_budi.");
     const key = tunKey(id);
     const isNew = !targets.has(key);
+    remember();
     if (isNew) {
-      const dr: Draft = { ...newDraft("tunnel"), props: { tunnel_id: id } };
+      const dr: Draft = { id: `draft-${uidShort()}`, kind: "tunnel", props: { tunnel_id: id }, outs: [] };
       setDrafts((ds) => [...ds, dr]);
       if (at) setPositions((p) => ({ ...p, [`t:${key}`]: at }));
     }
@@ -411,6 +723,7 @@ function Inner() {
   /** Take a tunnel off the map: only one no site uses; it was never on the edge. */
   const forgetTunnel = (key: string) => {
     if (links.some((l) => l.target === key)) return flash("Sites still send traffic to this tunnel. Remove their cables first.");
+    remember();
     setDrafts((ds) => ds.filter((d) => !(d.kind === "tunnel" && d.props.tunnel_id && tunKey(d.props.tunnel_id) === key)));
     unplace(`t:${key}`);
     setSelected(null);
@@ -464,7 +777,8 @@ function Inner() {
       if (!("target" in dest.to) || (dest.to.target.kind !== "service" && dest.to.target.kind !== "address" && dest.to.target.kind !== "tunnel"))
         return flash("A loose step can send to a service, an address or a tunnel. Connect a site to it first to wire it to other steps.");
       const key = dest.to.target.key;
-      if (dr.kind !== "splitter" && dr.outs.length) setDrafts((ds) => ds.map((x) => (x.id === dr.id ? { ...x, outs: [key] } : x)));
+      remember();
+      if (!manyOut(dr.kind) && dr.outs.length) setDrafts((ds) => ds.map((x) => (x.id === dr.id ? { ...x, outs: [key] } : x)));
       else if (!dr.outs.includes(key)) setDrafts((ds) => ds.map((x) => (x.id === dr.id ? { ...x, outs: [...x.outs, key] } : x)));
       return;
     }
@@ -506,8 +820,9 @@ function Inner() {
   };
 
   /** A new step goes on the map, loose: it connects to nothing until you draw a cable to it. */
-  const step = (kind: StepKind, at?: { x: number; y: number }, near?: string) => {
-    const dr = newDraft(kind);
+  const step = (choice: StepChoice, at?: { x: number; y: number }, near?: string) => {
+    remember();
+    const dr = newDraft(choice);
     let pos = at;
     if (!pos && near) {
       const n = getNode(near);
@@ -521,6 +836,7 @@ function Inner() {
   };
 
   const dropDraft = (id: string) => {
+    remember();
     setDrafts((ds) => ds.filter((x) => x.id !== id));
     setPositions((p) => {
       const n = { ...p };
@@ -557,14 +873,33 @@ function Inner() {
         setSelected({ kind: "site", id: site, at: `site:${site}` });
         setFocus(`site:${site}`);
       },
+      // Typing in a note is saved with the layout, like a move; undo restores the text.
+      editNote: (id, text) => noteEdit.current?.(id, text),
     });
   }, []);
+  // The note callback above is set once; it reaches the current notes and remember() through this.
+  const noteEdit = useRef<((id: string, text: string) => void) | null>(null);
+  useEffect(() => {
+    noteEdit.current = (id, text) => {
+      if (notes.find((n) => n.id === id)?.text === text) return;
+      remember();
+      setNotes((ns) => ns.map((n) => (n.id === id ? { ...n, text } : n)));
+    };
+  });
 
   // Keys: F fullscreen, Escape closes, Delete removes the selected step or cable.
   const keyRef = useRef<(e: KeyboardEvent) => void>(() => {});
   useEffect(() => {
     keyRef.current = (e: KeyboardEvent) => {
-      if (typing(e.target) || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (typing(e.target)) return;
+      // Ctrl+Z undoes, Ctrl+Shift+Z or Ctrl+Y redoes (Cmd on a Mac).
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key.toLowerCase() === "z" || e.key.toLowerCase() === "y")) {
+        e.preventDefault();
+        if (e.key.toLowerCase() === "y" || e.shiftKey) redo();
+        else undo();
+        return;
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.key.toLowerCase() === "f") {
         e.preventDefault();
         toggleFull();
@@ -589,7 +924,18 @@ function Inner() {
     for (const c of changes) {
       // The popup moves on its own and is not part of the saved layout.
       if (c.type === "position" && c.position && c.id === "popup") setPopupAt({ key: popupKey, pos: c.position, manual: true });
-      else if (c.type === "position" && c.position) moved[c.id] = c.position;
+      else if (c.type === "position" && c.position && c.id.startsWith("group:")) {
+        // A group frame is drawn around its members: dragging it moves them by as much.
+        const frame = mapNodes.find((n) => n.id === c.id);
+        const g = groups.find((x) => `group:${x.id}` === c.id);
+        if (!frame || !g) continue;
+        const dx = c.position.x - frame.position.x;
+        const dy = c.position.y - frame.position.y;
+        for (const m of g.members) {
+          const n = mapNodes.find((x) => x.id === m);
+          if (n) moved[m] = { x: n.position.x + dx, y: n.position.y + dy };
+        }
+      } else if (c.type === "position" && c.position) moved[c.id] = c.position;
       if (c.type === "dimensions" && c.dimensions) sized[c.id] = c.dimensions;
     }
     if (Object.keys(moved).length) setPositions((p) => ({ ...p, ...moved }));
@@ -599,8 +945,14 @@ function Inner() {
 
   // Anything that differs from what is saved: routes and checks, positions, loose steps, what is on the map.
   const sameList = (a?: string[] | null, b?: string[] | null) => JSON.stringify([...(a ?? [])].sort()) === JSON.stringify([...(b ?? [])].sort());
+  const same = (a: unknown, b: unknown) => JSON.stringify(a ?? []) === JSON.stringify(b ?? []);
   const layoutDirty =
-    !samePositions(positions, saved.positions) || JSON.stringify(drafts) !== JSON.stringify(saved.drafts) || (placed !== null && !sameList(placed, saved.placed));
+    !samePositions(positions, saved.positions) ||
+    !same(drafts, saved.drafts) ||
+    (placed !== null && !sameList(placed, saved.placed)) ||
+    !same(notes, saved.notes) ||
+    !same(groups, saved.groups) ||
+    !same(templates, saved.templates);
 
   /** Save: changed sites go to the edge as one changeset, then the layout is stored. */
   const save = async () => {
@@ -609,7 +961,7 @@ function Inner() {
     try {
       const sites = Object.values(pending);
       if (sites.length) await applyChangeset(sites, log.join("; ").slice(0, 240) || "Topology edit");
-      const layout: TopoLayout = { positions, drafts, ...(placed ? { placed } : {}) };
+      const layout: TopoLayout = { positions, drafts, ...(placed ? { placed } : {}), notes, groups, templates };
       const where = layoutDirty ? await saveLayout(layout) : "edge";
       setSaved(layout);
       setPending({});
@@ -638,7 +990,13 @@ function Inner() {
     setPositions(saved.positions);
     setDrafts(saved.drafts);
     setPlaced(saved.placed ?? null);
+    setNotes(saved.notes ?? []);
+    setGroups(saved.groups ?? []);
+    setTemplates(saved.templates ?? []);
     setSelected(null);
+    undoStack.current = [];
+    redoStack.current = [];
+    bumpHistory();
   };
 
   const pick = (n: TopoNode) => {
@@ -698,8 +1056,11 @@ function Inner() {
 
   // The selected thing's details, shown in a popup that is itself a node on the map.
   const popupKey = sel ? `${sel.kind}:${"id" in sel ? sel.id : ""}${"key" in sel ? sel.key : ""}${"node" in sel ? sel.node : ""}${"edge" in sel ? sel.edge : ""}${"slot" in sel ? sel.slot : ""}` : "";
+  const testSite = sel?.kind === "test" ? siteOf(sel.site) : undefined;
   const popupContent: React.ReactNode =
-    sel?.kind === "check" && ownerSite ? (
+    testSite ? (
+      <TestPanel key={`test:${testSite.id}`} site={testSite} services={state.services} onTrail={showTrail} />
+    ) : sel?.kind === "check" && ownerSite ? (
       <CheckPanel
         key={`check:${sel.site}:${sel.slot}`}
         site={ownerSite}
@@ -746,6 +1107,7 @@ function Inner() {
           backToSite(ownerSite.id);
         }}
         onBack={() => backToSite(ownerSite.id)}
+        onPromote={(edgeId) => stage(promoteEdge(ownerSite, edgeId), `${ownerSite.host}: new main cable for the failover`)}
       />
     ) : selDraft ? (
       <StepPanel
@@ -760,6 +1122,7 @@ function Inner() {
         onBack={clear}
       />
     ) : ownerSite && selCable ? (
+      <div className="flex flex-col gap-4">
       <CablePanel
         key={`${ownerSite.id}:${selCable.id}@${selCable.weight ?? ""}`}
         site={ownerSite}
@@ -775,6 +1138,8 @@ function Inner() {
         }}
         onBack={() => backToSite(ownerSite.id)}
       />
+      {!preview && !pending[ownerSite.id] && <ThroughCable key={`thru:${ownerSite.id}:${selCable.id}`} siteId={ownerSite.id} edgeId={selCable.id} onTrail={showTrail} />}
+      </div>
     ) : null;
 
   // Beside its item, and wholly on screen: to the right if it fits, else to the left, and moved
@@ -820,7 +1185,7 @@ function Inner() {
   const flowNodes: TopoNode[] =
     sel && popupContent
       ? [
-          ...nodes,
+          ...mapNodes,
           {
             id: "popup",
             type: "popup",
@@ -833,7 +1198,7 @@ function Inner() {
             data: { role: "popup", content: popupContent, onClose: clear, bare: sel.kind === "check", maxH: popupMaxH() },
           },
         ]
-      : nodes;
+      : mapNodes;
 
   /** Right-click: a menu at the pointer, for the map or the thing under it. */
   const openMenu = (e: React.MouseEvent | MouseEvent, on: Menu["on"]) => {
@@ -884,6 +1249,38 @@ function Inner() {
             <History size={15} /> History
           </button>
         </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="seg" role="group" aria-label="What the map shows">
+            <button type="button" aria-pressed={!infra} onClick={() => setInfra(false)}>
+              Routes
+            </button>
+            <button type="button" aria-pressed={infra} onClick={() => setInfra(true)} title="Destinations grouped by the machine they run on">
+              Infrastructure
+            </button>
+          </div>
+          {apiEnabled && !preview && (
+            <button
+              type="button"
+              className={cn("btn btn--sm", replay ? "btn--primary" : "btn--quiet")}
+              aria-pressed={!!replay}
+              onClick={() => (replay ? setReplay(null) : void startReplay())}
+              title="Play the last hour of traffic on the map, minute by minute"
+            >
+              <Rewind size={14} /> Last hour
+            </button>
+          )}
+          <div className="relative">
+            <button type="button" className="btn btn--quiet btn--sm" aria-expanded={exportOpen} onClick={() => setExportOpen((v) => !v)}>
+              <Download size={14} /> Export
+            </button>
+            {exportOpen && (
+              <div className="absolute top-10 left-0 z-30 w-[200px] rounded-xl border border-line bg-bg p-1.5 shadow-[0_20px_48px_rgba(17,17,17,0.16)]">
+                <MenuItem icon={Download} label="Picture (PNG)" onClick={() => void exportMap("png")} />
+                <MenuItem icon={Download} label="Drawing (SVG)" onClick={() => void exportMap("svg")} />
+              </div>
+            )}
+          </div>
+        </div>
       </header>
 
       {/* The map. Fullscreen takes this alone; clip, not hidden, so focusing never scrolls it sideways. */}
@@ -910,8 +1307,11 @@ function Inner() {
             nodeTypes={topoNodeTypes}
             edgeTypes={topoEdgeTypes}
             onNodesChange={onNodesChange}
+            onNodeDragStart={() => remember()}
             onConnect={onConnect}
             onReconnect={onReconnect}
+            snapToGrid={snap}
+            snapGrid={[16, 16]}
             edgesReconnectable={!readOnly}
             isValidConnection={(c) =>
               !readOnly &&
@@ -938,7 +1338,7 @@ function Inner() {
                 setFocus(`site:${d.siteId}`);
               } else if (d?.siteId && d.edgeId) {
                 setSelected({ kind: "cable", site: d.siteId, edge: d.edgeId, at: screenToFlowPosition({ x: e.clientX, y: e.clientY }) });
-                setFocus(`site:${d.siteId}`);
+                setFocus(`x:${d.siteId}:${d.edgeId}`); // this cable alone, not every cable of the site
               }
             }}
             onPaneClick={() => (setMenu(null), clear())}
@@ -949,12 +1349,45 @@ function Inner() {
             minZoom={0.15}
             maxZoom={1.6}
             proOptions={{ hideAttribution: true }}
-          />
+          >
+            {/* the workspace: a dotted board the devices sit on */}
+            <Background variant={BackgroundVariant.Dots} gap={22} size={1.4} color="#d3d3ce" bgColor="#f7f7f5" />
+            {miniMap && (
+              <MiniMap
+                pannable
+                zoomable
+                position="top-right"
+                style={{ top: 56 }}
+                className="!rounded-xl !shadow-[0_6px_20px_rgba(17,17,17,0.1)]"
+                maskColor="rgba(244,244,242,0.7)"
+                nodeColor={(n) => (n.type === "site" ? "#141414" : n.type === "note" ? "#f3dc8a" : n.type === "frame" ? "transparent" : n.type === "popup" ? "transparent" : "#c9c9c4")}
+                nodeStrokeColor={(n) => (n.type === "frame" ? "#c9c9c4" : "transparent")}
+                nodeBorderRadius={8}
+              />
+            )}
+          </ReactFlow>
         )}
 
         {/* canvas tools */}
         <div className="absolute right-4 bottom-4 z-[5] flex items-center gap-1 rounded-xl bg-bg/90 p-1 shadow-[0_6px_20px_rgba(17,17,17,0.08)] backdrop-blur md:right-16">
-          <button type="button" className="btn btn--quiet size-9 px-0" title="Tidy the layout" aria-label="Tidy the layout" onClick={() => (setPositions({}), (fitted.current = ""))}>
+          {!readOnly && (
+            <>
+              <button type="button" className="btn btn--quiet size-9 px-0" title="Undo · Ctrl+Z" aria-label="Undo" disabled={!stacks.undo} onClick={undo}>
+                <Undo2 size={15} />
+              </button>
+              <button type="button" className="btn btn--quiet size-9 px-0" title="Redo · Ctrl+Shift+Z" aria-label="Redo" disabled={!stacks.redo} onClick={redo}>
+                <Redo2 size={15} />
+              </button>
+              <span aria-hidden className="mx-0.5 h-5 w-px bg-line" />
+            </>
+          )}
+          <button type="button" className={cn("btn size-9 px-0 max-sm:hidden", snap ? "btn--secondary" : "btn--quiet")} title="Snap to grid" aria-label="Snap to grid" aria-pressed={snap} onClick={() => setSnap((v) => !v)}>
+            <Grid3x3 size={15} />
+          </button>
+          <button type="button" className={cn("btn size-9 px-0 max-sm:hidden", miniMap ? "btn--secondary" : "btn--quiet")} title="Mini-map" aria-label="Mini-map" aria-pressed={miniMap} onClick={() => setMiniMap((v) => !v)}>
+            <MapIcon size={15} />
+          </button>
+          <button type="button" className="btn btn--quiet size-9 px-0" title="Tidy the layout" aria-label="Tidy the layout" onClick={() => (remember(), setPositions({}), (fitted.current = ""))}>
             <LayoutGrid size={15} />
           </button>
           <button type="button" className="btn btn--quiet size-9 px-0" title="Fit to screen" aria-label="Fit to screen" onClick={() => fitView({ padding: 0.15, maxZoom: 1, duration: 300 })}>
@@ -966,28 +1399,55 @@ function Inner() {
           </button>
         </div>
 
-        {/* a picture of how to read it */}
-        <div className="pointer-events-none absolute bottom-4 left-4 z-[5] hidden items-center gap-4 rounded-xl bg-bg/90 px-3.5 py-2 text-[12px] text-muted shadow-[0_6px_20px_rgba(17,17,17,0.06)] backdrop-blur md:left-6 lg:flex">
+        {/* how to read it: cables, packets, and the colour of each kind of step */}
+        <div className="pointer-events-none absolute bottom-4 left-4 z-[5] hidden items-center gap-4 rounded-xl border border-line bg-bg/95 px-3.5 py-2 text-[12px] text-muted shadow-[0_6px_20px_rgba(17,17,17,0.06)] backdrop-blur md:left-6 xl:flex">
           <span className="flex items-center gap-2">
-            <svg width="30" height="8" aria-hidden>
-              <path d="M1 4H29" stroke="#b5b5b0" strokeWidth="4" strokeLinecap="round" />
+            <svg width="34" height="10" aria-hidden>
+              <path d="M1 5H33" stroke="#bdbdb7" strokeWidth="4" strokeLinecap="round" />
+              <rect x="13" y="2" width="10" height="6" rx="2" fill="var(--accent)" stroke="#fff" strokeWidth="1.2" />
             </svg>
-            busier
+            requests
           </span>
           <span className="flex items-center gap-2">
-            <svg width="30" height="8" aria-hidden>
-              <path d="M1 4H29" stroke="#b5b5b0" strokeWidth="1.5" strokeDasharray="4 5" />
+            <svg width="26" height="8" aria-hidden>
+              <path d="M1 4H25" stroke="#bdbdb7" strokeWidth="1.5" strokeDasharray="5 5" />
             </svg>
             copy
           </span>
           <span className="flex items-center gap-2">
-            <svg width="30" height="8" aria-hidden>
-              <path d="M1 4H29" stroke="var(--err)" strokeWidth="2.5" strokeLinecap="round" />
+            <svg width="26" height="8" aria-hidden>
+              <path d="M1 4H25" stroke="var(--err)" strokeWidth="2.5" strokeLinecap="round" />
             </svg>
-            5%+ errors
+            errors
           </span>
-          {!readOnly && <span>Drag between dots to connect · drag a cable’s end to move it</span>}
+          <span aria-hidden className="h-4 w-px bg-line" />
+          {(["route", "share", "change", "guard", "answer"] as const).map((f) => (
+            <span key={f} className="flex items-center gap-1.5">
+              <span className={cn("size-2.5 rounded-[3px]", familyTone[f].dot)} />
+              {familyTone[f].word}
+            </span>
+          ))}
         </div>
+
+        {/* the edge right now, in one line */}
+        {!preview && loaded && state.sites.length > 0 && (
+          <div className="pointer-events-none absolute top-4 right-4 z-[5] hidden items-center gap-3.5 rounded-full border border-line bg-bg/95 py-1.5 pr-4 pl-3 text-[12.5px] shadow-[0_6px_20px_rgba(17,17,17,0.06)] backdrop-blur md:flex">
+            <span className={cn("flex items-center gap-1.5 font-semibold", replay ? "text-accent" : live ? "text-ok" : "text-muted")}>
+              <span className={cn("size-2 rounded-full", replay ? "bg-accent" : live ? "bg-ok" : "bg-faint")} />
+              {replay ? "Replay" : live ? "Live" : "Paused"}
+            </span>
+            <span className="text-muted">
+              <span className="num font-semibold text-ink">{fmtRps(totals.rps)}</span> req/s
+            </span>
+            <span className={cn("text-muted", totals.err >= 2 && "text-err")}>
+              <span className={cn("num font-semibold", totals.err >= 2 ? "text-err" : "text-ink")}>{fmtPct(totals.err)}</span> errors
+            </span>
+            <span className="text-muted">
+              <span className="num font-semibold text-ink">{totals.up}</span>/{totals.all} up
+            </span>
+            {totals.down > 0 && <span className="num font-semibold text-err">{totals.down} down</span>}
+          </div>
+        )}
 
         {/* looking at the past */}
         {preview && (
@@ -1002,6 +1462,58 @@ function Inner() {
           </div>
         )}
 
+        {/* a path being played, outages being imagined, the past hour being replayed */}
+        {!preview && (trail || whatIf.size > 0 || replay) && (
+          <div className="absolute top-4 left-4 z-[6] flex max-w-[calc(100%-2rem)] flex-col items-start gap-2 md:left-6">
+            {trail && (
+              <div className="flex max-w-full items-center gap-3 rounded-full bg-ink py-1.5 pr-1.5 pl-4 text-[13px] text-white shadow-[0_12px_32px_rgba(17,17,17,0.2)]">
+                <Send size={14} className="shrink-0" />
+                <span className="min-w-0 truncate">
+                  <span className="text-white/60">Path · </span>
+                  {trail.title}
+                </span>
+                <button type="button" className="btn h-8 shrink-0 rounded-full bg-white/15 px-3 text-white hover:bg-white/25" onClick={() => showTrail(trail.trail, trail.title)}>
+                  Replay
+                </button>
+                <button type="button" aria-label="Clear the path" className="grid size-8 shrink-0 place-items-center rounded-full text-white/70 hover:bg-white/15 hover:text-white" onClick={() => setTrail(null)}>
+                  <X size={15} />
+                </button>
+              </div>
+            )}
+            {whatIf.size > 0 && (
+              <div className="flex max-w-full items-center gap-3 rounded-full bg-warn py-1.5 pr-1.5 pl-4 text-[13px] text-white shadow-[0_12px_32px_rgba(17,17,17,0.16)]">
+                <TriangleAlert size={14} className="shrink-0" />
+                <span className="min-w-0 truncate">
+                  What if {[...whatIf].map((k) => targets.get(k)?.label ?? k).join(", ")} {whatIf.size === 1 ? "were" : "were all"} down · numbers are estimates
+                </span>
+                <button type="button" className="btn h-8 shrink-0 rounded-full bg-white/20 px-3 text-white hover:bg-white/30" onClick={() => setWhatIf(new Set())}>
+                  Back to now
+                </button>
+              </div>
+            )}
+            {replay && (
+              <div className="flex w-[440px] max-w-full items-center gap-3 rounded-full bg-ink py-1.5 pr-1.5 pl-4 text-[13px] text-white shadow-[0_12px_32px_rgba(17,17,17,0.2)]">
+                <Rewind size={14} className="shrink-0" />
+                <span className="num shrink-0 whitespace-nowrap">
+                  {replay.data.minutes[replay.at] ? new Date(replay.data.minutes[replay.at] * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "--:--"}
+                </span>
+                <input
+                  type="range"
+                  aria-label="Minute"
+                  min={0}
+                  max={Math.max(0, replay.data.minutes.length - 1)}
+                  value={replay.at}
+                  onChange={(e) => setReplay((r) => (r ? { ...r, at: Number(e.target.value) } : r))}
+                  className="min-w-0 flex-1 accent-[var(--accent)]"
+                />
+                <button type="button" className="btn h-8 shrink-0 rounded-full bg-white/15 px-3 text-white hover:bg-white/25" onClick={() => setReplay(null)}>
+                  Live
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
         {menu && !readOnly && (
           <ContextMenu
             menu={menu}
@@ -1010,14 +1522,40 @@ function Inner() {
             tunnels={[...targets.values()].filter((t) => t.kind === "tunnel" && t.tunnelId)}
             onTunnel={(id, siteId) => pickTunnel(id, siteId, menu.flow)}
             offMap={offMap}
-            onPlace={(id) => place(id, menu.flow)}
-            onUnplace={(id) => (unplace(id), setSelected(null), setFocus(null))}
+            more={{
+              onTest: (siteId) => {
+                setHistory(false);
+                setSelected({ kind: "test", site: siteId, at: `site:${siteId}` });
+                setFocus(`site:${siteId}`);
+              },
+              onCopyRoute: copyRoute,
+              clip,
+              onPasteRoute: (siteId) => clip && pasteRoute(siteId, clip.routes, clip.from),
+              templates,
+              onSaveTemplate: saveTemplate,
+              onApplyTemplate: (siteId, t) => pasteRoute(siteId, t.routes, `template ${t.name}`),
+              onDeleteTemplate: (id) => setTemplates((ts) => ts.filter((t) => t.id !== id)),
+              groups,
+              onGroup: joinGroup,
+              onRenameGroup: renameGroup,
+              onUngroup: ungroup,
+              onProbe: (t) => void probe(t),
+              whatIf,
+              onWhatIf: toggleWhatIf,
+              onAddNote: () => addNote(menu.flow),
+              onDeleteNote: deleteNote,
+            }}
+            onPlace={(id) => (remember(), place(id, menu.flow))}
+            onUnplace={(id) => (remember(), unplace(id), setSelected(null), setFocus(null))}
             onAddStep={(kind) => step(kind, menu.flow)}
             onOpen={(n) => pick(n)}
             onOpenEdge={(edge) => {
               const d = edge.data;
               if (d?.draftId) setSelected({ kind: "draft", id: d.draftId, at: `draft:${d.draftId}` });
-              else if (d?.siteId && d.edgeId) setSelected({ kind: "cable", site: d.siteId, edge: d.edgeId, at: menu.flow });
+              else if (d?.siteId && d.edgeId) {
+                setSelected({ kind: "cable", site: d.siteId, edge: d.edgeId, at: menu.flow });
+                setFocus(`x:${d.siteId}:${d.edgeId}`);
+              }
               else if (d?.siteId) setSelected({ kind: "site", id: d.siteId, at: `site:${d.siteId}` });
             }}
             onRemoveNode={(n) => {
@@ -1033,8 +1571,10 @@ function Inner() {
             }}
             onRemoveEdge={(edge) => {
               const d = edge.data;
-              if (d?.draftId && d.draftKey) setDrafts((ds) => ds.map((x) => (x.id === d.draftId ? { ...x, outs: x.outs.filter((k) => k !== d.draftKey) } : x)));
-              else if (d?.siteId && d.edgeId) {
+              if (d?.draftId && d.draftKey) {
+                remember();
+                setDrafts((ds) => ds.map((x) => (x.id === d.draftId ? { ...x, outs: x.outs.filter((k) => k !== d.draftKey) } : x)));
+              } else if (d?.siteId && d.edgeId) {
                 const site = siteOf(d.siteId);
                 if (site) stage(unwire(site, d.edgeId), `${site.host}: removed a cable`);
               }
@@ -1172,7 +1712,7 @@ function SitePanel({
   links: TopoLink[];
   targets: Map<string, Target>;
   readOnly: boolean;
-  onAddStep: (kind: StepKind) => void;
+  onAddStep: (choice: StepChoice) => void;
   onCheck: (slot: Slot) => void;
   onLink: (key: string) => void;
   onUnlink: (key: string) => void;
@@ -1195,7 +1735,7 @@ function SitePanel({
       {!readOnly && (
         <div>
           <p className="mb-2 text-[14px] font-medium">Add a step</p>
-          <StepGrid onAdd={onAddStep} />
+          <StepGrid compact onAdd={onAddStep} />
         </div>
       )}
       <div>
@@ -1369,9 +1909,69 @@ function TunnelSection({ title, tunnels, onPick }: { title: string; tunnels: Tar
   );
 }
 
+/** A one-line name field inside the menu: a new group, a template, a new group name. */
+function NameForm({ placeholder, button, initial = "", onSubmit }: { placeholder: string; button: string; initial?: string; onSubmit: (name: string) => void }) {
+  const [v, setV] = useState(initial);
+  return (
+    <form
+      className="flex items-center gap-1.5 px-1.5 pt-1 pb-1"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (v.trim()) onSubmit(v.trim());
+      }}
+    >
+      <input aria-label={placeholder} className="input h-8 min-w-0 flex-1 px-2 text-[12.5px]" placeholder={placeholder} value={v} onChange={(e) => setV(e.target.value)} onKeyDown={(e) => e.stopPropagation()} />
+      <button type="submit" className="btn btn--secondary h-8 px-2.5 text-[12.5px]" disabled={!v.trim()}>
+        {button}
+      </button>
+    </form>
+  );
+}
+
+/** What the right-click menu can do beyond adding and removing: tests, routes, groups, notes. */
+type MenuMore = {
+  onTest: (siteId: string) => void;
+  onCopyRoute: (siteId: string) => void;
+  clip: { from: string } | null;
+  onPasteRoute: (siteId: string) => void;
+  templates: RouteTemplate[];
+  onSaveTemplate: (siteId: string, name: string) => void;
+  onApplyTemplate: (siteId: string, t: RouteTemplate) => void;
+  onDeleteTemplate: (id: string) => void;
+  groups: TopoGroup[];
+  onGroup: (canvasId: string, groupId: string | null, name?: string) => void;
+  onRenameGroup: (id: string, name: string) => void;
+  onUngroup: (id: string) => void;
+  onProbe: (t: Target) => void;
+  whatIf: Set<string>;
+  onWhatIf: (key: string) => void;
+  onAddNote: () => void;
+  onDeleteNote: (id: string) => void;
+};
+
+function GroupSection({ canvasId, more, run }: { canvasId: string; more: MenuMore; run: (f: () => void) => () => void }) {
+  const inGroup = more.groups.find((g) => g.members.includes(canvasId));
+  return (
+    <>
+      <p className="label px-2.5 pt-1 pb-1">Group</p>
+      {inGroup ? (
+        <MenuItem icon={Group} label={`Leave ${inGroup.name}`} onClick={run(() => more.onGroup(canvasId, null))} />
+      ) : (
+        <>
+          {more.groups.map((g) => (
+            <MenuItem key={g.id} icon={Group} label={`Into ${g.name}`} onClick={run(() => more.onGroup(canvasId, g.id))} />
+          ))}
+          <NameForm placeholder={more.groups.length ? "or a new group" : "New group, like Production"} button="New" onSubmit={(name) => run(() => more.onGroup(canvasId, null, name))()} />
+        </>
+      )}
+    </>
+  );
+}
+
 function ContextMenu({
   menu,
   box,
+  more,
   onClose,
   tunnels,
   onTunnel,
@@ -1391,6 +1991,7 @@ function ContextMenu({
 }: {
   menu: Menu;
   box: { w: number; h: number };
+  more: MenuMore;
   onClose: () => void;
   tunnels: Target[];
   /** a tunnel picked or named; with a site, connect that site to it */
@@ -1401,7 +2002,7 @@ function ContextMenu({
   onPlace: (canvasId: string) => void;
   /** take one off the map; it still exists on the edge */
   onUnplace: (canvasId: string) => void;
-  onAddStep: (kind: StepKind) => void;
+  onAddStep: (choice: StepChoice) => void;
   onOpen: (n: TopoNode) => void;
   onOpenEdge: (e: TopoEdge) => void;
   onRemoveNode: (n: TopoNode) => void;
@@ -1426,7 +2027,9 @@ function ContextMenu({
       document.removeEventListener("mousedown", away);
     };
   }, [onClose]);
-  const W = 232;
+  // The step picker opens inside the menu, wider, with every step grouped.
+  const [picking, setPicking] = useState(false);
+  const W = Math.min(picking ? 460 : 232, box.w - 16);
   const left = Math.max(8, Math.min(menu.x, box.w - W - 8));
   const top = Math.max(8, Math.min(menu.y, box.h - h - 8));
   const run = (f: () => void) => () => {
@@ -1438,19 +2041,36 @@ function ContextMenu({
   const node = on.kind === "node" ? on.node : undefined;
   const edge = on.kind === "edge" ? on.edge : undefined;
   const isStep = !!node && (node.data.role === "inner" || node.id.startsWith("t:local:"));
-  const steps = (
-    <>
-      <p className="label px-2.5 pt-1 pb-1">{node ? "Add a loose step here" : "Add a step here"}</p>
-      {stepList.map((s) => (
-        <MenuItem key={s.kind} icon={s.icon} label={s.word} onClick={run(() => onAddStep(s.kind))} />
-      ))}
-    </>
-  );
+  const steps = <MenuItem icon={Plus} label={node ? "Add a loose step…" : "Add a step here…"} onClick={() => setPicking(true)} />;
+
+  if (picking)
+    return (
+      <div
+        ref={ref}
+        role="menu"
+        className="absolute z-30 overflow-y-auto overscroll-contain rounded-xl border border-line bg-bg p-2 shadow-[0_20px_48px_rgba(17,17,17,0.16)]"
+        style={{ left, top, width: W, maxHeight: box.h - 16 }}
+        onContextMenu={(e) => e.preventDefault()}
+      >
+        <button type="button" className="link mb-2 px-1 text-[12.5px] text-muted" onClick={() => setPicking(false)}>
+          ← Back
+        </button>
+        <StepGrid compact onAdd={(c) => run(() => onAddStep(c))()} />
+      </div>
+    );
 
   return (
-    <div ref={ref} role="menu" className="absolute z-30 rounded-xl border border-line bg-bg p-1.5 shadow-[0_20px_48px_rgba(17,17,17,0.16)]" style={{ left, top, width: W }} onContextMenu={(e) => e.preventDefault()}>
+    <div
+      ref={ref}
+      role="menu"
+      className="absolute z-30 overflow-y-auto overscroll-contain rounded-xl border border-line bg-bg p-1.5 shadow-[0_20px_48px_rgba(17,17,17,0.16)]"
+      style={{ left, top, width: W, maxHeight: box.h - 16 }}
+      onContextMenu={(e) => e.preventDefault()}
+    >
       {on.kind === "pane" && (
         <>
+          <MenuItem icon={StickyNote} label="Add a note here" onClick={run(more.onAddNote)} />
+          <div className="my-1.5 h-px bg-line" />
           {steps}
           <div className="my-1.5 h-px bg-line" />
           <TunnelSection title="Local tunnel" tunnels={tunnels} onPick={(id) => (onTunnel(id), onClose())} />
@@ -1480,6 +2100,7 @@ function ContextMenu({
       {node?.data.role === "site" && (
         <>
           <MenuItem icon={Eye} label="Details" onClick={run(() => onOpen(node))} />
+          <MenuItem icon={Send} label="Send a test request" onClick={run(() => more.onTest(node.data.site!.id))} />
           <p className="label px-2.5 pt-2 pb-1">Checks</p>
           <div className="grid grid-cols-7 gap-1 px-1.5 pb-1">
             {checkList.map((c) => (
@@ -1492,6 +2113,23 @@ function ContextMenu({
           {steps}
           <div className="my-1.5 h-px bg-line" />
           <TunnelSection title="Send to a tunnel" tunnels={tunnels} onPick={(id) => (onTunnel(id, node.data.site!.id), onClose())} />
+          <div className="my-1.5 h-px bg-line" />
+          <p className="label px-2.5 pt-1 pb-1">Route</p>
+          <MenuItem icon={ClipboardCopy} label="Copy route" onClick={run(() => more.onCopyRoute(node.data.site!.id))} />
+          {more.clip && more.clip.from !== node.data.site!.host && (
+            <MenuItem icon={ClipboardPaste} label={`Paste route of ${more.clip.from}`} onClick={run(() => more.onPasteRoute(node.data.site!.id))} />
+          )}
+          {more.templates.map((t) => (
+            <div key={t.id} className="flex items-center">
+              <MenuItem icon={ClipboardPaste} label={`Use ${t.name}`} onClick={run(() => more.onApplyTemplate(node.data.site!.id, t))} />
+              <button type="button" aria-label={`Delete template ${t.name}`} title="Delete template" className="grid size-7 shrink-0 place-items-center rounded-md text-faint hover:bg-err-soft hover:text-err" onClick={run(() => more.onDeleteTemplate(t.id))}>
+                <X size={13} />
+              </button>
+            </div>
+          ))}
+          <NameForm placeholder="Save as template" button="Save" onSubmit={(name) => run(() => more.onSaveTemplate(node.data.site!.id, name))()} />
+          <div className="my-1.5 h-px bg-line" />
+          <GroupSection canvasId={node.id} more={more} run={run} />
           <div className="my-1.5 h-px bg-line" />
           <MenuItem icon={ArrowUpRight} label="Site page" href={`/sites/${node.data.site!.id}`} />
           <MenuItem icon={EyeOff} label="Remove from map" onClick={run(() => onUnplace(node.id))} />
@@ -1506,12 +2144,36 @@ function ContextMenu({
       {node?.data.role === "target" && !isStep && (
         <>
           <MenuItem icon={Eye} label="Details" onClick={run(() => onOpen(node))} />
+          {(node.data.target?.kind === "service" || node.data.target?.kind === "address") && (
+            <MenuItem icon={PlugZap} label="Probe it now" onClick={run(() => more.onProbe(node.data.target!))} />
+          )}
+          {node.data.target && (
+            <MenuItem
+              icon={TriangleAlert}
+              label={more.whatIf.has(node.data.target.key) ? "Back to how it is" : "What if it were down"}
+              onClick={run(() => more.onWhatIf(node.data.target!.key))}
+            />
+          )}
           {node.data.target?.serviceId && <MenuItem icon={Pencil} label="Edit service" href={`/services?open=${node.data.target.serviceId}`} />}
+          <div className="my-1.5 h-px bg-line" />
+          <GroupSection canvasId={node.id} more={more} run={run} />
+          <div className="my-1.5 h-px bg-line" />
           {/* A destination a site on the map sends to stays drawn, so its cable has an end. */}
           {!(node.data.users ?? 0) && <MenuItem icon={EyeOff} label="Remove from map" onClick={run(() => onUnplace(node.id))} />}
         </>
       )}
       {node?.data.role === "visitors" && <MenuItem icon={Maximize2} label="Fit to screen" onClick={run(onFit)} />}
+      {node?.data.role === "note" && node.data.noteId && <MenuItem icon={Trash2} label="Delete note" danger onClick={run(() => more.onDeleteNote(node.data.noteId!))} />}
+      {node?.data.role === "frame" &&
+        (node.data.groupId ? (
+          <>
+            <p className="label px-2.5 pt-1 pb-1">Group name</p>
+            <NameForm placeholder="Group name" button="Rename" initial={node.data.label ?? ""} onSubmit={(name) => run(() => more.onRenameGroup(node.data.groupId!, name))()} />
+            <MenuItem icon={Group} label="Ungroup" onClick={run(() => more.onUngroup(node.data.groupId!))} />
+          </>
+        ) : (
+          <MenuItem icon={Maximize2} label="Fit to screen" onClick={run(onFit)} />
+        ))}
       {edge && (
         <>
           {!edge.id.startsWith("v:") && <MenuItem icon={Eye} label="Details" onClick={run(() => onOpenEdge(edge))} />}

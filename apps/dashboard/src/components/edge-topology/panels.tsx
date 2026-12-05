@@ -1,14 +1,44 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Braces, Copy, CornerUpRight, Database, EyeOff, Filter, Gauge, Globe, KeyRound, Lock, ShieldCheck, Split, Trash2, Unplug, Zap, type LucideIcon } from "lucide-react";
-import type { ApiDomain, ApiEdge, ApiNode, ApiPipeline, ApiService } from "@/lib/api-types";
+import {
+  ArrowLeftRight,
+  Braces,
+  Clock,
+  Construction,
+  Copy,
+  CornerUpRight,
+  Database,
+  EyeOff,
+  Filter,
+  Flag,
+  Gauge,
+  Globe,
+  Heading,
+  Hourglass,
+  KeyRound,
+  LifeBuoy,
+  Lock,
+  Network,
+  Replace,
+  RotateCw,
+  Route,
+  Scale,
+  Search,
+  ShieldCheck,
+  Split,
+  Trash2,
+  Unplug,
+  Zap,
+  type LucideIcon,
+} from "lucide-react";
+import type { ApiDomain, ApiEdge, ApiNode, ApiPipeline, ApiService, MatchOn } from "@/lib/api-types";
 import { toApiPipeline, toUiDomain } from "@/lib/adapt";
 import { cn } from "@/lib/format";
 import { Choice, ToggleRow } from "@/components/ui/form-bits";
 import { createEditorStore, EditorContext } from "@/components/topology/store";
 import { SlotPanel } from "@/components/topology/slot-panel";
-import type { StepKind } from "./model";
+import { stepChoices, stepFamily, stepLabel, type StepChoice, type StepFamily } from "./model";
 
 export type Slot = "tls" | "rate_limit" | "geo_ip" | "waf" | "auth" | "cache" | "sanitizer";
 
@@ -22,15 +52,90 @@ export const checkList: { slot: Slot; icon: LucideIcon; word: string }[] = [
   { slot: "sanitizer", icon: EyeOff, word: "Clean errors" },
 ];
 
-export const stepList: { kind: StepKind; icon: LucideIcon; word: string }[] = [
-  { kind: "splitter", icon: Split, word: "Split" },
-  { kind: "match", icon: Filter, word: "Header match" },
-  { kind: "mirror", icon: Copy, word: "Shadow copy" },
-  { kind: "chaos", icon: Zap, word: "Fault" },
-  { kind: "mock", icon: Braces, word: "Fixed response" },
-  { kind: "redirect", icon: CornerUpRight, word: "Redirect" },
-  // Local tunnels are not steps: they are shared targets, picked or made from the tunnel list.
+type StepItem = { choice: StepChoice; icon: LucideIcon; word: string; hint: string };
+
+/** Every step you can add, by what it is for. Local tunnels are not here: they are shared targets. */
+export const stepGroups: { title: string; items: StepItem[] }[] = [
+  {
+    title: "Send some requests elsewhere",
+    items: [
+      { choice: "match_path", icon: Route, word: "Path", hint: "/api to another service" },
+      { choice: "match", icon: Filter, word: "Header", hint: "A header or cookie equals a value" },
+      { choice: "match_method", icon: ArrowLeftRight, word: "Method", hint: "Writes to one service, reads to another" },
+      { choice: "match_query", icon: Search, word: "Query", hint: "?preview=1 to the new version" },
+      { choice: "match_ip", icon: Network, word: "Visitor address", hint: "Your office to the beta" },
+      { choice: "match_country", icon: Flag, word: "Country", hint: "Visitors from one country" },
+      { choice: "match_schedule", icon: Clock, word: "Time of day", hint: "Office hours, a promo window" },
+    ],
+  },
+  {
+    title: "Share the load, stay up",
+    items: [
+      { choice: "splitter", icon: Split, word: "Split", hint: "Fixed shares: canary, blue-green" },
+      { choice: "balance", icon: Scale, word: "Load balance", hint: "Spread over several services" },
+      { choice: "failover", icon: LifeBuoy, word: "Failover", hint: "A backup when the main one fails" },
+      { choice: "retry", icon: RotateCw, word: "Retry", hint: "Try again, with a time limit" },
+      { choice: "mirror", icon: Copy, word: "Shadow copy", hint: "Copy real traffic to a test" },
+    ],
+  },
+  {
+    title: "Change the request",
+    items: [
+      { choice: "rewrite", icon: Replace, word: "Rewrite path", hint: "/api/users becomes /users" },
+      { choice: "headers", icon: Heading, word: "Headers", hint: "Set or remove, both ways" },
+    ],
+  },
+  {
+    title: "Guard this route",
+    items: [
+      { choice: "limit", icon: Gauge, word: "Rate limit", hint: "Like 5 a second on /login" },
+      { choice: "login", icon: KeyRound, word: "Login", hint: "A password on /admin" },
+      { choice: "cache", icon: Database, word: "Cache", hint: "Keep answers for a while" },
+      { choice: "waitroom", icon: Hourglass, word: "Waiting room", hint: "At most N at once" },
+      { choice: "maintenance", icon: Construction, word: "Maintenance", hint: "A page, you still get in" },
+    ],
+  },
+  {
+    title: "Answer from the edge",
+    items: [
+      { choice: "mock", icon: Braces, word: "Fixed response", hint: "A JSON or text answer" },
+      { choice: "redirect", icon: CornerUpRight, word: "Redirect", hint: "Send visitors to a URL" },
+      { choice: "chaos", icon: Zap, word: "Fault", hint: "Add delay or errors to test" },
+    ],
+  },
 ];
+export const stepList: StepItem[] = stepGroups.flatMap((g) => g.items);
+
+/** Each step kind's icon, for the map and the panels. */
+export const stepIcon: Record<string, LucideIcon> = {
+  splitter: Split,
+  mirror: Copy,
+  chaos: Zap,
+  mock: Braces,
+  redirect: CornerUpRight,
+  rewrite: Replace,
+  headers: Heading,
+  failover: LifeBuoy,
+  balance: Scale,
+  retry: RotateCw,
+  limit: Gauge,
+  login: KeyRound,
+  cache: Database,
+  maintenance: Construction,
+  waitroom: Hourglass,
+};
+/** A family's colours: the icon tile, and its name in the key. */
+export const familyTone: Record<StepFamily, { tile: string; dot: string; word: string }> = {
+  route: { tile: "bg-accent-soft text-accent", dot: "bg-accent", word: "Route" },
+  share: { tile: "bg-ok-soft text-ok", dot: "bg-ok", word: "Share" },
+  change: { tile: "bg-warn-soft text-warn", dot: "bg-warn", word: "Change" },
+  guard: { tile: "bg-ink text-white", dot: "bg-ink", word: "Guard" },
+  fault: { tile: "bg-err-soft text-err", dot: "bg-err", word: "Fault" },
+  answer: { tile: "bg-surface-2 text-ink-2", dot: "bg-faint", word: "Answer" },
+};
+const choiceFamily = (c: StepChoice) => stepFamily(stepChoices[c].kind);
+
+export const matchIcon: Record<string, LucideIcon> = { header: Filter, path: Route, method: ArrowLeftRight, query: Search, ip: Network, country: Flag, schedule: Clock };
 
 const isOn = (site: ApiDomain, slot: Slot) => (slot === "tls" ? site.cert?.mode !== "none" : !!site.pipeline?.[slot]?.enabled);
 
@@ -59,19 +164,33 @@ export function CheckGrid({ site, onCheck }: { site: ApiDomain; onCheck: (slot: 
   );
 }
 
-export function StepGrid({ onAdd }: { onAdd: (kind: StepKind) => void }) {
+/** Every step, grouped. compact: icon and name only (the hint shows on hover), for menus. */
+export function StepGrid({ onAdd, compact }: { onAdd: (choice: StepChoice) => void; compact?: boolean }) {
   return (
-    <div className="grid grid-cols-2 gap-1.5">
-      {stepList.map((s) => (
-        <button
-          key={s.kind}
-          type="button"
-          onClick={() => onAdd(s.kind)}
-          className="flex items-center gap-2 rounded-lg border border-dashed border-line-strong px-2.5 py-2 text-left text-[13px] transition-colors hover:border-ink hover:bg-surface"
-        >
-          <s.icon size={14} strokeWidth={1.7} className="text-muted" />
-          {s.word}
-        </button>
+    <div className="flex flex-col gap-3">
+      {stepGroups.map((g) => (
+        <div key={g.title}>
+          <p className="label px-1 pb-1.5">{g.title}</p>
+          <div className="grid grid-cols-2 gap-1">
+            {g.items.map((s) => (
+              <button
+                key={s.choice}
+                type="button"
+                title={s.hint}
+                onClick={() => onAdd(s.choice)}
+                className="group/step flex items-start gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-surface"
+              >
+                <span className={cn("mt-px grid size-6 shrink-0 place-items-center rounded-md transition-transform group-hover/step:scale-110", familyTone[choiceFamily(s.choice)].tile)}>
+                  <s.icon size={13} strokeWidth={1.8} />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-[13px] leading-6 font-medium">{s.word}</span>
+                  {!compact && <span className="block text-[11.5px] leading-tight text-muted">{s.hint}</span>}
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
       ))}
     </div>
   );
@@ -89,31 +208,31 @@ export function nodeName(site: ApiDomain, id: string, services: ApiService[]): s
       return site.host;
     case "upstream":
       return n.service_id ? (services.find((s) => s.id === n.service_id)?.name ?? n.service_id) : strip(n.address).split("/")[0];
-    case "splitter":
-      return "Split";
-    case "match":
-      return `If ${n.header}: ${n.value}`;
-    case "mirror":
-      return `Copy ${n.sample_rate_pct ?? 0}%`;
-    case "chaos":
-      return "Fault";
-    case "mock":
-      return `Fixed ${n.mock_status ?? 200}`;
-    case "redirect":
-      return `Redirect ${n.redirect_code ?? 301}`;
     case "tunnel":
       return "Local tunnel";
+    default:
+      return stepLabel(n);
   }
 }
 
 const stepTitle: Record<string, string> = {
   splitter: "Traffic split",
-  match: "Header match",
+  match: "Match",
   mirror: "Shadow copy",
   chaos: "Fault",
   mock: "Fixed response",
   redirect: "Redirect",
   tunnel: "Local tunnel",
+  rewrite: "Rewrite path",
+  headers: "Headers",
+  failover: "Failover",
+  balance: "Load balance",
+  retry: "Retry",
+  limit: "Rate limit on this route",
+  login: "Login on this route",
+  cache: "Cache on this route",
+  maintenance: "Maintenance page",
+  waitroom: "Waiting room",
 };
 
 /** A text or number field that commits when it loses focus or on Enter. */
@@ -174,6 +293,7 @@ export function StepPanel({
   onEdgeWeight,
   onRemove,
   onBack,
+  onPromote,
 }: {
   site: ApiDomain;
   node: ApiNode;
@@ -183,6 +303,8 @@ export function StepPanel({
   onEdgeWeight: (edgeId: string, weight: number) => void;
   onRemove: () => void;
   onBack: () => void;
+  /** failover: make this cable the main one */
+  onPromote?: (edgeId: string) => void;
 }) {
   const outs = site.routes.edges.filter((e) => e.from === node.id);
   const ins = site.routes.edges.filter((e) => e.to === node.id);
@@ -212,12 +334,10 @@ export function StepPanel({
         </div>
       )}
 
-      {node.kind === "match" && (
-        <>
-          <Field id={`${f}-h`} label="Header or cookie" value={node.header ?? ""} readOnly={readOnly} onCommit={(v) => onChange({ header: v.trim() }, `match on ${v.trim()}`)} />
-          <Field id={`${f}-v`} label="Equals" value={node.value ?? ""} readOnly={readOnly} onCommit={(v) => onChange({ value: v }, `match value ${v}`)} />
-          <p className="text-[12.5px] text-muted">Requests that carry it go to {outs[0] ? nodeName(site, outs[0].to, services) : "nothing yet"}; everyone else takes the everyday route.</p>
-        </>
+      {node.kind === "match" && <MatchForm key={node.match_on ?? "header"} node={node} f={f} readOnly={readOnly} onChange={onChange} to={outs[0] ? nodeName(site, outs[0].to, services) : undefined} />}
+
+      {node.kind !== "match" && node.kind in moreForms && (
+        <StepForm node={node} f={f} readOnly={readOnly} onChange={onChange} outs={outs.map((e) => ({ id: e.id, name: nodeName(site, e.to, services) }))} onPromote={onPromote} />
       )}
 
       {node.kind === "mirror" && (
@@ -276,6 +396,385 @@ export function StepPanel({
   );
 }
 
+/* ---------------- the editors for matches and the newer steps ---------------- */
+
+type Patch = (patch: Partial<ApiNode>, what: string) => void;
+
+const lines = (s: string) =>
+  s
+    .split(/[\n,]/)
+    .map((x) => x.trim())
+    .filter(Boolean);
+
+/** A list typed one per line (or comma separated), committed when it loses focus. */
+function LinesField({ id, label, value, onCommit, readOnly, placeholder, rows = 3 }: { id: string; label: string; value: string[]; onCommit: (v: string[]) => void; readOnly?: boolean; placeholder?: string; rows?: number }) {
+  const [v, setV] = useState(value.join("\n"));
+  return (
+    <div className="field">
+      <label htmlFor={id}>{label}</label>
+      <textarea
+        id={id}
+        rows={rows}
+        className="input h-auto resize-none py-2 font-mono text-[12.5px]"
+        value={v}
+        readOnly={readOnly}
+        placeholder={placeholder}
+        spellCheck={false}
+        onChange={(e) => setV(e.target.value)}
+        onBlur={() => lines(v).join("\n") !== value.join("\n") && onCommit(lines(v))}
+      />
+    </div>
+  );
+}
+
+/** Header pairs, one "Name: value" per line. */
+function PairsField({ id, label, value, onCommit, readOnly, placeholder }: { id: string; label: string; value: Record<string, string>; onCommit: (v: Record<string, string>) => void; readOnly?: boolean; placeholder?: string }) {
+  const text = (m: Record<string, string>) =>
+    Object.entries(m)
+      .map(([k, x]) => `${k}: ${x}`)
+      .join("\n");
+  const [v, setV] = useState(text(value));
+  const parse = (s: string) => {
+    const out: Record<string, string> = {};
+    for (const l of s.split("\n")) {
+      const i = l.indexOf(":");
+      if (i > 0) out[l.slice(0, i).trim()] = l.slice(i + 1).trim();
+    }
+    return out;
+  };
+  return (
+    <div className="field">
+      <label htmlFor={id}>{label}</label>
+      <textarea
+        id={id}
+        rows={3}
+        className="input h-auto resize-none py-2 font-mono text-[12.5px]"
+        value={v}
+        readOnly={readOnly}
+        placeholder={placeholder}
+        spellCheck={false}
+        onChange={(e) => setV(e.target.value)}
+        onBlur={() => text(parse(v)) !== text(value) && onCommit(parse(v))}
+      />
+    </div>
+  );
+}
+
+/** Small toggles in a row: methods, days. */
+function Chips<T extends string | number>({ label, options, value, onChange, readOnly }: { label: string; options: { value: T; label: string }[]; value: T[]; onChange: (v: T[]) => void; readOnly?: boolean }) {
+  return (
+    <div className="field">
+      <span className="field-label">{label}</span>
+      <div className="flex flex-wrap gap-1.5">
+        {options.map((o) => {
+          const on = value.includes(o.value);
+          return (
+            <button
+              key={String(o.value)}
+              type="button"
+              aria-pressed={on}
+              disabled={readOnly}
+              onClick={() => onChange(on ? value.filter((x) => x !== o.value) : [...value, o.value])}
+              className={cn("h-8 rounded-full px-3 text-[12.5px] font-medium transition-colors", on ? "bg-ink text-white" : "bg-surface text-ink-2 hover:bg-surface-2")}
+            >
+              {o.label}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+const matchKinds: { value: MatchOn; label: string; choice: StepChoice }[] = [
+  { value: "path", label: "Path", choice: "match_path" },
+  { value: "header", label: "Header", choice: "match" },
+  { value: "method", label: "Method", choice: "match_method" },
+  { value: "query", label: "Query", choice: "match_query" },
+  { value: "ip", label: "Address", choice: "match_ip" },
+  { value: "country", label: "Country", choice: "match_country" },
+  { value: "schedule", label: "Time", choice: "match_schedule" },
+];
+
+function MatchForm({ node, f, readOnly, onChange, to }: { node: ApiNode; f: string; readOnly: boolean; onChange: Patch; to?: string }) {
+  const on = node.match_on ?? "header";
+  const set = (patch: Partial<ApiNode>, what: string) => onChange(patch, what);
+  return (
+    <>
+      <div className="field">
+        <span className="field-label">Compare</span>
+        <div className="seg flex-wrap" role="group" aria-label="What this match compares">
+          {matchKinds.map((m) => (
+            <button
+              key={m.value}
+              type="button"
+              aria-pressed={on === m.value}
+              disabled={readOnly}
+              onClick={() => on !== m.value && set({ days: undefined, time_from: undefined, time_to: undefined, tz: undefined, ...stepChoices[m.choice].props }, `match on ${m.label.toLowerCase()}`)}
+            >
+              {m.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {on === "header" && (
+        <>
+          <Field id={`${f}-h`} label="Header or cookie" value={node.header ?? ""} readOnly={readOnly} onCommit={(v) => set({ header: v.trim() }, `match on ${v.trim()}`)} />
+          <Field id={`${f}-v`} label="Equals" value={node.value ?? ""} readOnly={readOnly} onCommit={(v) => set({ value: v }, `match value ${v}`)} />
+        </>
+      )}
+      {on === "path" && (
+        <LinesField
+          id={`${f}-p`}
+          label="Paths"
+          value={lines(node.value ?? "")}
+          readOnly={readOnly}
+          placeholder={"/api\n/v2*"}
+          onCommit={(v) => set({ value: v.join(",") }, `match paths ${v.join(", ")}`)}
+        />
+      )}
+      {on === "path" && <p className="-mt-3 text-[12.5px] text-muted">/api covers /api and everything under it, not /apis. End with * for any path that starts so.</p>}
+      {on === "method" && (
+        <Chips
+          label="Methods"
+          readOnly={readOnly}
+          value={lines(node.value ?? "").map((x) => x.toUpperCase())}
+          options={["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"].map((m) => ({ value: m, label: m }))}
+          onChange={(v) => set({ value: v.join(",") }, `match methods ${v.join(", ")}`)}
+        />
+      )}
+      {on === "query" && (
+        <>
+          <Field id={`${f}-q`} label="Query parameter" value={node.header ?? ""} readOnly={readOnly} onCommit={(v) => set({ header: v.trim() }, `match ?${v.trim()}`)} />
+          <Field id={`${f}-qv`} label="Equals (empty: any value)" value={node.value ?? ""} readOnly={readOnly} onCommit={(v) => set({ value: v }, `match ?${node.header}=${v}`)} />
+        </>
+      )}
+      {on === "ip" && (
+        <LinesField
+          id={`${f}-ip`}
+          label="Visitor addresses and ranges"
+          value={lines(node.value ?? "")}
+          readOnly={readOnly}
+          placeholder={"203.0.113.7\n10.0.0.0/8"}
+          onCommit={(v) => set({ value: v.join(",") }, `match addresses ${v.join(", ")}`)}
+        />
+      )}
+      {on === "country" && (
+        <LinesField
+          id={`${f}-c`}
+          label="Countries (two-letter codes)"
+          value={lines(node.value ?? "")}
+          readOnly={readOnly}
+          rows={2}
+          placeholder={"ID\nSG"}
+          onCommit={(v) => set({ value: v.map((x) => x.toUpperCase()).join(",") }, `match countries ${v.join(", ")}`)}
+        />
+      )}
+      {on === "country" && <p className="-mt-3 text-[12.5px] text-muted">The country comes from Cloudflare, or from the GeoIP file when the edge has one.</p>}
+      {on === "schedule" && (
+        <>
+          <Chips
+            label="Days (none: every day)"
+            readOnly={readOnly}
+            value={node.days ?? []}
+            options={["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((d, i) => ({ value: i, label: d }))}
+            onChange={(v) => set({ days: [...v].sort() }, "match days")}
+          />
+          <div className="grid grid-cols-2 gap-3">
+            <Field id={`${f}-from`} label="From" type="time" value={node.time_from ?? ""} readOnly={readOnly} onCommit={(v) => set({ time_from: v }, `match from ${v}`)} />
+            <Field id={`${f}-to`} label="Until" type="time" value={node.time_to ?? ""} readOnly={readOnly} onCommit={(v) => set({ time_to: v }, `match until ${v}`)} />
+          </div>
+          <Field id={`${f}-tz`} label="Time zone" value={node.tz ?? ""} readOnly={readOnly} onCommit={(v) => set({ tz: v.trim() }, `match time zone ${v.trim()}`)} />
+        </>
+      )}
+
+      <p className="text-[12.5px] text-muted">
+        Requests that match go to <span className="font-medium text-ink">{to ?? "nothing yet"}</span>; the rest take the everyday route. Matches are tried top to bottom, the first one wins.
+      </p>
+    </>
+  );
+}
+
+const moreForms: Record<string, true> = { rewrite: true, headers: true, failover: true, balance: true, retry: true, limit: true, login: true, cache: true, maintenance: true, waitroom: true };
+
+function StepForm({
+  node,
+  f,
+  readOnly,
+  onChange,
+  outs,
+  onPromote,
+}: {
+  node: ApiNode;
+  f: string;
+  readOnly: boolean;
+  onChange: Patch;
+  outs: { id: string; name: string }[];
+  onPromote?: (edgeId: string) => void;
+}) {
+  const num = (s: string, fallback: number) => (Number.isFinite(Number(s)) && s.trim() !== "" ? Number(s) : fallback);
+  const next = outs[0]?.name ?? "nothing yet";
+  const note = (t: React.ReactNode) => <p className="text-[12.5px] text-muted">{t}</p>;
+  switch (node.kind) {
+    case "rewrite": {
+      const sample = `${node.strip_prefix || ""}/users`.replace(/\/+/g, "/");
+      const strip = (node.strip_prefix ?? "").replace(/\/$/, "");
+      const rest = strip && (sample === strip || sample.startsWith(strip + "/")) ? sample.slice(strip.length) || "/" : sample;
+      const after = `${(node.add_prefix ?? "").replace(/\/$/, "")}${rest}`;
+      return (
+        <>
+          <div className="grid grid-cols-2 gap-3">
+            <Field id={`${f}-sp`} label="Remove from the front" value={node.strip_prefix ?? ""} readOnly={readOnly} onCommit={(v) => onChange({ strip_prefix: v.trim() || undefined }, `rewrite removes ${v.trim() || "nothing"}`)} />
+            <Field id={`${f}-ap`} label="Put in front" value={node.add_prefix ?? ""} readOnly={readOnly} onCommit={(v) => onChange({ add_prefix: v.trim() || undefined }, `rewrite adds ${v.trim() || "nothing"}`)} />
+          </div>
+          <p className="flex items-center gap-2 rounded-xl bg-surface px-3 py-2.5 font-mono text-[12.5px]">
+            <span className="truncate">{sample}</span>
+            <span className="text-muted">→</span>
+            <span className="truncate font-medium">{after}</span>
+          </p>
+          {note(<>Then on to {next}. Visitors still see the address they asked for.</>)}
+        </>
+      );
+    }
+    case "headers":
+      return (
+        <>
+          <p className="label">On the way in, to {next}</p>
+          <PairsField id={`${f}-sq`} label="Set" value={node.set_request_headers ?? {}} readOnly={readOnly} placeholder="X-Tenant: acme" onCommit={(v) => onChange({ set_request_headers: v }, "headers: set on requests")} />
+          <LinesField id={`${f}-rq`} label="Remove" rows={2} value={node.remove_request_headers ?? []} readOnly={readOnly} placeholder="X-Debug" onCommit={(v) => onChange({ remove_request_headers: v }, "headers: removed from requests")} />
+          <p className="label mt-2">On the way out, to the visitor</p>
+          <PairsField id={`${f}-ss`} label="Set" value={node.set_response_headers ?? {}} readOnly={readOnly} placeholder={"X-Frame-Options: DENY\nAccess-Control-Allow-Origin: *"} onCommit={(v) => onChange({ set_response_headers: v }, "headers: set on answers")} />
+          <LinesField id={`${f}-rs`} label="Remove" rows={2} value={node.remove_response_headers ?? []} readOnly={readOnly} placeholder="Server" onCommit={(v) => onChange({ remove_response_headers: v }, "headers: removed from answers")} />
+        </>
+      );
+    case "failover":
+      return (
+        <>
+          <ol className="flex flex-col gap-1.5">
+            {outs.map((o, i) => (
+              <li key={o.id} className="flex items-center gap-3 rounded-xl bg-surface px-3 py-2">
+                <span className={cn("num grid size-6 shrink-0 place-items-center rounded-full text-[11.5px] font-semibold", i === 0 ? "bg-ink text-white" : "bg-bg text-ink-2")}>{i + 1}</span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[13px] font-medium">{o.name}</span>
+                  <span className="block text-[11.5px] text-muted">{i === 0 ? "main" : `backup ${i}`}</span>
+                </span>
+                {i > 0 && !readOnly && onPromote && (
+                  <button type="button" className="btn btn--quiet btn--sm" onClick={() => onPromote(o.id)}>
+                    Make main
+                  </button>
+                )}
+              </li>
+            ))}
+          </ol>
+          {note(
+            outs.length < 2
+              ? "Drag a second cable from this step to a backup service."
+              : "Every request goes to the main one. When it is down or answers 502, 503 or 504, the next one answers instead, and the visitor never sees the failure.",
+          )}
+        </>
+      );
+    case "balance":
+      return (
+        <>
+          <Choice
+            label="How to pick"
+            value={node.balance ?? "round_robin"}
+            onChange={(v) => !readOnly && onChange({ balance: v }, `balance ${v.replace("_", " ")}`)}
+            options={[
+              { value: "round_robin", label: "In turn", hint: "One each, in order" },
+              { value: "least_conn", label: "Least busy", hint: "Fewest open requests" },
+              { value: "sticky", label: "Sticky", hint: "Same visitor, same service" },
+              { value: "random", label: "Random", hint: "Any of them" },
+            ]}
+          />
+          {note(
+            outs.length < 2
+              ? "Drag more cables from this step to the services that share the load."
+              : `Shared between ${outs.map((o) => o.name).join(", ")}. A service that is down is skipped; a failed request gets one more try on another.`,
+          )}
+        </>
+      );
+    case "retry":
+      return (
+        <>
+          <div className="grid grid-cols-2 gap-3">
+            <Field id={`${f}-n`} label="Tries again" type="number" unit="times" value={node.retries ?? 0} readOnly={readOnly} onCommit={(v) => onChange({ retries: Math.max(0, Math.min(5, num(v, 2))) }, `retry ${v} times`)} />
+            <Field id={`${f}-t`} label="Time limit per try" type="number" unit="ms" value={node.timeout_ms ?? 0} readOnly={readOnly} onCommit={(v) => onChange({ timeout_ms: Math.max(0, num(v, 0)) }, `retry time limit ${v} ms`)} />
+          </div>
+          {note(<>After a 502, 503, 504 or the time limit, {next} is asked again. Only GET, HEAD, OPTIONS, PUT and DELETE: a POST could be done twice.</>)}
+        </>
+      );
+    case "limit":
+      return (
+        <>
+          <div className="grid grid-cols-2 gap-3">
+            <Field id={`${f}-r`} label="Requests a second" type="number" value={node.limit_rps ?? 1} readOnly={readOnly} onCommit={(v) => onChange({ limit_rps: Math.max(1, num(v, 5)) }, `route limit ${v}/s`)} />
+            <Field id={`${f}-b`} label="Burst" type="number" value={node.limit_burst ?? 0} readOnly={readOnly} onCommit={(v) => onChange({ limit_burst: Math.max(0, num(v, 0)) }, `route limit burst ${v}`)} />
+          </div>
+          {note("Per visitor address, on this route only. Beyond it, visitors get 429 and try again a second later.")}
+        </>
+      );
+    case "login":
+      return (
+        <>
+          <Field id={`${f}-u`} label="Username" value={node.login_user ?? ""} readOnly={readOnly} onCommit={(v) => onChange({ login_user: v.trim() }, `route login user ${v.trim()}`)} />
+          <Field
+            id={`${f}-pw`}
+            label={node.has_login || node.login_password ? "New password (empty: keep it)" : "Password"}
+            type="password"
+            value=""
+            readOnly={readOnly}
+            onCommit={(v) => v && onChange({ login_password: v }, "route login password")}
+          />
+          {note(<>Visitors are asked for these before {next}. The password is kept on the edge as a hash only, and the service never sees it.</>)}
+        </>
+      );
+    case "cache":
+      return (
+        <>
+          <Field id={`${f}-ttl`} label="Keep answers for" type="number" unit="seconds" value={node.cache_ttl_s ?? 60} readOnly={readOnly} onCommit={(v) => onChange({ cache_ttl_s: Math.max(1, num(v, 60)) }, `route cache ${v} s`)} />
+          <div className="-mt-3 flex flex-wrap gap-1.5">
+            {[
+              [60, "1 min"],
+              [300, "5 min"],
+              [3600, "1 hour"],
+              [86400, "1 day"],
+            ].map(([s, w]) => (
+              <button key={s} type="button" disabled={readOnly} onClick={() => onChange({ cache_ttl_s: s as number }, `route cache ${w}`)} className={cn("h-7 rounded-full px-2.5 text-[12px] font-medium", node.cache_ttl_s === s ? "bg-ink text-white" : "bg-surface text-ink-2 hover:bg-surface-2")}>
+                {w}
+              </button>
+            ))}
+          </div>
+          {note(<>GET answers from {next} are kept and given again without asking. Never for visitors with a cookie or a login, never answers that set a cookie.</>)}
+        </>
+      );
+    case "maintenance":
+      return (
+        <>
+          <BodyField id={`${f}-msg`} label="Message" rows={3} value={node.mock_body ?? ""} readOnly={readOnly} onCommit={(v) => onChange({ mock_body: v }, "maintenance message")} />
+          <LinesField
+            id={`${f}-allow`}
+            label="Still let these addresses in"
+            value={node.allow_ips ?? []}
+            readOnly={readOnly}
+            placeholder={"203.0.113.7\n10.0.0.0/8"}
+            onCommit={(v) => onChange({ allow_ips: v }, "maintenance: who still gets in")}
+          />
+          {note(outs.length ? <>Everyone else gets a 503 page that says it will be back soon. Listed addresses go on to {next}.</> : "Everyone gets a 503 page that says it will be back soon.")}
+        </>
+      );
+    case "waitroom":
+      return (
+        <>
+          <Field id={`${f}-max`} label="At most, at once" type="number" unit="requests" value={node.max_active ?? 100} readOnly={readOnly} onCommit={(v) => onChange({ max_active: Math.max(1, num(v, 100)) }, `waiting room ${v}`)} />
+          {note(<>Requests beyond that wait on a short page that tries again by itself every 10 seconds, so {next} is never swamped.</>)}
+        </>
+      );
+  }
+  return null;
+}
+
 /** A local tunnel: what reaches it goes to the app connected with `ayana link`. */
 function TunnelForm({ site, node, readOnly, onChange, f }: { site: ApiDomain; node: ApiNode; readOnly: boolean; onChange: (patch: Partial<ApiNode>, what: string) => void; f: string }) {
   const match = site.routes.edges.map((e) => (e.to === node.id ? site.routes.nodes.find((n) => n.id === e.from) : undefined)).find((n) => n?.kind === "match");
@@ -295,12 +794,12 @@ function TunnelForm({ site, node, readOnly, onChange, f }: { site: ApiDomain; no
   );
 }
 
-function BodyField({ id, value, onCommit, readOnly }: { id: string; value: string; onCommit: (v: string) => void; readOnly?: boolean }) {
+function BodyField({ id, value, onCommit, readOnly, label = "Body", rows = 6 }: { id: string; value: string; onCommit: (v: string) => void; readOnly?: boolean; label?: string; rows?: number }) {
   const [v, setV] = useState(value);
   return (
     <div className="field">
-      <label htmlFor={id}>Body</label>
-      <textarea id={id} rows={6} readOnly={readOnly} className="input h-auto resize-y py-2 font-mono text-[12.5px]" value={v} onChange={(e) => setV(e.target.value)} onBlur={() => v !== value && onCommit(v)} />
+      <label htmlFor={id}>{label}</label>
+      <textarea id={id} rows={rows} readOnly={readOnly} className="input h-auto resize-y py-2 font-mono text-[12.5px]" value={v} onChange={(e) => setV(e.target.value)} onBlur={() => v !== value && onCommit(v)} />
     </div>
   );
 }
@@ -454,11 +953,33 @@ export function CheckPanel({
       }),
     [store],
   );
+  const live = checkLive[slot];
+  const n = live ? (site.stats?.checks?.[live.stat] ?? 0) : 0;
   return (
     <EditorContext.Provider value={store}>
+      {/* What this check did just now, before how it is set */}
+      {live && (
+        <div className="flex items-baseline gap-2 border-b border-line px-6 pt-4 pb-3 text-[13px]">
+          <span className={cn("figure text-[20px]", n > 0 && (live.stop ? "text-err" : "text-accent"))}>{n}</span>
+          <span className="text-muted">
+            {live.verb} in the last minute
+            {(site.stats?.rps ?? 0) > 0 ? ` · of ${Math.round((site.stats?.rps ?? 0) * 60)} requests` : ""}
+          </span>
+        </div>
+      )}
       <div className={cn("flex min-h-0 flex-1 flex-col", readOnly && "pointer-events-none opacity-70")}>
         <SlotPanel id={slot} />
       </div>
     </EditorContext.Provider>
   );
 }
+
+/** Which live count belongs to which check, and what it means (stats.checks from the engine). */
+const checkLive: Partial<Record<Slot, { stat: string; verb: string; stop?: boolean }>> = {
+  rate_limit: { stat: "rate_limit", verb: "requests slowed down", stop: true },
+  geo_ip: { stat: "geo_ip", verb: "requests blocked by country or network", stop: true },
+  waf: { stat: "waf", verb: "requests blocked by the firewall", stop: true },
+  auth: { stat: "auth", verb: "requests refused at the login wall", stop: true },
+  cache: { stat: "cache_hit", verb: "requests answered from the cache" },
+  sanitizer: { stat: "cleaned", verb: "error answers cleaned" },
+};

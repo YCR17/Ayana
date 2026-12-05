@@ -8,6 +8,7 @@
 
 import { api, apiEnabled, ApiError } from "./api";
 import type { Draft } from "@/components/edge-topology/model";
+import type { ApiDomain } from "./api-types";
 
 /**
  * `placed`: the sites and destinations put on the map (canvas ids, "site:ID" and "t:KEY").
@@ -15,12 +16,33 @@ import type { Draft } from "@/components/edge-topology/model";
  * someone adds them here. Missing in layouts saved before it existed: then everything that
  * exists counts as placed, so an old map looks the same.
  */
-export type TopoLayout = { positions: Record<string, { x: number; y: number }>; drafts: Draft[]; placed?: string[] };
+export type TopoLayout = {
+  positions: Record<string, { x: number; y: number }>;
+  drafts: Draft[];
+  placed?: string[];
+  /** text notes on the map; their positions are under "note:ID" in positions */
+  notes?: TopoNote[];
+  /** named frames around sites and destinations (canvas ids) */
+  groups?: TopoGroup[];
+  /** saved routes, to paste into any site */
+  templates?: RouteTemplate[];
+};
+
+export type TopoNote = { id: string; text: string };
+export type TopoGroup = { id: string; name: string; members: string[] };
+export type RouteTemplate = { id: string; name: string; routes: ApiDomain["routes"] };
 
 const KEY = "ayana-topology-layout";
 const empty: TopoLayout = { positions: {}, drafts: [] };
 
-const shape = (v: Partial<TopoLayout>): TopoLayout => ({ positions: v.positions ?? {}, drafts: v.drafts ?? [], ...(Array.isArray(v.placed) ? { placed: v.placed } : {}) });
+const shape = (v: Partial<TopoLayout>): TopoLayout => ({
+  positions: v.positions ?? {},
+  drafts: v.drafts ?? [],
+  ...(Array.isArray(v.placed) ? { placed: v.placed } : {}),
+  notes: Array.isArray(v.notes) ? v.notes : [],
+  groups: Array.isArray(v.groups) ? v.groups : [],
+  templates: Array.isArray(v.templates) ? v.templates : [],
+});
 
 function local(): TopoLayout {
   try {

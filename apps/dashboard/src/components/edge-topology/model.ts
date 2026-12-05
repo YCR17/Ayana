@@ -139,12 +139,16 @@ export function analyse(state: ApiEdgeState, tunnels?: TunnelInfo): { targets: M
         return;
       }
       const kids = out(id);
-      for (const e of kids) {
+      kids.forEach((e, i) => {
         if (n.kind === "splitter") walk(e.to, share * ((e.weight ?? 0) / 100), shadow, match, e.weight);
         else if (n.kind === "mirror") walk(e.to, share * ((n.sample_rate_pct ?? 0) / 100), true, match, undefined);
-        else if (n.kind === "match") walk(e.to, 0, shadow, `${n.header}: ${n.value}`, undefined);
+        else if (n.kind === "match") walk(e.to, 0, shadow, matchLabel(n), undefined);
+        // Backups wait; a balancer shares evenly; past a maintenance page only listed addresses go.
+        else if (n.kind === "failover") walk(e.to, i === 0 ? share : 0, shadow, match, undefined);
+        else if (n.kind === "balance") walk(e.to, share / kids.length, shadow, match, undefined);
+        else if (n.kind === "maintenance") walk(e.to, 0, shadow, match, undefined);
         else walk(e.to, share, shadow, match, undefined);
-      }
+      });
     };
     const router = site.routes.nodes.find((n) => n.kind === "router");
     if (router) for (const e of out(router.id)) walk(e.to, 1, false, undefined, undefined);
@@ -156,7 +160,7 @@ export function analyse(state: ApiEdgeState, tunnels?: TunnelInfo): { targets: M
 /* ---------------- layout ---------------- */
 
 export const SITE_W = 250;
-const SITE_H = 92;
+const SITE_H = 118; // the site card: header, check cable, numbers (views.tsx)
 const INNER_X = SITE_W + 70;
 const COL = 190;
 const ROW = 62;
@@ -164,7 +168,19 @@ const GAP = 26;
 const TARGET_H = 64;
 
 export type TopoNodeData = {
-  role: "site" | "target" | "inner" | "visitors" | "popup";
+  role: "site" | "target" | "inner" | "visitors" | "popup" | "frame" | "note";
+  /** a step that leads nowhere, or another problem worth seeing on the map itself */
+  warn?: string;
+  /** frame: the name on a group or host frame; note: the text */
+  label?: string;
+  /** frame: a group you made (editable) or a host in the infrastructure view (not) */
+  groupId?: string;
+  /** note: its id in the layout */
+  noteId?: string;
+  /** target: the result of the last probe from the map, shown for a while */
+  probe?: { ok: boolean; text: string };
+  /** target: pretended down for a what-if */
+  whatIf?: boolean;
   /** popup: what it shows, and how to close it */
   content?: ReactNode;
   onClose?: () => void;
@@ -208,7 +224,16 @@ export type TopoEdgeData = {
   /** a cable out of a loose step, to a shared target */
   draftId?: string;
   draftKey?: string;
+  /** where it leads is down (red), cut off by its breaker (amber), or a tunnel nobody holds (grey) */
+  status?: "down" | "degraded" | "offline";
+  /** part of the path being shown (a request, a test request) */
+  trail?: boolean;
+  /** what-if: the share it would carry, as a label, while a target is pretended down */
+  whatIf?: boolean;
 };
+
+/** A request's way across one site, to light on the map; `upto` plays it cable by cable. */
+export type Trail = { site: string; edges: string[]; upto?: number };
 export type TopoNode = Node<TopoNodeData>;
 export type TopoEdge = Edge<TopoEdgeData>;
 
@@ -218,13 +243,25 @@ function depths(site: ApiDomain): Map<string, number> {
   const router = site.routes.nodes.find((n) => n.kind === "router");
   if (!router) return out;
   const q: [string, number][] = [[router.id, 0]];
-  while (q.length) {
-    const [id, d] = q.shift()!;
-    for (const e of site.routes.edges.filter((x) => x.from === id)) {
-      if (out.has(e.to)) continue;
-      out.set(e.to, d + 1);
-      q.push([e.to, d + 1]);
+  const visit = () => {
+    while (q.length) {
+      const [id, d] = q.shift()!;
+      for (const e of site.routes.edges.filter((x) => x.from === id)) {
+        if (out.has(e.to)) continue;
+        out.set(e.to, d + 1);
+        q.push([e.to, d + 1]);
+      }
     }
+  };
+  visit();
+  // Steps whose cable in was removed stay on the map, not connected, with what comes after them,
+  // so a cable can be drawn to them again.
+  for (const n of site.routes.nodes) {
+    if (n.kind === "router" || isEnd(n.kind) || out.has(n.id)) continue;
+    if (site.routes.edges.some((e) => e.to === n.id)) continue;
+    out.set(n.id, 1);
+    q.push([n.id, 1]);
+    visit();
   }
   return out;
 }
@@ -250,6 +287,12 @@ export function layout(
     drafts?: Draft[];
     /** connected tunnels and tunnels on the map */
     tunnels?: TunnelInfo;
+    /** a request's path to light; everything else fades */
+    trail?: Trail | null;
+    /** destinations pretended down: their share moves to the other branches */
+    whatIf?: Set<string>;
+    /** infrastructure view: destinations grouped by the machine or network they run on */
+    infra?: boolean;
   },
 ): { nodes: TopoNode[]; edges: TopoEdge[] } {
   const out = layoutInner(state, opts);
@@ -312,18 +355,21 @@ function layoutInner(state: ApiEdgeState, opts: Parameters<typeof layout>[1]): {
   const placeAt = (id: string, auto: { x: number; y: number }) => opts.positions[id] ?? free(id, auto);
 
   // Focus: the clicked node, its neighbours and the cables between them stay lit.
+  // A picked cable ("x:SITE:EDGE") lights only itself; its site stays as lit as when the site is picked.
+  const pickedCable = opts.focus?.startsWith("x:") ? opts.focus : null;
+  const focusAt = pickedCable ? `site:${pickedCable.split(":")[1]}` : opts.focus;
   const lit = new Set<string>();
-  if (opts.focus) {
-    lit.add(opts.focus);
+  if (focusAt) {
+    lit.add(focusAt);
     for (const l of links) {
-      if (`site:${l.site}` === opts.focus || `t:${l.target}` === opts.focus) {
+      if (`site:${l.site}` === focusAt || `t:${l.target}` === focusAt) {
         lit.add(`site:${l.site}`);
         lit.add(`t:${l.target}`);
         lit.add(l.id);
       }
     }
   }
-  const dimmed = (id: string) => !!opts.focus && !lit.has(id);
+  const dimmed = (id: string) => !!focusAt && !lit.has(id);
 
   // Sites, top to bottom.
   let y = 0;
@@ -376,7 +422,7 @@ function layoutInner(state: ApiEdgeState, opts: Parameters<typeof layout>[1]): {
             id: iid,
             type: "inner",
             position: placeAt(iid, { x: INNER_X + (d - 1) * COL, y: top }),
-            data: { role: "inner", inner: n, siteId: s.id, dim: dimmed(id), hot: opts.selected === iid, readOnly: opts.readOnly },
+            data: { role: "inner", inner: n, siteId: s.id, dim: dimmed(id), hot: opts.selected === iid, readOnly: opts.readOnly, warn: stepWarning(s, n) },
           });
         });
       }
@@ -394,31 +440,54 @@ function layoutInner(state: ApiEdgeState, opts: Parameters<typeof layout>[1]): {
     return ys?.length ? ys.reduce((a, b) => a + b, 0) / ys.length : Number.POSITIVE_INFINITY;
   };
   shown.sort((a, b) => bary(a) - bary(b) || a.label.localeCompare(b.label));
+  const targetData = (t: Target, id: string): TopoNodeData => ({
+    role: "target",
+    target: t,
+    users: visibleLinks.filter((l) => l.target === t.key).length,
+    dim: dimmed(id),
+    hot: opts.focus === id,
+    changed: t.serviceId ? opts.changed?.get(`service:${t.serviceId}`) : undefined,
+    readOnly: opts.readOnly,
+    whatIf: opts.whatIf?.has(t.key),
+  });
   let ty = 0;
-  for (const t of shown) {
-    const id = `t:${t.key}`;
-    const want = Number.isFinite(bary(t)) ? bary(t) - TARGET_H / 2 : ty;
-    const auto = !opts.positions[id];
-    const pos = placeAt(id, { x: targetX, y: Math.max(ty, want) });
-    const at = auto ? pos.y : Math.max(ty, want);
-    nodes.push({
-      id,
-      type: "target",
-      position: pos,
-      data: {
-        role: "target",
-        target: t,
-        users: visibleLinks.filter((l) => l.target === t.key).length,
-        dim: dimmed(id),
-        hot: opts.focus === id,
-        changed: t.serviceId ? opts.changed?.get(`service:${t.serviceId}`) : undefined,
-        readOnly: opts.readOnly,
-      },
-    });
-    ty = at + TARGET_H + 14;
+  if (opts.infra) {
+    // Infrastructure view: destinations stacked by where they run, each machine in a frame.
+    const groups = new Map<string, Target[]>();
+    for (const t of shown) groups.set(hostGroup(t), [...(groups.get(hostGroup(t)) ?? []), t]);
+    for (const [host, ts] of [...groups.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+      const top = ty;
+      ty += 34;
+      for (const t of ts) {
+        nodes.push({ id: `t:${t.key}`, type: "target", position: { x: targetX, y: ty }, data: targetData(t, `t:${t.key}`) });
+        ty += TARGET_H + 14;
+      }
+      nodes.push({
+        id: `frame:host:${host}`,
+        type: "frame",
+        position: { x: targetX - 18, y: top },
+        draggable: false,
+        selectable: false,
+        zIndex: -1,
+        style: { width: 236 + 36, height: ty - top + 4 },
+        data: { role: "frame", label: host },
+      });
+      ty += 30;
+    }
+  } else {
+    for (const t of shown) {
+      const id = `t:${t.key}`;
+      const want = Number.isFinite(bary(t)) ? bary(t) - TARGET_H / 2 : ty;
+      const auto = !opts.positions[id];
+      const pos = placeAt(id, { x: targetX, y: Math.max(ty, want) });
+      const at = auto ? pos.y : Math.max(ty, want);
+      nodes.push({ id, type: "target", position: pos, data: targetData(t, id) });
+      ty = at + TARGET_H + 14;
+    }
   }
 
   // Cables.
+  const trailNodes = new Set<string>(opts.trail ? ["visitors", `site:${opts.trail.site}`] : []);
   const rpsOf = new Map(state.sites.map((s) => [s.id, s.stats?.rps ?? 0]));
   const errOf = new Map(state.sites.map((s) => [s.id, s.stats?.error_pct ?? 0]));
   for (const s of sites) {
@@ -438,19 +507,47 @@ function layoutInner(state: ApiEdgeState, opts: Parameters<typeof layout>[1]): {
         }
         return `in:${s.id}:${n.id}`;
       };
-      const share = shareMap(s);
-      const live = opts.edgeStats?.[s.id];
+      const share = shareMap(s, opts.whatIf);
+      // A what-if touches this site: show where its traffic would go, not where it goes now.
+      const guess = !!opts.whatIf?.size && s.routes.nodes.some((n) => isEnd(n.kind) && opts.whatIf!.has(targetKeyOf(s, n) ?? ""));
+      const live = guess ? undefined : opts.edgeStats?.[s.id];
+      const onTrail = opts.trail?.site === s.id ? new Set(opts.trail.edges.slice(0, opts.trail.upto ?? opts.trail.edges.length)) : null;
       for (const e of s.routes.edges) {
         const from = nodeId(e.from);
         const to = nodeId(e.to);
         if (!from || !to) continue;
         const src = kinds.get(e.from);
+        const dest = kinds.get(e.to);
         const shadow = src?.kind === "mirror";
         // Real numbers when the edge reports this cable; otherwise the site's traffic times its share.
         const st = live?.[e.id];
         const r = st ? st.rps : siteRps * (share.get(e.to) ?? 0);
         const eErr = st ? st.error_pct : err;
-        const parts = [src?.kind === "splitter" ? `${e.weight ?? 0}%` : "", r > 0 ? fmtRate(r) : "", eErr >= 5 ? `${eErr.toFixed(0)}% err` : ""].filter(Boolean);
+        // A failover's cables are its order: main, then backups.
+        const order = src?.kind === "failover" ? s.routes.edges.filter((x) => x.from === src.id).indexOf(e) : -1;
+        const parts = [
+          src?.kind === "splitter" ? `${e.weight ?? 0}%` : order === 0 ? "main" : order > 0 ? `backup ${order}` : "",
+          r > 0 ? `${guess ? "≈ " : ""}${fmtRate(r)}` : "",
+          eErr >= 5 ? `${eErr.toFixed(0)}% err` : "",
+        ].filter(Boolean);
+        // Where it leads is down, cut off, or a tunnel nobody holds: say so on the cable itself.
+        const t = dest && isEnd(dest.kind) ? targets.get(targetKeyOf(s, dest) ?? "") : undefined;
+        const status: TopoEdgeData["status"] = !t
+          ? undefined
+          : opts.whatIf?.has(t.key)
+            ? "down"
+            : t.health === "down"
+              ? t.kind === "tunnel"
+                ? "offline"
+                : "down"
+              : t.health === "degraded"
+                ? "degraded"
+                : undefined;
+        const trail = !!onTrail?.has(e.id);
+        if (trail) {
+          trailNodes.add(from);
+          trailNodes.add(to);
+        }
         edges.push({
           id: `x:${s.id}:${e.id}`,
           source: from,
@@ -464,12 +561,15 @@ function layoutInner(state: ApiEdgeState, opts: Parameters<typeof layout>[1]): {
             shadow,
             idle: r === 0,
             label: parts.join(" · ") || undefined,
-            dim: dimmed(`site:${s.id}`),
-            hot: opts.focus === `site:${s.id}` || opts.focus === `x:${s.id}:${e.id}`,
+            dim: opts.trail ? !trail : dimmed(`site:${s.id}`),
+            hot: trail || (pickedCable ? pickedCable === `x:${s.id}:${e.id}` : opts.focus === `site:${s.id}`),
             siteId: s.id,
             edgeId: e.id,
             weight: e.weight,
             fromSplit: src?.kind === "splitter",
+            status,
+            trail,
+            whatIf: guess,
           },
         });
       }
@@ -530,34 +630,90 @@ function layoutInner(state: ApiEdgeState, opts: Parameters<typeof layout>[1]): {
         source: "visitors",
         target: `site:${s.id}`,
         type: "topo",
-        data: { rps: r, err: errOf.get(s.id) ?? 0, idle: r === 0, siteId: s.id, dim: dimmed(`site:${s.id}`), hot: opts.focus === `site:${s.id}` },
+        data: {
+          rps: r,
+          err: errOf.get(s.id) ?? 0,
+          idle: r === 0,
+          siteId: s.id,
+          dim: opts.trail ? opts.trail.site !== s.id : dimmed(`site:${s.id}`),
+          hot: opts.trail ? opts.trail.site === s.id : opts.focus === `site:${s.id}`,
+        },
       });
     }
   }
+  // A path is being shown: everything off it fades.
+  if (opts.trail) for (const n of nodes) if (n.data.role !== "frame") n.data = { ...n.data, dim: !trailNodes.has(n.id) };
   return { nodes, edges };
 }
 
-/** Share of the site's traffic arriving at each route node. */
-function shareMap(site: ApiDomain): Map<string, number> {
+/** What is wrong with a step, worth saying on the map itself. */
+function stepWarning(site: ApiDomain, n: ApiNode): string | undefined {
+  const outs = site.routes.edges.filter((e) => e.from === n.id);
+  if (n.kind !== "router" && !site.routes.edges.some((e) => e.to === n.id)) return "not connected: draw a cable to it";
+  if (n.kind === "maintenance") return outs.length ? undefined : "everyone sees the page";
+  if (forwards(n.kind) && n.kind !== "router" && outs.length === 0) return n.kind === "mirror" ? "copies to nothing" : "sends nowhere";
+  if (n.kind === "failover" && outs.length === 1) return "add a backup cable";
+  if (n.kind === "balance" && outs.length === 1) return "add a second cable";
+  if (n.kind === "login" && !n.has_login && !n.login_password) return "set a password";
+  if (n.kind === "splitter") {
+    const sum = outs.reduce((a, e) => a + (e.weight ?? 0), 0);
+    if (outs.length && sum !== 100) return `weights add up to ${sum}%`;
+  }
+  return undefined;
+}
+
+/** The machine or network a destination runs on, for the infrastructure view. */
+export function hostGroup(t: Target): string {
+  if (t.kind === "tunnel") return "Local tunnels";
+  if (t.kind === "mock" || t.kind === "redirect") return "Answered by Ayana";
+  const raw = t.kind === "service" ? t.sub : (t.address ?? t.sub);
+  const host = raw.replace(/^https?:\/\//i, "").split("/")[0];
+  return host.startsWith("[") ? host.slice(0, host.indexOf("]") + 1) : host.split(":")[0] || "unknown";
+}
+
+/**
+ * Share of the site's traffic arriving at each route node. With destinations pretended down
+ * (what-if), a split sends their share to its other branches, as retries and breakers would.
+ */
+function shareMap(site: ApiDomain, down?: Set<string>): Map<string, number> {
   const m = new Map<string, number>();
   const nodes = new Map(site.routes.nodes.map((n) => [n.id, n]));
   const router = site.routes.nodes.find((n) => n.kind === "router");
   if (!router) return m;
+  const isDown = (id: string) => {
+    const n = nodes.get(id);
+    return !!down?.size && !!n && isEnd(n.kind) && down.has(targetKeyOf(site, n) ?? "");
+  };
   const go = (id: string, share: number, depth: number) => {
     if (depth > 32) return;
     m.set(id, Math.min(1, (m.get(id) ?? 0) + share));
     const n = nodes.get(id)!;
-    for (const e of site.routes.edges.filter((x) => x.from === id)) {
+    const outs = site.routes.edges.filter((x) => x.from === id);
+    const upWeight = n.kind === "splitter" ? outs.filter((e) => !isDown(e.to)).reduce((a, e) => a + (e.weight ?? 0), 0) : 0;
+    // Failover: the first cable whose end is up takes it all. Balance: the ones up share it.
+    const live = outs.filter((e) => !isDown(e.to));
+    const firstUp = live[0]?.id;
+    for (const e of outs) {
       // Only requests that carry the header take a match branch: unknown, so drawn idle.
       const into = nodes.get(e.to)?.kind;
       const next =
-        into === "match" || n.kind === "match"
+        into === "match" || n.kind === "match" || n.kind === "maintenance"
           ? 0
           : n.kind === "splitter"
-            ? share * ((e.weight ?? 0) / 100)
+            ? isDown(e.to) || upWeight === 0
+              ? 0
+              : share * ((e.weight ?? 0) / upWeight)
             : n.kind === "mirror"
               ? share * ((n.sample_rate_pct ?? 0) / 100)
-              : share;
+              : n.kind === "failover"
+                ? e.id === firstUp
+                  ? share
+                  : 0
+                : n.kind === "balance"
+                  ? isDown(e.to) || !live.length
+                    ? 0
+                    : share / live.length
+                  : share;
       go(e.to, next, depth + 1);
     }
   };
@@ -643,7 +799,24 @@ export function disconnect(site: ApiDomain, targetKey: string): ApiDomain {
 
 /* ---------------- route steps, edited on the main map ---------------- */
 
-export type StepKind = "splitter" | "match" | "mirror" | "chaos" | "mock" | "redirect" | "tunnel";
+export type StepKind =
+  | "splitter"
+  | "match"
+  | "mirror"
+  | "chaos"
+  | "mock"
+  | "redirect"
+  | "tunnel"
+  | "rewrite"
+  | "headers"
+  | "failover"
+  | "balance"
+  | "retry"
+  | "limit"
+  | "login"
+  | "cache"
+  | "maintenance"
+  | "waitroom";
 
 export const stepDefaults: Record<StepKind, Partial<ApiNode>> = {
   tunnel: { tunnel_id: "tun_dev" },
@@ -653,17 +826,203 @@ export const stepDefaults: Record<StepKind, Partial<ApiNode>> = {
   chaos: { latency_ms: 800, error_rate_pct: 5, error_status: 503 },
   mock: { mock_status: 200, mock_body: `{ "ok": true }`, mock_content_type: "application/json" },
   redirect: { redirect_url: "https://", redirect_code: 301, keep_path: true },
+  rewrite: { strip_prefix: "/api" },
+  headers: { set_response_headers: { "X-Frame-Options": "DENY" }, remove_response_headers: ["Server"] },
+  failover: {},
+  balance: { balance: "round_robin" },
+  retry: { retries: 2, timeout_ms: 5000 },
+  limit: { limit_rps: 5, limit_burst: 10 },
+  login: { login_user: "admin" },
+  cache: { cache_ttl_s: 300 },
+  maintenance: { mock_body: "We are doing some maintenance and will be back shortly.", allow_ips: [] },
+  waitroom: { max_active: 200 },
 };
 
 export const stepWord: Record<StepKind, string> = {
   splitter: "a split",
-  match: "a header match",
+  match: "a match",
   mirror: "a shadow copy",
   chaos: "a fault",
   mock: "a fixed response",
   redirect: "a redirect",
   tunnel: "a local tunnel",
+  rewrite: "a path rewrite",
+  headers: "a headers step",
+  failover: "a failover",
+  balance: "a load balancer",
+  retry: "a retry",
+  limit: "a route rate limit",
+  login: "a route login",
+  cache: "a route cache",
+  maintenance: "a maintenance page",
+  waitroom: "a waiting room",
 };
+
+/**
+ * What the "add a step" menus offer. Most are one kind each; the matches are one kind
+ * ("match") that compares different things.
+ */
+export type StepChoice =
+  | "splitter"
+  | "match"
+  | "match_path"
+  | "match_method"
+  | "match_query"
+  | "match_ip"
+  | "match_country"
+  | "match_schedule"
+  | "mirror"
+  | "chaos"
+  | "mock"
+  | "redirect"
+  | "rewrite"
+  | "headers"
+  | "failover"
+  | "balance"
+  | "retry"
+  | "limit"
+  | "login"
+  | "cache"
+  | "maintenance"
+  | "waitroom";
+
+export const stepChoices: Record<StepChoice, { kind: StepKind; props: Partial<ApiNode> }> = {
+  splitter: { kind: "splitter", props: {} },
+  match: { kind: "match", props: { match_on: "header", header: "X-Dev-Route", value: "dev" } },
+  match_path: { kind: "match", props: { match_on: "path", header: undefined, value: "/api" } },
+  match_method: { kind: "match", props: { match_on: "method", header: undefined, value: "POST,PUT,PATCH,DELETE" } },
+  match_query: { kind: "match", props: { match_on: "query", header: "preview", value: "" } },
+  match_ip: { kind: "match", props: { match_on: "ip", header: undefined, value: "10.0.0.0/8" } },
+  match_country: { kind: "match", props: { match_on: "country", header: undefined, value: "ID" } },
+  match_schedule: { kind: "match", props: { match_on: "schedule", header: undefined, value: undefined, days: [1, 2, 3, 4, 5], time_from: "09:00", time_to: "17:00", tz: "Asia/Jakarta" } },
+  mirror: { kind: "mirror", props: {} },
+  chaos: { kind: "chaos", props: {} },
+  mock: { kind: "mock", props: {} },
+  redirect: { kind: "redirect", props: {} },
+  rewrite: { kind: "rewrite", props: {} },
+  headers: { kind: "headers", props: {} },
+  failover: { kind: "failover", props: {} },
+  balance: { kind: "balance", props: {} },
+  retry: { kind: "retry", props: {} },
+  limit: { kind: "limit", props: {} },
+  login: { kind: "login", props: {} },
+  cache: { kind: "cache", props: {} },
+  maintenance: { kind: "maintenance", props: {} },
+  waitroom: { kind: "waitroom", props: {} },
+};
+
+const dayWord = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+/** "Mon–Fri", "Sat, Sun", or "" for every day. */
+export function daysText(days?: number[]): string {
+  const ds = [...new Set(days ?? [])].filter((d) => d >= 0 && d <= 6).sort((a, b) => a - b);
+  if (!ds.length || ds.length === 7) return "";
+  const run = ds.every((d, i) => i === 0 || d === ds[i - 1] + 1);
+  return run && ds.length > 2 ? `${dayWord[ds[0]]}–${dayWord[ds[ds.length - 1]]}` : ds.map((d) => dayWord[d]).join(", ");
+}
+
+/** What a match compares, in a few words: "X-Dev-Route: dev", "path /api", "Mon–Fri 09:00–17:00". */
+export function matchLabel(n: ApiNode): string {
+  switch (n.match_on) {
+    case "path":
+      return `path ${n.value ?? ""}`;
+    case "method":
+      return (n.value ?? "").replace(/\s*,\s*/g, ", ");
+    case "query":
+      return `?${n.header ?? ""}${n.value ? `=${n.value}` : ""}`;
+    case "ip":
+      return `from ${n.value ?? ""}`;
+    case "country":
+      return `in ${(n.value ?? "").toUpperCase()}`;
+    case "schedule":
+      return `${daysText(n.days)} ${n.time_from ?? ""}–${n.time_to ?? ""}`.trim();
+    default:
+      return `${n.header ?? "header"}: ${n.value ?? ""}`;
+  }
+}
+
+const ttlText = (s: number) => (s >= 3600 && s % 3600 === 0 ? `${s / 3600} h` : s >= 60 && s % 60 === 0 ? `${s / 60} min` : `${s} s`);
+
+/** A route step's name on the map and in lists. */
+export function stepLabel(n: ApiNode): string {
+  switch (n.kind) {
+    case "splitter":
+      return "Split";
+    case "match":
+      return `If ${matchLabel(n)}`;
+    case "mirror":
+      return `Copy ${n.sample_rate_pct ?? 0}%`;
+    case "chaos":
+      return `Fault${n.latency_ms ? ` +${n.latency_ms} ms` : ""}`;
+    case "mock":
+      return `Fixed ${n.mock_status ?? 200}`;
+    case "redirect":
+      return `Redirect ${n.redirect_code ?? 301}`;
+    case "tunnel":
+      return `Local tunnel · ${(n.tunnel_id ?? "").replace(/^tun_/, "")}`;
+    case "rewrite":
+      return `Rewrite ${n.strip_prefix || "/"} → ${n.add_prefix || "/"}`;
+    case "headers": {
+      const c =
+        Object.keys(n.set_request_headers ?? {}).length +
+        (n.remove_request_headers?.length ?? 0) +
+        Object.keys(n.set_response_headers ?? {}).length +
+        (n.remove_response_headers?.length ?? 0);
+      return `Headers · ${c}`;
+    }
+    case "failover":
+      return "Failover";
+    case "balance":
+      return `Balance · ${{ round_robin: "in turn", least_conn: "least busy", sticky: "sticky", random: "random" }[n.balance ?? "round_robin"]}`;
+    case "retry":
+      return `Retry ×${n.retries ?? 0}`;
+    case "limit":
+      return `Limit ${n.limit_rps ?? 0}/s`;
+    case "login":
+      return `Login · ${n.login_user ?? ""}`;
+    case "cache":
+      return `Cache ${ttlText(n.cache_ttl_s ?? 0)}`;
+    case "maintenance":
+      return "Maintenance";
+    case "waitroom":
+      return `Waiting room · ${n.max_active ?? 0}`;
+    default:
+      return n.kind;
+  }
+}
+
+/** What a step is for, which sets its colour on the map: one colour per family, the same everywhere. */
+export type StepFamily = "route" | "share" | "change" | "guard" | "fault" | "answer";
+export function stepFamily(kind: ApiNode["kind"]): StepFamily {
+  switch (kind) {
+    case "match":
+      return "route";
+    case "splitter":
+    case "balance":
+    case "failover":
+    case "retry":
+    case "mirror":
+      return "share";
+    case "rewrite":
+    case "headers":
+      return "change";
+    case "limit":
+    case "login":
+    case "cache":
+    case "waitroom":
+    case "maintenance":
+      return "guard";
+    case "chaos":
+      return "fault";
+    default:
+      return "answer";
+  }
+}
+
+/** Steps put in front of the everyday route when added (they pass traffic on). */
+const inFront: StepKind[] = ["splitter", "chaos", "rewrite", "headers", "failover", "balance", "retry", "limit", "login", "cache", "maintenance", "waitroom"];
+/** Steps with several cables out, every one a way the request can go. */
+export const manyOut = (k: ApiNode["kind"]) => k === "splitter" || k === "failover" || k === "balance";
 
 /**
  * A step put on the map but not connected yet. It belongs to no site until a cable is drawn to
@@ -677,8 +1036,9 @@ export interface Draft {
   outs: string[];
 }
 
-export function newDraft(kind: StepKind): Draft {
-  return { id: uid("draft"), kind, props: { ...stepDefaults[kind] }, outs: [] };
+export function newDraft(choice: StepChoice): Draft {
+  const { kind, props } = stepChoices[choice];
+  return { id: uid("draft"), kind, props: { ...stepDefaults[kind], ...props }, outs: [] };
 }
 
 /** The route node a draft becomes, for showing and editing it like any other step. */
@@ -693,7 +1053,9 @@ export function adoptDraft(site: ApiDomain, draft: Draft, targets: Map<string, T
   const y = Math.max(0, ...d.routes.nodes.map((n) => n.y)) + 110;
   const node: ApiNode = { ...draftNode(draft), id: uid(draft.kind === "splitter" ? "split" : draft.kind), x, y };
   d.routes.nodes.push(node);
-  draft.outs.forEach((key, i) => {
+  // A step with one way out keeps the first cable it had while loose.
+  const outs = manyOut(draft.kind) ? draft.outs : draft.outs.slice(0, 1);
+  outs.forEach((key, i) => {
     const t = targets.get(key);
     if (!t) return;
     let end = d.routes.nodes.find((n) => isEnd(n.kind) && targetKeyOf(d, n) === key);
@@ -712,7 +1074,7 @@ export function adoptDraft(site: ApiDomain, draft: Draft, targets: Map<string, T
 }
 
 /** Nodes that pass traffic on (and so can have cables leaving them). */
-export const forwards = (k: ApiNode["kind"]) => k === "router" || k === "splitter" || k === "match" || k === "mirror" || k === "chaos";
+export const forwards = (k: ApiNode["kind"]) => k === "router" || k === "match" || k === "mirror" || inFront.includes(k as StepKind);
 
 const routerOf = (d: ApiDomain) => {
   let r = d.routes.nodes.find((n) => n.kind === "router");
@@ -736,24 +1098,27 @@ const mainOf = (d: ApiDomain, router: ApiNode) =>
  * the router (the match answers with a fixed response until it is wired elsewhere); a fixed
  * response or a redirect takes everyday traffic.
  */
-export function addStep(site: ApiDomain, kind: StepKind): { site: ApiDomain; nodeId: string } | { error: string } {
+export function addStep(site: ApiDomain, choice: StepChoice): { site: ApiDomain; nodeId: string } | { error: string } {
+  const { kind, props } = stepChoices[choice];
   const d = clone(site);
   const router = routerOf(d);
   const main = mainOf(d, router);
   const x = Math.max(0, ...d.routes.nodes.map((n) => n.x)) + 240;
-  const node: ApiNode = { id: uid(kind === "splitter" ? "split" : kind), kind, x, y: router.y, ...stepDefaults[kind] };
+  const node: ApiNode = { id: uid(kind === "splitter" ? "split" : kind), kind, x, y: router.y, ...stepDefaults[kind], ...props };
+
+  if (inFront.includes(kind)) {
+    if (main?.n.kind === kind && manyOut(kind)) return { error: `${site.host} already has ${stepWord[kind]} up front. Drag a cable from it to add a branch.` };
+    d.routes.nodes.push(node);
+    if (main) {
+      main.e.to = node.id;
+      d.routes.edges.push({ id: uid("e"), from: node.id, to: main.n.id, weight: kind === "splitter" ? 100 : undefined });
+    } else d.routes.edges.push({ id: uid("e"), from: router.id, to: node.id });
+    return { site: d, nodeId: node.id };
+  }
 
   switch (kind) {
-    case "splitter":
-    case "chaos":
-      if (kind === "splitter" && main?.n.kind === "splitter") return { error: `${site.host} already splits its traffic. Drag a cable from the split to add a branch.` };
-      d.routes.nodes.push(node);
-      if (main) {
-        main.e.to = node.id;
-        d.routes.edges.push({ id: uid("e"), from: node.id, to: main.n.id, weight: kind === "splitter" ? 100 : undefined });
-      } else d.routes.edges.push({ id: uid("e"), from: router.id, to: node.id });
-      return { site: d, nodeId: node.id };
     case "match": {
+      // Matches are tried in order: a new one goes after the ones already there.
       const answer: ApiNode = { id: uid("mock"), kind: "mock", x: x + 240, y: router.y + 110, ...stepDefaults.mock };
       node.y = router.y + 110;
       d.routes.nodes.push(node, answer);
@@ -780,6 +1145,7 @@ export function addStep(site: ApiDomain, kind: StepKind): { site: ApiDomain; nod
       // Tunnels are shared like services: connect the site to one (connect()), not a new step.
       return { error: "Connect the site to a tunnel from the tunnel list instead." };
   }
+  return { error: `${stepWord[kind]} can't be added here.` };
 }
 
 export function updateStep(site: ApiDomain, nodeId: string, patch: Partial<ApiNode>): ApiDomain {
@@ -796,7 +1162,7 @@ export function removeStep(site: ApiDomain, nodeId: string): ApiDomain {
   const ins = d.routes.edges.filter((e) => e.to === nodeId);
   const outs = d.routes.edges.filter((e) => e.from === nodeId);
   const touched = new Set(ins.map((e) => e.from));
-  if ((n.kind === "chaos" || n.kind === "splitter") && outs.length === 1 && ins.length === 1) {
+  if (inFront.includes(n.kind as StepKind) && outs.length === 1 && ins.length === 1) {
     ins[0].to = outs[0].to;
     d.routes.edges = d.routes.edges.filter((e) => e !== outs[0]);
   } else {
@@ -844,6 +1210,9 @@ export function wire(site: ApiDomain, fromId: string, to: { nodeId: string } | {
   } else if (from.kind === "splitter") {
     d.routes.edges.push({ id: uid("e"), from: fromId, to: dest.id, weight: 0 });
     evenWeights(d.routes.edges.filter((e) => e.from === fromId));
+  } else if (manyOut(from.kind)) {
+    // Failover: the new cable is the next backup. Balance: one more to share the load.
+    d.routes.edges.push({ id: uid("e"), from: fromId, to: dest.id });
   } else {
     const old = new Set(d.routes.edges.filter((e) => e.from === fromId).map((e) => e.to));
     d.routes.edges = d.routes.edges.filter((e) => e.from !== fromId);
@@ -881,18 +1250,51 @@ export function reroute(site: ApiDomain, edgeId: string, to: { nodeId: string } 
   if (d.routes.edges.some((x) => x !== e && x.from === e.from && x.to === dest!.id)) return { error: "That branch is already there." };
   if (d.routes.nodes.find((n) => n.id === e.from)?.kind === "mirror" && dest.kind !== "upstream" && dest.kind !== "tunnel")
     return { error: "A shadow copy goes to a service, an address or a local tunnel." };
-  const old = e.to;
+  const old = d.routes.nodes.find((n) => n.id === e.to);
   e.to = dest.id;
-  return { site: dropOrphans(d, new Set([old])) };
+  // Like removing a cable: steps after the old end stay (not connected); only an unused end goes.
+  if (old && isEnd(old.kind) && !d.routes.edges.some((x) => x.to === old.id)) d.routes.nodes = d.routes.nodes.filter((n) => n !== old);
+  return { site: d };
 }
 
-/** Remove one cable inside a site. */
+/** A failover's backup becomes its main cable: the order of its cables is its order of trying. */
+export function promoteEdge(site: ApiDomain, edgeId: string): ApiDomain {
+  const d = clone(site);
+  const e = d.routes.edges.find((x) => x.id === edgeId);
+  if (!e) return d;
+  const first = d.routes.edges.findIndex((x) => x.from === e.from);
+  d.routes.edges = d.routes.edges.filter((x) => x !== e);
+  d.routes.edges.splice(first, 0, e);
+  return d;
+}
+
+/**
+ * Remove one cable inside a site, and nothing else: a step it led to stays on the map, not
+ * connected, with everything after it, until a cable is drawn to it again or it is removed.
+ * Only an end (a service, an address) that nothing reaches any more goes, since the shared
+ * destination is still on the map. A split keeps its other branches, their shares scaled to 100%.
+ */
 export function unwire(site: ApiDomain, edgeId: string): ApiDomain {
   const d = clone(site);
   const e = d.routes.edges.find((x) => x.id === edgeId);
   if (!e) return d;
   d.routes.edges = d.routes.edges.filter((x) => x !== e);
-  return tidy(dropOrphans(d, new Set([e.to])), new Set([e.from]));
+  const to = d.routes.nodes.find((n) => n.id === e.to);
+  if (to && isEnd(to.kind) && !d.routes.edges.some((x) => x.to === to.id)) d.routes.nodes = d.routes.nodes.filter((n) => n !== to);
+  if (d.routes.nodes.find((n) => n.id === e.from)?.kind === "splitter") {
+    const outs = d.routes.edges.filter((x) => x.from === e.from);
+    const sum = outs.reduce((a, x) => a + (x.weight ?? 0), 0);
+    if (outs.length && sum === 0) evenWeights(outs);
+    else if (outs.length) {
+      let left = 100;
+      outs.forEach((x, i) => {
+        const w = i === outs.length - 1 ? left : Math.round(((x.weight ?? 0) / sum) * 100);
+        x.weight = w;
+        left -= w;
+      });
+    }
+  }
+  return d;
 }
 
 export function setEdgeWeight(site: ApiDomain, edgeId: string, weight: number): ApiDomain {
@@ -937,7 +1339,8 @@ function tidy(d: ApiDomain, touched: Set<string>): ApiDomain {
   while (again) {
     again = false;
     for (const n of d.routes.nodes) {
-      if (n.kind === "router" || isEnd(n.kind)) continue;
+      // A maintenance page with nothing after it is whole: everyone sees the page.
+      if (n.kind === "router" || isEnd(n.kind) || n.kind === "maintenance") continue;
       if (!d.routes.edges.some((e) => e.from === n.id)) {
         d.routes.edges.filter((e) => e.to === n.id).forEach((e) => touched.add(e.from));
         d.routes.nodes = d.routes.nodes.filter((x) => x.id !== n.id);

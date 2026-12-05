@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { Check, Copy } from "lucide-react";
+import Link from "next/link";
+import { Check, Copy, Route } from "lucide-react";
 import { containers, requests as seed } from "@/lib/mock";
 import type { RequestRecord } from "@/lib/types";
 import { cn, fmtMs } from "@/lib/format";
@@ -203,6 +204,11 @@ function Detail({ r }: { r: RequestRecord }) {
             </li>
           ))}
         </ol>
+        {apiEnabled && (
+          <Link href={`/topology?ray=${encodeURIComponent(r.ray_id)}`} className="link mt-4 inline-flex items-center gap-1.5 text-[13.5px]">
+            <Route size={14} /> Show its path on the map
+          </Link>
+        )}
       </div>
 
       {r.waf && (
