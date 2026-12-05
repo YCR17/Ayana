@@ -161,4 +161,10 @@ func TestService(t *testing.T) {
 	if ps := Service(bad); len(ps) != 2 {
 		t.Fatalf("want 2 problems, got %v", ps)
 	}
+	// Docker container names and aliases often have underscores.
+	docker := ok
+	docker.URL = "http://ycr17_home:80"
+	if ps := Service(docker); len(ps) != 0 {
+		t.Fatalf("a container name with an underscore, got %v", ps)
+	}
 }

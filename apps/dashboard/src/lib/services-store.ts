@@ -72,7 +72,11 @@ export function usedBy(s: { id: string; name: string }): { id: string; host: str
   return domains.filter((d) => d.upstreams.some((u) => u.id === s.name) || (s.name === "abc-shadow" && d.shadow_mirrors.length > 0));
 }
 
-export const urlPattern = /^(https?:\/\/)?([a-z0-9.-]+|\[[0-9a-f:]+\])(:\d{1,5})?(\/.*)?$/i;
+/**
+ * A service's address: a URL or host:port. Host names may have underscores: Docker container
+ * names and network aliases often do (ycr17_home:80), and the engine accepts them.
+ */
+export const urlPattern = /^(https?:\/\/)?([a-z0-9._-]+|\[[0-9a-f:]+\])(:\d{1,5})?(\/.*)?$/i;
 
 export function normalizeUrl(raw: string) {
   const t = raw.trim();

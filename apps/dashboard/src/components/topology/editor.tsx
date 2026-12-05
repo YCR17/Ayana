@@ -4,7 +4,7 @@ import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { ReactFlow, ReactFlowProvider, useReactFlow, type OnSelectionChangeParams } from "@xyflow/react";
 import { Check, Container, Link2, Maximize2, Plus, Server } from "lucide-react";
 import { features } from "@/lib/features";
-import { useServices } from "@/lib/services-store";
+import { urlPattern, useServices } from "@/lib/services-store";
 import { api, apiEnabled, type ApiError } from "@/lib/api";
 import { useEdgeData } from "@/lib/edge-data";
 import { toApiPipeline } from "@/lib/adapt";
@@ -27,7 +27,7 @@ const steps: { kind: NodeKind; hint: string }[] = [
   { kind: "chaos", hint: "Add delay or errors" },
 ];
 
-const urlRe = /^(https?:\/\/)?([a-z0-9.-]+|\[[0-9a-f:]+\])(:\d{1,5})?(\/.*)?$/i;
+const urlRe = urlPattern;
 
 function MenuItem({ icon: Icon, label, hint, onClick, open }: { icon: typeof Plus; label: string; hint: string; onClick: () => void; open?: boolean }) {
   return (

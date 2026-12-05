@@ -8,7 +8,7 @@ import { useSystem } from "@/lib/system";
 import { useUiDomains, useEdgeData } from "@/lib/edge-data";
 import { api, apiEnabled, type ApiError } from "@/lib/api";
 import type { ApiDomain, ApiEdge, ApiNode } from "@/lib/api-types";
-import { usedBy, useServices } from "@/lib/services-store";
+import { urlPattern, usedBy, useServices } from "@/lib/services-store";
 import { useAddedDomains, type AccessKind, type CertKind, type NewDomain, type TargetKind } from "@/lib/added-domains";
 import { addressKind, addressWord, isNamed } from "@/lib/site-address";
 import { cn } from "@/lib/format";
@@ -202,7 +202,7 @@ export function NewSiteForm() {
       bad = true;
     }
     const url = (d.url ?? "").trim();
-    if (d.target === "url" && !/^(https?:\/\/)?([a-z0-9.-]+|\[[0-9a-f:]+\])(:\d{1,5})?(\/.*)?$/i.test(url)) {
+    if (d.target === "url" && !urlPattern.test(url)) {
       setTargetErr("Write a URL or host:port, like http://10.0.0.5:8080 or api.internal:8080");
       bad = true;
     }
