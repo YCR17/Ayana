@@ -56,7 +56,8 @@ function Field({ id, label, d, set, errors, bg = "bg-bg", ...props }: Props & { 
   );
 }
 
-type Probe = { ok: boolean; status: number; ms: number; error?: string };
+/** `self`: the address leads back to this Ayana edge (it answered the probe with 508). */
+type Probe = { ok: boolean; status: number; ms: number; error?: string; self?: boolean };
 
 /** What a failed connection means, in words; the raw error stays underneath. */
 function why(err: string, timeout: number): string {
@@ -111,7 +112,13 @@ function TestConnection({ d }: { d: ServiceDraft }) {
           <Check size={14} /> {target} answered {res.status} in {res.ms} ms
         </p>
       )}
-      {state === "done" && res && !res.ok && res.status > 0 && (
+      {state === "done" && res?.self && (
+        <p className="flex items-start gap-1.5 text-[13px] text-err">
+          <X size={14} className="mt-0.5 shrink-0" />
+          <span>That address is this Ayana edge itself. A site sent there would go round in a loop; use the address of the app behind it instead.</span>
+        </p>
+      )}
+      {state === "done" && res && !res.ok && !res.self && res.status > 0 && (
         <p className="flex items-start gap-1.5 text-[13px] text-warn">
           <TriangleAlert size={14} className="mt-0.5 shrink-0" />
           <span>

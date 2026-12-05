@@ -1,11 +1,16 @@
 package api
 
 import (
+	"context"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 )
 
 func TestServiceTestIsReal(t *testing.T) {
@@ -53,6 +58,32 @@ func TestClientIPThroughDashboard(t *testing.T) {
 	r.RemoteAddr = "198.51.100.4:5000"
 	if got := s.clientIP(r); got != "198.51.100.4" {
 		t.Fatalf("untrusted peer's header must be ignored: %s", got)
+	}
+}
+
+// The live stream opens from whatever domain the dashboard is served on (it relays /edge-api),
+// as long as the token is right; without one it stays shut.
+func TestLiveStreamFromAnyDashboardOrigin(t *testing.T) {
+	e := newEnv(t, "master-key")
+	srv := httptest.NewServer(e.api)
+	defer srv.Close()
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/v1/ws"
+	opts := &websocket.DialOptions{HTTPHeader: http.Header{"Origin": {"https://ayana.example.com"}}}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	c, _, err := websocket.Dial(ctx, wsURL+"?token=master-key", opts)
+	if err != nil {
+		t.Fatalf("with a token, from the dashboard's own domain: %v", err)
+	}
+	var m map[string]any
+	if err := wsjson.Read(ctx, c, &m); err != nil || m["type"] == nil {
+		t.Fatalf("first message: %v %v", m, err)
+	}
+	c.CloseNow()
+
+	if _, res, err := websocket.Dial(ctx, wsURL, opts); err == nil || res == nil || res.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("without a token it must be refused: %v %v", res, err)
 	}
 }
 

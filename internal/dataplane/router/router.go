@@ -38,6 +38,8 @@ type Router struct {
 	pool  *upstream.Pool
 	hub   *telemetry.Hub
 
+	loopToken string // secret to this process: marks requests it sends on (loop.go)
+
 	mu       sync.Mutex
 	limiters map[string]*limiterEntry // kept across swaps while the limit is unchanged
 	waf      *waf.Engine              // compiled CRS, one per firewall setting, kept across swaps
@@ -132,7 +134,7 @@ type link struct {
 }
 
 func New(pool *upstream.Pool, hub *telemetry.Hub) *Router {
-	r := &Router{pool: pool, hub: hub, limiters: map[string]*limiterEntry{}, misrouted: map[string]int64{}, waf: waf.NewEngine(), wafErr: map[string]string{}, cache: cache.New(64 << 20)}
+	r := &Router{pool: pool, hub: hub, limiters: map[string]*limiterEntry{}, misrouted: map[string]int64{}, waf: waf.NewEngine(), wafErr: map[string]string{}, cache: cache.New(64 << 20), loopToken: newLoopToken()}
 	r.table.Store(&table{hosts: map[string]*site{}, wildcards: map[string]*site{}})
 	r.SetTrusted([]string{"127.0.0.0/8", "::1"})
 	return r
@@ -279,6 +281,7 @@ type exchange struct {
 	start  time.Time
 	origin edgeguard.Origin
 	asn    string // the visitor's network, when the GeoIP data has one
+	hops   int    // passes through this edge before this one (loop.go)
 }
 
 func newRay() string {
@@ -304,6 +307,14 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		RayID: ray, Time: start, Host: host, Method: r.Method, Path: r.URL.RequestURI(),
 		ClientIP: o.ClientIP, Country: o.Country, Scheme: o.Scheme, ViaProxy: o.ViaProxy, CFRay: o.CFRay,
 		RequestHeaders: pickHeaders(r.Header),
+	}
+	// Come round to this edge once too often: a site points back at it (loop.go).
+	hops := rt.hopsSeen(r.Header)
+	if hops >= MaxHops {
+		rt.looped(w, ray)
+		rec.Blocked, rec.Status, rec.LatencyMs = "loop", http.StatusLoopDetected, ms(start)
+		rt.hub.Observe(*rec)
+		return
 	}
 	s := rt.table.Load().lookup(host)
 	if s == nil {
@@ -358,7 +369,7 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		out = capture
 	}
 	sw := sanitizer.Wrap(out, rules, s.d.Pipeline.Sanitizer, ray)
-	x := &exchange{w: sw, r: r, rec: rec, site: s, start: start, origin: o}
+	x := &exchange{w: sw, r: r, rec: rec, site: s, start: start, origin: o, hops: hops}
 	var afterFinish func() // runs once the cleaned answer is complete: store it, wake waiters
 	defer func() {
 		sw.Finish()
@@ -663,6 +674,7 @@ func (rt *Router) proxy(x *exchange, n *node, retryable bool) bool {
 				pr.Out.Host = t.Spec.HostHeader
 			}
 			pr.Out.Header.Set("Ayana-Ray", x.rec.RayID)
+			rt.markHop(pr.Out.Header, x.hops)
 		},
 		Transport:     t.Transport,
 		FlushInterval: -1,
@@ -720,6 +732,7 @@ func (rt *Router) mirror(x *exchange, m *node) {
 		req.Body, req.ContentLength = io.NopCloser(bytes.NewReader(x.body)), int64(len(x.body))
 	}
 	req.Header.Set("Ayana-Mirror", "1")
+	rt.markHop(req.Header, x.hops)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()

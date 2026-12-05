@@ -771,10 +771,20 @@ func (s *Server) testService(w http.ResponseWriter, r *http.Request) {
 	if b.HealthPath == "" {
 		b.HealthPath = "/"
 	}
-	status, took, err := upstream.Probe(r.Context(), b.URL, b.HealthPath, time.Duration(b.TimeoutS)*time.Second, b.SkipTLSVerify)
+	// Carry this edge's loop mark: if the address leads back to this same edge (ayana:80, its
+	// own domain), it answers 508 at once, and the dashboard says so instead of "reachable".
+	h := http.Header{}
+	if s.Router != nil {
+		k, v := s.Router.LoopProbe()
+		h.Set(k, v)
+	}
+	status, took, err := upstream.Probe(r.Context(), b.URL, b.HealthPath, time.Duration(b.TimeoutS)*time.Second, b.SkipTLSVerify, h)
 	res := map[string]any{"ok": err == nil && status >= 200 && status < 400, "status": status, "ms": took.Milliseconds()}
 	if err != nil {
 		res["error"] = err.Error()
+	}
+	if status == http.StatusLoopDetected {
+		res["self"] = true
 	}
 	reply(w, 200, res)
 }
@@ -789,7 +799,11 @@ type event struct {
 
 // stream pushes domain stats every 2 seconds and every finished request as it happens.
 func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
-	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: originHosts(s.Origins)})
+	// No Origin check. It guards sockets that ride on cookies; this one only opens with a
+	// session or API token in the URL (auth() ran before us), which another site can't have.
+	// And the dashboard's own address is not knowable here: in Docker the dashboard relays
+	// /edge-api from whatever domain it is given, so a list of allowed origins would refuse it.
+	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
 		return
 	}
@@ -827,12 +841,4 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-}
-
-func originHosts(origins []string) []string {
-	out := make([]string, 0, len(origins))
-	for _, o := range origins {
-		out = append(out, strings.TrimPrefix(strings.TrimPrefix(o, "http://"), "https://"))
-	}
-	return out
 }

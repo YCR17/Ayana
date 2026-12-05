@@ -77,6 +77,7 @@ func (rt *Router) mirrorToTunnel(x *exchange, tunnelID string) {
 	req := x.r.Clone(ctx)
 	req.Body = http.NoBody
 	req.Header.Set("Ayana-Mirror", "1")
+	rt.markHop(req.Header, x.hops)
 	go func() {
 		defer cancel()
 		_ = h.Forward(discard{h: http.Header{}}, req, tunnelID, body)
@@ -98,6 +99,7 @@ func (rt *Router) toTunnel(x *exchange, tunnelID string) (failed bool) {
 		return true
 	}
 	x.rec.Upstream = "tunnel " + tunnelID
+	rt.markHop(x.r.Header, x.hops) // the app behind the tunnel could point back here too
 	if err := h.Forward(x.w, x.r, tunnelID, x.body); err != nil {
 		if errors.Is(err, tunnel.ErrNotConnected) {
 			rt.fail(x, http.StatusBadGateway, "tunnel_not_connected")

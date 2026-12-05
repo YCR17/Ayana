@@ -274,7 +274,7 @@ func check(ctx context.Context, t *Target) {
 }
 
 // Probe tries an address once, for the dashboard's "Test connection" button.
-func Probe(ctx context.Context, rawURL, path string, timeout time.Duration, skipVerify bool) (status int, took time.Duration, err error) {
+func Probe(ctx context.Context, rawURL, path string, timeout time.Duration, skipVerify bool, header http.Header) (status int, took time.Duration, err error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return 0, 0, err
@@ -283,6 +283,9 @@ func Probe(ctx context.Context, rawURL, path string, timeout time.Duration, skip
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(cctx, http.MethodGet, u.String(), nil)
+	for k, vs := range header {
+		req.Header[k] = vs
+	}
 	start := time.Now()
 	resp, err := (&http.Client{Transport: newTransport(skipVerify)}).Do(req)
 	if err != nil {
