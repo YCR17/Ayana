@@ -559,8 +559,9 @@ func publicNodes(ns []config.Node) []config.Node {
 // withSteps is d with its site-wide checks moved into steps (config.GuardsAsSteps), on copies
 // of its lists so the original is untouched.
 func withSteps(d config.Domain) config.Domain {
-	d.Routes.Nodes = append([]config.Node(nil), d.Routes.Nodes...)
-	d.Routes.Edges = append([]config.Edge(nil), d.Routes.Edges...)
+	// Copies, never nil: the dashboard reads routes as lists (a site with no cables yet is []).
+	d.Routes.Nodes = append(make([]config.Node, 0, len(d.Routes.Nodes)), d.Routes.Nodes...)
+	d.Routes.Edges = append(make([]config.Edge, 0, len(d.Routes.Edges)), d.Routes.Edges...)
 	d.GuardsAsSteps()
 	return d
 }

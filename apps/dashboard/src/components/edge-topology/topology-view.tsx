@@ -76,6 +76,7 @@ import {
   setEdgeWeight,
   setStepState,
   stepChoices,
+  cutFront,
   stepLabel,
   stepWord,
   type WayHandle,
@@ -516,7 +517,8 @@ function Inner() {
         position: { x, y },
         dragHandle: ".frame-drag",
         selectable: false,
-        zIndex: -1,
+        // under group blocks: a block inside a frame keeps its fold button and corners
+        zIndex: -2,
         style: { width: w, height: h },
         measured: { width: w, height: h },
         data: { role: "frame", label: g.name, groupId: g.id, dim: !!trail },
@@ -560,7 +562,7 @@ function Inner() {
       const h = Math.max(y1 - y0, 62 + (Math.max(ports.ins.length, ports.outs.length) - 1) * 30 + 40);
       boxes.push({ id, type: "block", position: { x: x0, y: y0 }, dragHandle: ".block-drag", selectable: false, zIndex: -1, style: { width: w, height: h }, measured: { width: w, height: h }, data });
     }
-    return [...boxes.filter((b) => !b.data.collapsed), ...shown, ...boxes.filter((b) => b.data.collapsed)];
+    return [...frames, ...boxes.filter((b) => !b.data.collapsed), ...shown.filter((n) => !frames.includes(n)), ...boxes.filter((b) => b.data.collapsed)];
   }, [nodes, probes, preview, notes, positions, readOnly, trail, groups, blocks, dims]);
 
   // Cables to and from a block's port steps meet the block's dots: outside for the way in
@@ -2058,7 +2060,7 @@ function Inner() {
               if (d?.draftId) {
                 setSelected({ kind: "draft", id: d.draftId, at: `draft:${d.draftId}` });
                 setFocus(null);
-              } else if (edge.id.startsWith("v:") && d?.siteId) {
+              } else if ((edge.id.startsWith("v:") || d?.front) && d?.siteId) {
                 setSelected({ kind: "site", id: d.siteId, at: `site:${d.siteId}` });
                 setFocus(`site:${d.siteId}`);
               } else if (d?.siteId && d.edgeId) {
@@ -2327,6 +2329,9 @@ function Inner() {
               } else if (d?.draftId && d.draftKey) {
                 remember();
                 setDrafts((ds) => ds.map((x) => (x.id === d.draftId ? { ...x, outs: x.outs.filter((k) => k !== d.draftKey) } : x)));
+              } else if (d?.front && d.siteId) {
+                const site = siteOf(d.siteId);
+                if (site) stage(cutFront(site), `${site.host}: removed a cable`);
               } else if (d?.siteId && d.edgeId) {
                 const site = siteOf(d.siteId);
                 if (site) stage(unwire(site, d.edgeId), `${site.host}: removed a cable`);
@@ -3021,7 +3026,7 @@ function ContextMenu({
         ))}
       {edge && (
         <>
-          {!edge.id.startsWith("v:") && <MenuItem icon={Eye} label="Details" onClick={run(() => onOpenEdge(edge))} />}
+          {!edge.id.startsWith("v:") && !edge.data?.front && <MenuItem icon={Eye} label="Details" onClick={run(() => onOpenEdge(edge))} />}
           {edge.id.startsWith("v:") ? (
             <MenuItem icon={Eye} label="Site details" onClick={run(() => onOpenEdge(edge))} />
           ) : (

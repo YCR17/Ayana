@@ -359,6 +359,8 @@ export type TopoEdgeData = {
   draftKey?: string;
   /** a design cable inside a group block that belongs to no site yet */
   blockWire?: { block: string; wire: string };
+  /** the cable from a site card to its first step in front (drawn; no cable in the routes) */
+  front?: boolean;
   /** where it leads is down (red), cut off by its breaker (amber), or a tunnel nobody holds (grey) */
   status?: "down" | "degraded" | "offline";
   /** part of the path being shown (a request, a test request) */
@@ -632,7 +634,7 @@ function layoutInner(state: ApiEdgeState, opts: Parameters<typeof layout>[1]): {
         position: { x: targetX - 18, y: top },
         draggable: false,
         selectable: false,
-        zIndex: -1,
+        zIndex: -2, // under group blocks, as group frames are
         style: { width: 236 + 36, height: ty - top + 4 },
         data: { role: "frame", label: host },
       });
@@ -690,7 +692,7 @@ function layoutInner(state: ApiEdgeState, opts: Parameters<typeof layout>[1]): {
           type: "topo",
           selectable: false,
           reconnectable: false,
-          data: { rps: siteRps, err, idle: siteRps === 0, siteId: s.id, dim: opts.trail ? !onTrail : fp ? !on : dimmed(`site:${s.id}`), hot: on, trail: !!onTrail },
+          data: { rps: siteRps, err, idle: siteRps === 0, siteId: s.id, front: true, dim: opts.trail ? !onTrail : fp ? !on : dimmed(`site:${s.id}`), hot: on, trail: !!onTrail },
         });
       }
       for (const e of s.routes.edges) {
@@ -2152,6 +2154,19 @@ export function unwire(site: ApiDomain, edgeId: string): ApiDomain {
   d.routes.edges = d.routes.edges.filter((x) => x !== e);
   dropUnusedServiceEnds(d, [e.to]);
   rebalance(d);
+  return d;
+}
+
+/**
+ * Cut the cable from the site card to its first step in front: that step leaves the way every
+ * request takes (its cable on is removed), and stays on the map, not connected, like any step
+ * whose cable was cut. The step after it, if any, is now the first in front.
+ */
+export function cutFront(site: ApiDomain): ApiDomain {
+  const head = frontOf(site)[0];
+  if (!head) return clone(site);
+  const d = clone(site);
+  d.routes.edges = d.routes.edges.filter((e) => e.from !== head);
   return d;
 }
 

@@ -10,6 +10,7 @@ import {
   addPort,
   addRule,
   addStep,
+  cutFront,
   findStep,
   frontOf,
   guardsAsSteps,
@@ -311,6 +312,17 @@ test("site-wide checks go in front of the router, in a line, and every request p
   assert.deepEqual(frontOf(moved), ["guard-limit", "guard-firewall"]);
   assert.equal(moved.pipeline.waf.enabled, false);
   assert.deepEqual(frontOf(guardsAsSteps(moved)), ["guard-limit", "guard-firewall"], "twice changes nothing");
+});
+
+test("cutting the cable from the site to its first step in front: that step stays, not connected", () => {
+  const s = site([up("a", "svc-a")], [{ id: "e1", from: "router", to: "a" }]);
+  const one = addStep(s, "limit") as any;
+  const two = addStep(one.site, "firewall") as any;
+  const out = cutFront(two.site);
+  assert.deepEqual(frontOf(out), [two.nodeId], "the next step is now first");
+  assert.ok(findStep(out, one.nodeId), "the step is not removed");
+  assert.ok(!cables(out).some((c) => c.startsWith(`${one.nodeId}>`)), "and has no cable on");
+  assert.deepEqual(frontOf(cutFront(out)), [], "cut again: nothing in front");
 });
 
 /* ---------------- what lights up ---------------- */

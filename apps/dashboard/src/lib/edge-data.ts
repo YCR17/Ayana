@@ -32,7 +32,9 @@ export const useEdgeData = create<{
         // An older engine has no certificates endpoint; the rest still works.
         api.get<ApiCertificates>("/v1/certificates").catch(() => null),
       ]);
-      set({ domains, services, certs, loaded: true, error: null });
+      // An older engine sends a site's empty route lists as null: read them as empty.
+      const lists = (d: ApiDomain): ApiDomain => (d.routes?.nodes && d.routes.edges ? d : { ...d, routes: { ...d.routes, nodes: d.routes?.nodes ?? [], edges: d.routes?.edges ?? [] } });
+      set({ domains: (domains ?? []).map(lists), services: services ?? [], certs, loaded: true, error: null });
     } catch (e) {
       set({ loaded: true, error: e instanceof ApiError ? e.message : String(e) });
     }
