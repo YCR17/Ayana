@@ -19,13 +19,32 @@ service. You draw those routes on a live map: canary splits, header matches, sha
 faults, fixed responses and local tunnels. Route changes swap in memory, with no reloads and no
 dropped requests.
 
+## Where it sits
+
+Ayana needs nothing in front of it. Put it on the internet whichever way suits you:
+
+```mermaid
+flowchart LR
+    V([Visitors])
+    V -->|HTTPS| X[Ayana<br/>own HTTPS: Let's Encrypt,<br/>ZeroSSL, local CA, HTTP/3]
+    V -->|HTTPS| P[Traefik · cloudflared ·<br/>nginx · a load balancer] -->|HTTP| Y[Ayana]
+    V -->|HTTP| Z[Ayana<br/>plain HTTP:<br/>a LAN, a lab]
+    X & Y & Z --> S[(your services)]
+```
+
+| | When | Start it with |
+| :--- | :--- | :--- |
+| **On its own, with HTTPS** | A server with ports 80 and 443 for Ayana | `-https :443 -acme-email you@example.com` |
+| **Behind a proxy** | Dokploy's Traefik, a Cloudflare tunnel, nginx, a cloud load balancer | nothing extra; list the proxy in `-trusted-proxies` |
+| **Plain HTTP** | Inside a network, development, a lab | nothing extra |
+
 ## How a request travels
 
 ```mermaid
 flowchart LR
-    V([Visitors]) --> T[HTTPS<br/>Caddy]
-    T --> L[Rate limit] --> G[Countries] --> W[Firewall<br/>Coraza + CRS] --> A[Login] --> C[Cache]
-    C --> R{{In-memory router}}
+    V([Visitors]) --> T[HTTPS by Ayana<br/>or by a proxy in front<br/>or plain HTTP]
+    T --> K[Checks<br/>rate limit · countries<br/>firewall · login · cache]
+    K --> R{{In-memory router}}
     R -->|80%| S1[abc-1]
     R -->|20%| S2[abc-2]
     R -.->|if X-Dev-Route is budi| LT[Local tunnel<br/>tun_budi]
@@ -111,18 +130,21 @@ docker compose up -d --build
 
 ```mermaid
 flowchart LR
-    U([Visitors and you]) --> P[Traefik or cloudflared<br/>HTTPS]
+    U([Visitors and you]) -->|HTTPS| P[Traefik · cloudflared<br/>or another proxy]
+    U -.->|or straight in: HTTPS by Ayana,<br/>or plain HTTP, once ports are published| A
     subgraph net [dokploy-network]
-      P -->|shop.example.com and other sites| A[ayana:80<br/>engine]
-      P -->|ayana.example.com| D[ayana-dashboard:3000<br/>dashboard]
+      P -->|HTTP: your sites| A[ayana:80<br/>engine]
+      P -->|HTTP: the dashboard's domain| D[ayana-dashboard:3000<br/>dashboard]
       D -->|/edge-api to port 9090| A
       A --> S[(your services<br/>by container name)]
     end
 ```
 
-Two containers, `ayana` (the engine) and `dashboard`, on the existing `dokploy-network`. Nothing
-is published on the host: Dokploy's Traefik or cloudflared reach them there by name. The
-database, certificates and the local CA live in the `ayana-data` volume.
+Two containers, `ayana` (the engine) and `dashboard`, on the existing `dokploy-network`. The
+compose file is set up for the common case on a Dokploy server, a proxy in front, so nothing is
+published on the host: Dokploy's Traefik or cloudflared reach the containers by name. Ayana can
+just as well take visitors itself (see the end of this section). The database, certificates and
+the local CA live in the `ayana-data` volume.
 
 | Inside dokploy-network | What | Give it a domain like |
 | :--- | :--- | :--- |
@@ -141,8 +163,11 @@ Open the dashboard and create the first account; if it can't reach the engine, t
 says so and why. `AYANA_HTTPS` stays empty, because the proxy in front does HTTPS.
 
 Other containers reach Ayana as `ayana` and the dashboard as `ayana-dashboard` (`AYANA_ALIAS`,
-`DASHBOARD_ALIAS`). To take visitors straight on the host instead, uncomment the `ports` blocks in
-`docker-compose.yml` and set `AYANA_HTTPS=:443` and `AYANA_ACME_EMAIL`. To reach services on the
+`DASHBOARD_ALIAS`).
+
+**No proxy in front?** Uncomment the `ports` blocks in `docker-compose.yml` so the host's ports
+80 and 443 lead to Ayana, then either set `AYANA_HTTPS=:443` and `AYANA_ACME_EMAIL` for HTTPS with
+automatic certificates, or leave `AYANA_HTTPS` empty for plain HTTP. To reach services on the
 Docker host itself, uncomment `extra_hosts` and use `http://host.docker.internal:PORT`.
 
 ## Running it on a server
