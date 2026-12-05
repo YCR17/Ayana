@@ -99,6 +99,36 @@ func TestBodyRewriteReplacesText(t *testing.T) {
 	}
 }
 
+// A browser that cached the page before the step existed asks "has it changed?". The service
+// would say 304 and the browser would keep the old page with the old links: the edge asks for
+// the full page instead, and the visitor gets it rewritten.
+func TestBodyRewriteIgnoresTheBrowsersOldCopy(t *testing.T) {
+	page := func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", `"v1"`)
+		w.Header().Set("Last-Modified", "Mon, 01 Jun 2026 00:00:00 GMT")
+		if r.Header.Get("If-None-Match") == `"v1"` || r.Header.Get("If-Modified-Since") != "" {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		io.WriteString(w, `<script src="/assets/app.js"></script>`)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.UserAgent(), "ayana-health") {
+			page(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	rt, _ := setup(t, bodyRoute(srv.URL, config.Node{BodyRules: []config.BodyRule{{Find: `"/assets/`, Replace: `"/home/assets/`}}}))
+	rec := get(rt, "app.example.com", "/", "If-None-Match", `"v1"`, "If-Modified-Since", "Mon, 01 Jun 2026 00:00:00 GMT")
+	if rec.Code != 200 || rec.Body.String() != `<script src="/home/assets/app.js"></script>` {
+		t.Fatalf("a browser with an old copy should get the rewritten page, got %d %q", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("ETag") != "" || rec.Header().Get("Last-Modified") != "" {
+		t.Fatalf("a rewritten page carries no validators of the old one: ETag %q, Last-Modified %q", rec.Header().Get("ETag"), rec.Header().Get("Last-Modified"))
+	}
+}
+
 func TestBodyRewriteRulesRunInOrder(t *testing.T) {
 	s := newService(t, map[string]func(http.ResponseWriter){"/": answer("text/plain", "a")})
 	rt, _ := setup(t, bodyRoute(s.srv.URL, config.Node{BodyRules: []config.BodyRule{{Find: "a", Replace: "b"}, {Find: "b", Replace: "c"}}}))

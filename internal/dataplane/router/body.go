@@ -62,6 +62,10 @@ func (rt *Router) bodyRewrite(x *exchange, n *node, retryable bool) bool {
 	r.Header.Del("Accept-Encoding")
 	r.Header.Del("Range")
 	r.Header.Del("If-Range")
+	// And always a full answer: a browser that kept a copy from before this step would get
+	// "304 Not Modified" and go on using the old, unrewritten page.
+	r.Header.Del("If-None-Match")
+	r.Header.Del("If-Modified-Since")
 	x.r = r
 	bw := &bodyWriter{ResponseWriter: origW, n: n, head: orig.Method == http.MethodHead}
 	x.w = bw
@@ -186,8 +190,10 @@ func (b *bodyWriter) finish() int {
 	out, n := b.apply(body)
 	h.Set("Content-Length", strconv.Itoa(len(out)))
 	if n > 0 {
-		// The service's checksums describe the old body.
+		// The service's checksums and dates describe the old body; without them the browser
+		// asks again in full next time, and gets it rewritten.
 		h.Del("ETag")
+		h.Del("Last-Modified")
 		h.Del("Content-MD5")
 		h.Del("Digest")
 	}
