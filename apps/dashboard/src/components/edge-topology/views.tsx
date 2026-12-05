@@ -3,7 +3,7 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { create } from "zustand";
-import { BaseEdge, EdgeLabelRenderer, getBezierPath, Handle, NodeResizer, Position, type EdgeProps, type NodeProps } from "@xyflow/react";
+import { BaseEdge, EdgeLabelRenderer, getBezierPath, Handle, NodeResizer, Position, useUpdateNodeInternals, type EdgeProps, type NodeProps } from "@xyflow/react";
 import {
   ArrowLeftRight,
   ArrowRight,
@@ -71,7 +71,8 @@ export type BlockOp =
   | { resizeStart: true }
   | { resize: { x: number; y: number; width: number; height: number } }
   | { addPort: "in" | "out" }
-  | { removePort: { dir: "in" | "out"; id: string } };
+  | { removePort: { dir: "in" | "out"; id: string } }
+  | { renamePort: { dir: "in" | "out"; id: string; name: string } };
 
 /** What a node can ask the page to do; set by the page so nodes stay plain views. */
 export const useTopoActions = create<{
@@ -977,70 +978,114 @@ function BlockName({ id, name, readOnly, className }: { id: string; name: string
  * (traffic is the same). Open, it is a box behind its steps, moved by its bar; drop a step on
  * it to put it in. Folded, it is one small box: its steps out of sight, their cables meeting it.
  */
-/** Where a block's n-th port sits, from its top. */
-const portTop = (i: number, folded?: boolean) => (folded ? 18 + i * 20 : 62 + i * 30);
+/** Where a block's n-th port sits, from its top: open, under its bar; folded, under its name. */
+const FOLD_HEAD = 45; // the folded box's name row and the line under it
+const FOLD_ROW = 24;
+const portTop = (i: number, folded?: boolean) => (folded ? FOLD_HEAD + 4 + FOLD_ROW / 2 + i * FOLD_ROW : 62 + i * 30);
 const portDot = "!size-3 !border-2 !border-bg !bg-ink";
+/** an inner dot sits in the row of its port's name, so it moves along when the name gets longer */
+const inRow = { position: "relative", top: "auto", left: "auto", right: "auto", transform: "none" } as const;
+
+type BlockPort = { id: string; name?: string };
+const portFallback = (dir: "in" | "out", i: number, n: number) => `${dir}${n > 1 ? ` ${i + 1}` : ""}`;
+
+/** A port's name, typed in place like the block's: empty goes back to "in", "in 2"… */
+function PortName({ block, dir, port, i, n, readOnly, folded }: { block: string; dir: "in" | "out"; port: BlockPort; i: number; n: number; readOnly?: boolean; folded?: boolean }) {
+  const edit = useTopoActions((a) => a.editBlock);
+  const was = port.name ?? "";
+  return (
+    <input
+      aria-label={`Name of way ${dir} ${i + 1}`}
+      defaultValue={was}
+      key={was}
+      placeholder={portFallback(dir, i, n)}
+      readOnly={readOnly}
+      spellCheck={false}
+      maxLength={40}
+      title={readOnly ? port.name : `${port.name ?? portFallback(dir, i, n)} · click to name this way ${dir}`}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        const el = e.target as HTMLInputElement;
+        if (e.key === "Escape") el.value = was;
+        if (e.key === "Enter" || e.key === "Escape") el.blur();
+      }}
+      onBlur={(e) => e.target.value.trim() !== was && edit(block, { renamePort: { dir, id: port.id, name: e.target.value } })}
+      className={cn(
+        "nodrag h-5 min-w-5 truncate rounded-full border px-1.5 text-[11px] font-medium outline-none [field-sizing:content] placeholder:text-muted focus:border-accent/50 focus:bg-bg focus:ring-1 focus:ring-accent/30",
+        folded ? "max-w-[100px] border-transparent bg-transparent text-ink-2 hover:bg-surface" : "max-w-[132px] border-line-strong bg-bg text-ink-2",
+        dir === "out" && "text-right",
+        readOnly && "cursor-default",
+      )}
+    />
+  );
+}
 
 /**
- * A block's ports, on its sides: ways in on the left, ways out on the right. Each has a dot
- * outside (cables from beyond the block come in, or go on) and, while it is open, a dot inside
- * (to the steps within, or from them). Like ports on a box: a cable goes in through one, on
- * through the steps inside, and out through another.
+ * A block's ports, on its sides: ways in on the left, ways out on the right, each with a name.
+ * Each has a dot outside (cables from beyond the block come in, or go on) and, while it is
+ * open, a dot inside next to its name (to the steps within, or from them). Like ports on a box:
+ * a cable goes in through one, on through the steps inside, and out through another.
  */
 function BlockPorts({ data, folded }: { data: TopoNode["data"]; folded?: boolean }) {
   const edit = useTopoActions((a) => a.editBlock);
   const id = data.blockId!;
-  const ins = data.ports?.ins ?? ["i1"];
-  const outs = data.ports?.outs ?? ["o1"];
+  const ins = data.ports?.ins ?? [{ id: "i1" }];
+  const outs = data.ports?.outs ?? [{ id: "o1" }];
   const can = !data.readOnly;
-  const tag = (dir: "in" | "out", slot: string, i: number, n: number) => (
+  const row = (dir: "in" | "out", p: BlockPort, i: number, n: number) => (
     <span
-      key={slot}
-      className={cn("group/port absolute flex items-center gap-1 text-[10px] font-semibold tracking-wide text-muted uppercase", dir === "in" ? "left-3" : "right-3 flex-row-reverse")}
-      style={{ top: portTop(i, folded) - 8 }}
+      className={cn("group/port absolute flex h-5 items-center gap-1", dir === "in" ? "left-2.5" : "right-2.5 flex-row-reverse")}
+      style={{ top: portTop(i, folded) - 10 }}
     >
-      <span className={cn("rounded-full border border-line-strong bg-bg px-1.5 leading-4", folded && "hidden")}>{dir === "in" ? "in" : "out"}{n > 1 ? ` ${i + 1}` : ""}</span>
       {can && !folded && n > 1 && (
         <button
           type="button"
-          aria-label={`Remove this way ${dir}`}
-          onClick={(e) => (e.stopPropagation(), edit(id, { removePort: { dir, id: slot } }))}
-          className="nodrag grid size-4 place-items-center rounded text-faint opacity-0 transition-opacity group-hover/port:opacity-100 hover:text-err"
+          aria-label={`Remove way ${dir} ${p.name ?? i + 1}`}
+          title={`Remove this way ${dir}`}
+          onClick={(e) => (e.stopPropagation(), edit(id, { removePort: { dir, id: p.id } }))}
+          className="nodrag grid size-4 shrink-0 place-items-center rounded text-faint opacity-0 transition-opacity group-hover/port:opacity-100 hover:text-err"
         >
           <X size={10} />
         </button>
       )}
+      <PortName block={id} dir={dir} port={p} i={i} n={n} readOnly={!can} folded={folded} />
+      {!folded &&
+        (dir === "in" ? (
+          <Handle id={`in:${p.id}:inner`} type="source" position={Position.Right} isConnectable={can} title="Way in: on to a step inside" className="!size-2.5 shrink-0 !border-2 !border-bg !bg-ink-2" style={inRow} />
+        ) : (
+          <Handle id={`out:${p.id}:inner`} type="target" position={Position.Left} isConnectable={can} title="Way out: from a step inside" className="!size-2.5 shrink-0 !border-2 !border-bg !bg-ink-2" style={inRow} />
+        ))}
     </span>
   );
   return (
     <>
-      {ins.map((slot, i) => (
-        <span key={`in-${slot}`}>
-          <Handle id={`in:${slot}:outer`} type="target" position={Position.Left} isConnectable={can} title="Way in: cables from outside the block" className={portDot} style={{ top: portTop(i, folded) }} />
-          {!folded && (
-            <Handle id={`in:${slot}:inner`} type="source" position={Position.Right} isConnectable={can} title="Way in: on to a step inside" className="!size-2.5 !border-2 !border-bg !bg-ink-2" style={{ top: portTop(i), left: 52, right: "auto" }} />
-          )}
-          {tag("in", slot, i, ins.length)}
+      {ins.map((p, i) => (
+        <span key={`in-${p.id}`}>
+          <Handle id={`in:${p.id}:outer`} type="target" position={Position.Left} isConnectable={can} title={`Way in${p.name ? ` “${p.name}”` : ""}: cables from outside the block`} className={portDot} style={{ top: portTop(i, folded) }} />
+          {row("in", p, i, ins.length)}
         </span>
       ))}
-      {outs.map((slot, i) => (
-        <span key={`out-${slot}`}>
-          {!folded && (
-            <Handle id={`out:${slot}:inner`} type="target" position={Position.Left} isConnectable={can} title="Way out: from a step inside" className="!size-2.5 !border-2 !border-bg !bg-ink-2" style={{ top: portTop(i), right: 52, left: "auto" }} />
-          )}
-          <Handle id={`out:${slot}:outer`} type="source" position={Position.Right} isConnectable={can} title="Way out: on to what is beyond the block" className={portDot} style={{ top: portTop(i, folded) }} />
-          {tag("out", slot, i, outs.length)}
+      {outs.map((p, i) => (
+        <span key={`out-${p.id}`}>
+          <Handle id={`out:${p.id}:outer`} type="source" position={Position.Right} isConnectable={can} title={`Way out${p.name ? ` “${p.name}”` : ""}: on to what is beyond the block`} className={portDot} style={{ top: portTop(i, folded) }} />
+          {row("out", p, i, outs.length)}
         </span>
       ))}
     </>
   );
 }
 
-export const BlockNode = memo(function BlockNode({ data }: NodeProps<TopoNode>) {
+export const BlockNode = memo(function BlockNode({ id: nodeId, data }: NodeProps<TopoNode>) {
   const edit = useTopoActions((a) => a.editBlock);
   const id = data.blockId!;
   const word = `${data.count ?? 0} ${data.count === 1 ? "item" : "items"}`;
   const portsDown = Math.max(data.ports?.ins.length ?? 1, data.ports?.outs.length ?? 1);
+  // Its inner dots move with the names next to them: the map has to measure them again.
+  const refresh = useUpdateNodeInternals();
+  const shape = JSON.stringify([data.collapsed, data.ports]);
+  useEffect(() => {
+    refresh(nodeId);
+  }, [refresh, nodeId, shape]);
   const toggle = (
     <button
       type="button"
@@ -1055,26 +1100,33 @@ export const BlockNode = memo(function BlockNode({ data }: NodeProps<TopoNode>) 
       {data.collapsed ? <ChevronDown size={15} /> : <ChevronUp size={15} />}
     </button>
   );
-  if (data.collapsed)
+  if (data.collapsed) {
+    // Folded: its name and what is in it on top; under it, its ways in and out by name, each
+    // in line with its dot.
+    const inside = data.inside?.length ? data.inside.join(" · ") : word;
     return (
-      <div
-        className={cn("node-card relative flex w-[236px] items-center gap-2.5 rounded-xl border border-line-strong bg-bg py-1.5 pr-1.5 pl-1.5 transition-opacity", card, data.dim && "opacity-20")}
-        style={{ minHeight: portTop(portsDown - 1, true) + 18 }}
-      >
+      <div className={cn("node-card relative w-[264px] rounded-xl border border-line-strong bg-bg transition-opacity", card, data.dim && "opacity-20")}>
         <BlockPorts data={data} folded />
         {/* cables of its steps that go elsewhere than its ports meet the box here */}
-        <Handle id="fold:in" type="target" position={Position.Left} isConnectable={false} className={hidden} />
-        <Handle id="fold:out" type="source" position={Position.Right} isConnectable={false} className={hidden} />
-        <span className="relative grid size-7 shrink-0 place-items-center rounded-lg bg-surface-2 text-ink-2">
-          <SquareDashed size={14} strokeWidth={1.8} />
-        </span>
-        <span className="min-w-0 flex-1">
-          <BlockName id={id} name={data.label ?? ""} readOnly={data.readOnly} className="block w-full text-[12.5px] leading-tight" />
-          <span className="block px-1 text-[10.5px] leading-tight tracking-wide text-muted uppercase">{word} · folded</span>
-        </span>
-        {toggle}
+        <Handle id="fold:in" type="target" position={Position.Left} isConnectable={false} className={hidden} style={{ top: 22 }} />
+        <Handle id="fold:out" type="source" position={Position.Right} isConnectable={false} className={hidden} style={{ top: 22 }} />
+        <div className="flex h-11 items-center gap-2 border-b border-line pr-1 pl-2">
+          <span className="relative grid size-7 shrink-0 place-items-center rounded-lg bg-surface-2 text-ink-2">
+            <SquareDashed size={14} strokeWidth={1.8} />
+            <span className="absolute -right-1.5 -bottom-1 min-w-4 rounded-full border border-bg bg-ink px-1 text-center text-[9.5px] leading-[14px] font-semibold text-bg tabular-nums">{data.count ?? 0}</span>
+          </span>
+          <span className="min-w-0 flex-1">
+            <BlockName id={id} name={data.label ?? ""} readOnly={data.readOnly} className="block w-full text-[12.5px] leading-tight" />
+            <span className="block truncate px-1 text-[11px] leading-tight text-muted" title={data.inside?.join("\n")}>
+              {inside}
+            </span>
+          </span>
+          {toggle}
+        </div>
+        <div style={{ height: portsDown * FOLD_ROW + 8 }} />
       </div>
     );
+  }
   return (
     <div
       data-block-drop={id}

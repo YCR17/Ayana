@@ -534,8 +534,10 @@ function Inner() {
       const box = (n: TopoNode) => ({ x: n.position.x, y: n.position.y, w: n.measured?.width ?? dims[n.id]?.width ?? 240, h: n.measured?.height ?? dims[n.id]?.height ?? 60 });
       const bs = members.map(box);
       const near = bs.length ? { x: Math.min(...bs.map((r) => r.x)) - 24, y: Math.min(...bs.map((r) => r.y)) - 52 } : (positions[id] ?? { x: 0, y: 0 });
-      const ports = { ins: portsOf(b).ins.map((p) => p.id), outs: portsOf(b).outs.map((p) => p.id) };
-      const data = { role: "block" as const, label: b.name, blockId: b.id, count: members.length, collapsed: !!b.collapsed, readOnly, dim: !!trail, ports };
+      const named = (p: TopoPort) => ({ id: p.id, ...(p.name ? { name: p.name } : {}) });
+      const ports = { ins: portsOf(b).ins.map(named), outs: portsOf(b).outs.map(named) };
+      const inside = members.map((n) => n.data.label ?? "").filter(Boolean);
+      const data = { role: "block" as const, label: b.name, blockId: b.id, count: members.length, collapsed: !!b.collapsed, readOnly, dim: !!trail, ports, inside };
       if (b.collapsed) {
         shown = shown.filter((n) => !b.members.includes(n.id));
         boxes.push({ id, type: "block", position: positions[id] ?? near, measured: dims[id], data });
@@ -1546,6 +1548,18 @@ function Inner() {
       if (list.length <= 1) return flash(`A block keeps at least one way ${dir}.`);
       dropPorts([list.find((p) => p.id === id)?.node]);
       const next = list.filter((p) => p.id !== id);
+      return setBlocks((bs) => bs.map((b) => (b.id === blockId ? { ...b, ...(dir === "in" ? { ins: next } : { outs: next }) } : b)));
+    }
+    if ("renamePort" in op) {
+      // An empty name goes back to "in", "in 2"…
+      const { dir, id, name } = op.renamePort;
+      const list = dir === "in" ? portsOf(block).ins : portsOf(block).outs;
+      const next = list.map((p) => {
+        if (p.id !== id) return p;
+        const rest: TopoPort = { ...p };
+        delete rest.name;
+        return name.trim() ? { ...rest, name: name.trim().slice(0, 40) } : rest;
+      });
       return setBlocks((bs) => bs.map((b) => (b.id === blockId ? { ...b, ...(dir === "in" ? { ins: next } : { outs: next }) } : b)));
     }
     setBlocks((bs) =>

@@ -58,7 +58,8 @@ export type TopoBlock = {
    */
   wires?: TopoWire[];
 };
-export type TopoPort = { id: string; node?: string };
+/** name: what the person called it ("api", "admin"); missing: "in", "in 2"… */
+export type TopoPort = { id: string; node?: string; name?: string };
 /** A design cable: canvas ids ("draft:ID", "block:ID", "in:SITE:NODE") and their dots. */
 export type TopoWire = { id: string; from: string; to: string; fromHandle?: string | null; toHandle?: string | null };
 export type RouteTemplate = { id: string; name: string; routes: ApiDomain["routes"] };

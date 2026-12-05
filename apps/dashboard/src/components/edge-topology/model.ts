@@ -292,8 +292,10 @@ export type TopoNodeData = {
   blockId?: string;
   count?: number;
   collapsed?: boolean;
-  /** block: its ports' ids, in and out, each with a dot outside and one inside */
-  ports?: { ins: string[]; outs: string[] };
+  /** block: its ports, in and out (each with a dot outside and one inside), and their names */
+  ports?: { ins: { id: string; name?: string }[]; outs: { id: string; name?: string }[] };
+  /** block: the names of what is in it, shown on the folded box */
+  inside?: string[];
   /** a step that leads nowhere, or another problem worth seeing on the map itself */
   warn?: string;
   /** frame: the name on a group or host frame; note: the text */
