@@ -13,12 +13,12 @@ import { Drawer } from "@/components/ui/drawer";
 import { StatTile, Tile } from "@/components/charts/kit";
 
 /**
- * A site's route reaching a laptop. Straight from the site, everything goes there; behind a
+ * A site's route reaching a local tunnel. Straight from the site, everything goes there; behind a
  * header match (header and value set), only requests that carry it. `wired` says the route
  * really reaches the step, so requests can arrive.
  */
 type Step = { siteId: string; host: string; header: string; value: string; tunnel: string; wired: boolean };
-/** A laptop linked right now (GET /v1/tunnels). */
+/** A tunnel connected right now (GET /v1/tunnels). */
 type Linked = { id: string; who: string; remote: string; since: string; requests: number };
 
 function stepsOf(domains: ApiDomain[]): Step[] {
@@ -56,7 +56,7 @@ function ago(iso: string): string {
 
 /**
  * Where ayana link dials: the edge's plain-HTTP visitor port as it was started. Plain HTTP,
- * because a laptop doesn't trust certificates from Ayana's own CA for local names.
+ * because the connecting machine doesn't trust certificates from Ayana's own CA for local names.
  */
 function edgeAddr(sys: SystemInfo | null): string {
   const http = sys?.config.http ?? "";
@@ -68,11 +68,11 @@ function edgeAddr(sys: SystemInfo | null): string {
 function HowToSend({ step }: { step: Step }) {
   const cookie = `document.cookie = "${step.header}=${step.value}; path=/"`;
   if (!step.header)
-    return <p className="text-[13px] text-muted">{step.host} sends its traffic straight to this tunnel: open the site and the answers come from your laptop.</p>;
+    return <p className="text-[13px] text-muted">{step.host} sends its traffic straight to this tunnel: open the site and the answers come from the app behind it.</p>;
   return (
     <div className="flex flex-col gap-2 text-[13px] text-muted">
       <p>
-        Only requests to {step.host} that carry <span className="font-mono text-[12.5px] text-ink">{step.header}: {step.value}</span> reach your laptop; everything else keeps the normal route.
+        Only requests to {step.host} that carry <span className="font-mono text-[12.5px] text-ink">{step.header}: {step.value}</span> go through the tunnel; everything else keeps the normal route.
       </p>
       <p>In a browser, set it as a cookie once, from the console on {step.host}:</p>
       <pre className="code whitespace-pre-wrap break-all">{cookie}</pre>
@@ -102,7 +102,7 @@ function LinkDrawer({ open, onClose, steps, pick, sys }: { open: boolean; onClos
   const known = [...new Set(steps.map((s) => s.tunnel))];
 
   return (
-    <Drawer open={open} onClose={onClose} title="Link your laptop" sub="Name a tunnel and run one command. Sites you send to that tunnel in Topology are answered by your machine.">
+    <Drawer open={open} onClose={onClose} title="Connect a tunnel" sub="Name a tunnel and run one command where your app runs. Sites you send to that tunnel in Topology are answered by that app.">
         <div className="flex flex-col gap-6">
           <div className="grid grid-cols-[1fr_120px] gap-3">
             <div className="field">
@@ -121,14 +121,14 @@ function LinkDrawer({ open, onClose, steps, pick, sys }: { open: boolean; onClos
             </div>
           </div>
           <div>
-            <p className="label mb-2">Run this on your laptop</p>
+            <p className="label mb-2">Run this where your app runs</p>
             <pre className="code whitespace-pre-wrap break-all">{cmd}</pre>
             <p className="mt-2 text-[13px] text-muted">
               Replace YOUR_TOKEN with a personal API token from{" "}
               <Link href="/profile" className="underline underline-offset-2 hover:text-ink">
                 Profile
               </Link>
-              . The laptop shows up here as soon as it connects.
+              . The tunnel shows up here as soon as it connects.
             </p>
           </div>
           {valid && (!step || !step.wired) && <NotWired />}
@@ -178,7 +178,7 @@ export function TunnelsView() {
     }
   };
 
-  // One row per tunnel id: linked laptops first, then steps still waiting for one.
+  // One row per tunnel id: connected tunnels first, then steps still waiting for one.
   const rows = useMemo(() => {
     const ids = [...linked.map((l) => l.id), ...steps.map((s) => s.tunnel).filter((t) => !linked.some((l) => l.id === t))];
     return [...new Set(ids)].map((id) => ({ id, link: linked.find((l) => l.id === id), steps: steps.filter((s) => s.tunnel === id) }));
@@ -192,15 +192,15 @@ export function TunnelsView() {
           {!live && <p className="mt-1 text-[13.5px] text-muted">Sample data: this dashboard is not connected to an edge.</p>}
         </div>
         <button type="button" className="btn btn--primary" onClick={() => setDrawer({ open: true, pick: "" })}>
-          <Plus size={16} /> Link a laptop
+          <Plus size={16} /> Connect a tunnel
         </button>
       </header>
 
       {error && <p className="mb-4 rounded-xl bg-err-soft px-4 py-3 text-[13.5px] text-err">{error}</p>}
 
       <div className="grid gap-4 sm:grid-cols-3">
-        <StatTile label="Laptops linked" value={linked.length} />
-        <StatTile label="Requests sent to laptops" value={fmtInt(linked.reduce((a, t) => a + t.requests, 0))} />
+        <StatTile label="Tunnels connected" value={linked.length} />
+        <StatTile label="Requests through tunnels" value={fmtInt(linked.reduce((a, t) => a + t.requests, 0))} />
         <StatTile label="Sites with a tunnel step" value={new Set(steps.map((s) => s.siteId)).size} />
       </div>
 
@@ -212,7 +212,7 @@ export function TunnelsView() {
             <Server size={34} strokeWidth={1.2} />
           </span>
           <p className="text-[15px] font-medium">No tunnels yet</p>
-          <p className="max-w-[420px] text-[13.5px] text-muted">Link your laptop with ayana link, then send a site to its tunnel in Topology.</p>
+          <p className="max-w-[420px] text-[13.5px] text-muted">Connect a tunnel with ayana link, then send a site to it in Topology.</p>
           <Link href="/topology" className="btn btn--secondary btn--sm">
             Open Topology
           </Link>
@@ -241,7 +241,7 @@ export function TunnelsView() {
                 }
                 action={
                   link ? (
-                    <button type="button" aria-label={`Disconnect ${name}’s laptop`} title="Disconnect" disabled={closing === id} className="btn btn--quiet size-9 px-0 text-muted" onClick={() => void close(id)}>
+                    <button type="button" aria-label={`Disconnect tunnel ${id}`} title="Disconnect" disabled={closing === id} className="btn btn--quiet size-9 px-0 text-muted" onClick={() => void close(id)}>
                       {closing === id ? <Loader2 size={16} className="animate-spin" /> : <X size={16} />}
                     </button>
                   ) : (

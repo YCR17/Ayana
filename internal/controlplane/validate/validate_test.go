@@ -96,7 +96,7 @@ func TestEndpointsCannotSendOn(t *testing.T) {
 }
 
 func TestTunnelSteps(t *testing.T) {
-	// A site can send all its traffic to a laptop, or only what a header match picks out.
+	// A site can send all its traffic to a local tunnel, or only what a header match picks out.
 	d := base()
 	d.Routes.Nodes = append(d.Routes.Nodes,
 		config.Node{ID: "m", Kind: config.NodeMatch, Header: "X-Dev-Route", Value: "dev"},
@@ -124,7 +124,7 @@ func TestShadowCopyTargets(t *testing.T) {
 		config.Node{ID: "t", Kind: config.NodeTunnel, TunnelID: "tun_dev"})
 	d.Routes.Edges = append(d.Routes.Edges, config.Edge{ID: "x", From: "router", To: "c"}, config.Edge{ID: "y", From: "c", To: "t"})
 	if ps := Domain(d, services); len(ps) != 0 {
-		t.Fatalf("a copy to a laptop is fine, got %v", ps)
+		t.Fatalf("a copy to a local tunnel is fine, got %v", ps)
 	}
 	d.Routes.Nodes = append(d.Routes.Nodes, config.Node{ID: "m", Kind: config.NodeMock, MockStatus: 200})
 	d.Routes.Edges[len(d.Routes.Edges)-1] = config.Edge{ID: "y", From: "c", To: "m"}

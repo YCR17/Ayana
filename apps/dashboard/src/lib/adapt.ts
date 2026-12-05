@@ -89,7 +89,7 @@ export function toUiDomain(d: ApiDomain, services: ApiService[], cert?: ApiCertS
   };
   const target = (id: string) => {
     const n = nodes.get(id);
-    if (n?.kind === "tunnel") return `laptop · ${n.tunnel_id ?? ""}`;
+    if (n?.kind === "tunnel") return `local tunnel · ${n.tunnel_id ?? ""}`;
     if (n?.kind === "redirect") return n.redirect_url ?? "";
     return n?.service_id ? (svc.get(n.service_id)?.url ?? "") : (n?.address ?? "");
   };
@@ -103,7 +103,7 @@ export function toUiDomain(d: ApiDomain, services: ApiService[], cert?: ApiCertS
     if (n.kind === "splitter") {
       for (const s of out(n.id)) upstreams.push({ id: label(s.to), target: target(s.to), weight: s.weight ?? 0 });
     } else if (n.kind === "upstream" || n.kind === "tunnel" || n.kind === "mock" || n.kind === "redirect") {
-      // Everyday traffic ends here: a service, an address, a laptop or a fixed answer.
+      // Everyday traffic ends here: a service, an address, a local tunnel or a fixed answer.
       upstreams.push({ id: label(n.id), target: target(n.id), weight: 100 });
     } else if (n.kind === "mirror") {
       const to = out(n.id)[0];

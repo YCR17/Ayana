@@ -276,20 +276,20 @@ export function StepPanel({
   );
 }
 
-/** A developer's laptop: only requests carrying their tag reach it (header-based local routing). */
+/** A local tunnel: what reaches it goes to the app connected with `ayana link`. */
 function TunnelForm({ site, node, readOnly, onChange, f }: { site: ApiDomain; node: ApiNode; readOnly: boolean; onChange: (patch: Partial<ApiNode>, what: string) => void; f: string }) {
   const match = site.routes.edges.map((e) => (e.to === node.id ? site.routes.nodes.find((n) => n.id === e.from) : undefined)).find((n) => n?.kind === "match");
-  const tag = match?.value || (node.tunnel_id ?? "").replace(/^tun_/, "") || "dev";
-  const cmd = `ayana link --port 3000 --tag ${tag} --site ${site.host}`;
+  const cmd = `ayana link -edge EDGE_ADDRESS -token YOUR_TOKEN -tunnel ${node.tunnel_id || "tun_dev"} -port 3000`;
   return (
     <>
       <Field id={`${f}-t`} label="Tunnel" value={node.tunnel_id ?? ""} readOnly={readOnly} onCommit={(v) => onChange({ tunnel_id: v.trim() }, `local tunnel ${v.trim()}`)} />
       <div>
-        <p className="field-label mb-2">On the developer’s machine</p>
-        <pre className="code text-[12px]">{cmd}</pre>
+        <p className="field-label mb-2">Run this where your app runs</p>
+        <pre className="code text-[12px] whitespace-pre-wrap break-all">{cmd}</pre>
       </div>
       <p className="text-[12.5px] text-muted">
-        Only requests with {match ? `${match.header}: ${match.value}` : "the developer’s tag"} go through the tunnel; everyone else keeps the everyday route. Until the tunnel connects, those requests get 502 tunnel_not_connected.
+        {match ? `Only requests with ${match.header}: ${match.value} go through the tunnel; everyone else keeps the everyday route.` : `${site.host} sends its traffic through this tunnel.`} Until the tunnel connects, those
+        requests get 502 tunnel_not_connected.
       </p>
     </>
   );

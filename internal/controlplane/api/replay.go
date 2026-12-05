@@ -28,7 +28,7 @@ func (s *Server) tunnels(w http.ResponseWriter, r *http.Request) {
 	reply(w, 200, list)
 }
 
-// closeTunnel drops a linked laptop; its CLI stops instead of reconnecting.
+// closeTunnel drops a connected tunnel; its CLI stops instead of reconnecting.
 func (s *Server) closeTunnel(w http.ResponseWriter, r *http.Request) {
 	if s.Tunnels == nil || !s.Tunnels.Close(r.PathValue("id")) {
 		reply(w, http.StatusNotFound, apiError{Error: "That tunnel is not connected"})

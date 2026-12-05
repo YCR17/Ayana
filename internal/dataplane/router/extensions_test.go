@@ -72,13 +72,13 @@ func TestCountryAndNetworkFilter(t *testing.T) {
 func TestLocalTunnelStep(t *testing.T) {
 	everyday := backend(t, "everyday", 200, nil)
 	copies := make(chan string, 4)
-	laptop := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Ayana-Mirror") == "1" {
 			copies <- r.URL.Path
 		}
-		_, _ = io.WriteString(w, "from budi's laptop "+r.URL.Path)
+		_, _ = io.WriteString(w, "from budi's app "+r.URL.Path)
 	}))
-	defer laptop.Close()
+	defer app.Close()
 
 	// Requests with X-Dev-Route: budi go to the tunnel; the rest to the everyday service.
 	d := config.Domain{
@@ -121,21 +121,21 @@ func TestLocalTunnelStep(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() {
-		_ = tunnel.Link(ctx, tunnel.LinkOptions{Edge: edge.URL, Token: "ayt_ok", Tunnel: "tun_budi", Target: laptop.URL})
+		_ = tunnel.Link(ctx, tunnel.LinkOptions{Edge: edge.URL, Token: "ayt_ok", Tunnel: "tun_budi", Target: app.URL})
 	}()
 	deadline := time.Now().Add(3 * time.Second)
 	for !hub.Connected("tun_budi") && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
 	}
 
-	if code, body := call("budi"); code != 200 || body != "from budi's laptop /cart" {
+	if code, body := call("budi"); code != 200 || body != "from budi's app /cart" {
 		t.Fatalf("through the tunnel: %d %s", code, body)
 	}
 	if code, body := call(""); code != 200 || !strings.Contains(body, "everyday") {
 		t.Fatalf("everyone else: %d %s", code, body)
 	}
 
-	// A shadow copy to the laptop: the visitor gets the everyday answer, the laptop a copy.
+	// A shadow copy to the app: the visitor gets the everyday answer, the app a copy.
 	d.Routes = config.RouteGraph{
 		Nodes: []config.Node{
 			{ID: "router", Kind: config.NodeRouter},
@@ -156,17 +156,17 @@ func TestLocalTunnelStep(t *testing.T) {
 			t.Fatalf("copy went to %s", p)
 		}
 	case <-time.After(3 * time.Second):
-		t.Fatal("the laptop never got the shadow copy")
+		t.Fatal("the app never got the shadow copy")
 	}
 
-	// A site sent straight to the tunnel, no header: every request reaches the laptop.
+	// A site sent straight to the tunnel, no header: every request reaches the app.
 	d.Routes = config.RouteGraph{
 		Nodes: []config.Node{{ID: "router", Kind: config.NodeRouter}, {ID: "t", Kind: config.NodeTunnel, TunnelID: "tun_budi"}},
 		Edges: []config.Edge{{ID: "e1", From: "router", To: "t"}},
 	}
 	d.Defaults()
 	rt.Swap([]config.Domain{d}, nil)
-	if code, body := call(""); code != 200 || body != "from budi's laptop /cart" {
+	if code, body := call(""); code != 200 || body != "from budi's app /cart" {
 		t.Fatalf("whole site through the tunnel: %d %s", code, body)
 	}
 }

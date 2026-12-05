@@ -4,7 +4,7 @@ import type { ApiDomain, ApiEdge, ApiEdgeState, ApiNode, ApiService } from "@/li
 
 /*
   The edge-wide topology: every site on the left, every place traffic ends on the right
-  (shared services, one-off addresses, laptops, fixed answers), and the cables between them.
+  (shared services, one-off addresses, local tunnels, fixed answers), and the cables between them.
   A service used by many sites is drawn once, with one cable per site: the many-to-many view.
   An expanded site also shows its route steps (splits, matches, copies) between the two.
 */
@@ -19,13 +19,13 @@ export interface Target {
   health: "healthy" | "degraded" | "down" | "unknown";
   serviceId?: string;
   address?: string;
-  /** a laptop's tunnel id (ayana link -tunnel ID) */
+  /** a local tunnel's id (ayana link -tunnel ID) */
   tunnelId?: string;
   tags: string[];
 }
 
 /**
- * Laptops the map knows of: those linked right now (GET /v1/tunnels) and tunnels put on the
+ * Tunnels the map knows of: those connected right now (GET /v1/tunnels) and tunnels put on the
  * map before any site uses them. `known` false means the dashboard can't ask the edge.
  */
 export type TunnelInfo = { linked: Map<string, string>; extra: string[]; known: boolean };
@@ -39,7 +39,7 @@ function tunnelTarget(id: string, t?: TunnelInfo): Target {
     key: tunKey(tid),
     kind: "tunnel",
     label: tid,
-    sub: who ? `${who}’s laptop, linked` : t?.known ? "No laptop linked" : "Laptop",
+    sub: who ? `Connected by ${who}` : t?.known ? "Not connected" : "Local tunnel",
     health: who ? "healthy" : t?.known ? "down" : "unknown",
     tunnelId: tid,
     tags: [],
@@ -66,7 +66,7 @@ export function targetKeyOf(site: ApiDomain, n: ApiNode): string | null {
   switch (n.kind) {
     case "upstream":
       return n.service_id ? `svc:${n.service_id}` : n.address ? addrKey(n.address) : null;
-    // A laptop is shared like a service: every site that sends to tun_dev cables to one node.
+    // A local tunnel is shared like a service: every site that sends to tun_dev cables to one node.
     case "tunnel":
       return n.tunnel_id ? tunKey(n.tunnel_id) : `local:${site.id}:${n.id}`;
     // A fixed answer and a redirect belong to one site's route.
@@ -87,7 +87,7 @@ export function serviceHealth(s: ApiService): Target["health"] {
 /** Every target and every link of an edge state. */
 export function analyse(state: ApiEdgeState, tunnels?: TunnelInfo): { targets: Map<string, Target>; links: Link[] } {
   const targets = new Map<string, Target>();
-  // Linked laptops and tunnels put on the map show up even before a site uses them.
+  // Connected tunnels and tunnels put on the map show up even before a site uses them.
   if (tunnels) for (const id of new Set([...tunnels.linked.keys(), ...tunnels.extra])) targets.set(tunKey(id), tunnelTarget(id, tunnels));
   for (const s of state.services) {
     targets.set(`svc:${s.id}`, {
@@ -246,7 +246,7 @@ export function layout(
     measured?: Record<string, { width: number; height: number }>;
     /** steps on the map that no site uses yet */
     drafts?: Draft[];
-    /** linked laptops and tunnels on the map */
+    /** connected tunnels and tunnels on the map */
     tunnels?: TunnelInfo;
   },
 ): { nodes: TopoNode[]; edges: TopoEdge[] } {

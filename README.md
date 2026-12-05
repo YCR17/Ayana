@@ -14,7 +14,7 @@ Visitors ─▶ HTTPS (Caddy) ─▶ Limit ─▶ Countries ─▶ Firewall (Cor
                          ┌────────────────────────────────────────────────────────────────────┘
                          ▼
                  In-memory router ──▶ split 80/20 ──▶ abc-1 / abc-2   (draining, retry, breaker)
-                         ├──▶ X-Dev-Route: budi ──▶ budi's laptop (ayana-cli link)
+                         ├──▶ X-Dev-Route: budi ──▶ local tunnel tun_budi (ayana link)
                          ├──▶ shadow copy ──▶ abc-next             (answers thrown away)
                          └──▶ fixed response / redirect / fault
                                                      │
@@ -60,8 +60,9 @@ Visitors ─▶ HTTPS (Caddy) ─▶ Limit ─▶ Countries ─▶ Firewall (Cor
   where they're signed in and create personal API tokens.
 
 **Developers**
-- `ayana link -edge edge.example.com -tunnel tun_budi -port 3000` links your laptop. In
-  Topology a site can then send all its traffic there, only requests tagged
+- `ayana link -edge edge.example.com -tunnel tun_budi -port 3000` connects a local tunnel to
+  the app on port 3000, wherever it runs. In Topology a site can then send all its traffic
+  through it, only requests tagged
   `X-Dev-Route: budi`, or a shadow copy of real traffic while visitors keep the normal route.
 
 The folder layout is in [`docs/STRUCTURE.md`](docs/STRUCTURE.md).

@@ -100,8 +100,8 @@ function canvasIdOf(site: ApiDomain, nodeId: string) {
   return n.kind === "mock" || n.kind === "redirect" || n.kind === "tunnel" ? `t:local:${site.id}:${nodeId}` : `in:${site.id}:${nodeId}`;
 }
 
-/** Laptops linked to the edge right now, refreshed every few seconds. */
-function useLinkedLaptops(): { linked: Map<string, string>; known: boolean } {
+/** Tunnels connected to the edge right now, refreshed every few seconds. */
+function useConnectedTunnels(): { linked: Map<string, string>; known: boolean } {
   const [linked, setLinked] = useState<Map<string, string>>(new Map());
   const [known, setKnown] = useState(false);
   useEffect(() => {
@@ -212,13 +212,13 @@ function Inner() {
     () => (preview ? preview.snapshot.state : { sites: edgeState.sites.map((s) => pending[s.id] ?? s), services: edgeState.services }),
     [preview, edgeState, pending],
   );
-  // Tunnels on the map: linked laptops, plus tunnels put there before any site used them.
-  const laptops = useLinkedLaptops();
+  // Tunnels on the map: connected ones, plus tunnels put there before any site used them.
+  const connected = useConnectedTunnels();
   const tunnelDrafts = useMemo(() => drafts.filter((d) => d.kind === "tunnel" && d.props.tunnel_id), [drafts]);
   const stepDrafts = useMemo(() => drafts.filter((d) => d.kind !== "tunnel"), [drafts]);
   const tunnels = useMemo(
-    () => ({ linked: laptops.linked, known: laptops.known, extra: tunnelDrafts.map((d) => d.props.tunnel_id!.toLowerCase()) }),
-    [laptops, tunnelDrafts],
+    () => ({ linked: connected.linked, known: connected.known, extra: tunnelDrafts.map((d) => d.props.tunnel_id!.toLowerCase()) }),
+    [connected, tunnelDrafts],
   );
   const { targets, links } = useMemo(() => analyse(state, tunnels), [state, tunnels]);
   const readOnly = !!preview;
@@ -587,7 +587,7 @@ function Inner() {
     } else if (n.data.role === "target") {
       const local = n.id.startsWith("t:local:") ? routeEnd(n.id, state.sites) : null;
       if (local) {
-        // A laptop, a fixed response or a redirect is a step of its site: edit it like one.
+        // A fixed response or a redirect is a step of its site: edit it like one.
         setSelected({ kind: "step", site: local.site, node: local.node, at: n.id });
         setFocus(`site:${local.site}`);
         return;
@@ -1190,7 +1190,7 @@ function TargetPanel({
       {!readOnly && connectable && <AddPicker label="Connect a site" options={sites.filter((s) => !users.has(s.id)).map((s) => ({ id: s.id, label: s.host }))} onPick={onLink} />}
       {target.kind === "tunnel" && target.tunnelId && (
         <div className="flex flex-col gap-2 text-[13px] text-muted">
-          <p>{target.health === "healthy" ? "Requests that reach this tunnel go to the linked laptop." : "Link a laptop to this tunnel; until then its requests fail with 502."}</p>
+          <p>{target.health === "healthy" ? "Requests that reach this tunnel go to the app connected to it." : "Connect this tunnel with the command below; until then its requests fail with 502."}</p>
           <pre className="code whitespace-pre-wrap break-all">{`ayana link -edge ${edgeAddr} -token YOUR_TOKEN -tunnel ${target.tunnelId} -port 3000`}</pre>
           <div className="flex flex-wrap gap-2">
             <Link href="/tunnels" className="btn btn--secondary btn--sm">
@@ -1234,7 +1234,7 @@ function MenuItem({ icon: Icon, label, onClick, href, danger }: { icon: LucideIc
   );
 }
 
-/** Pick a tunnel that exists (linked laptops, tunnels on the map) or name a new one. */
+/** Pick a tunnel that exists (connected ones, tunnels on the map) or name a new one. */
 function TunnelSection({ title, tunnels, onPick }: { title: string; tunnels: Target[]; onPick: (id: string) => void }) {
   const [id, setId] = useState("");
   const ok = tunnelIdRe.test(id.trim().toLowerCase());

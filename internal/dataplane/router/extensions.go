@@ -62,8 +62,8 @@ func (rt *Router) geoBlocked(x *exchange) bool {
 }
 
 // mirrorToTunnel sends a copy of the request to a developer's machine and throws the answer
-// away: the visitor gets the everyday answer, the laptop sees real traffic. Nothing happens
-// while no laptop holds the tunnel.
+// away: the visitor gets the everyday answer, the app behind the tunnel sees real traffic.
+// Nothing happens while the tunnel is not connected.
 func (rt *Router) mirrorToTunnel(x *exchange, tunnelID string) {
 	h := rt.ext.tunnels.Load()
 	if h == nil || !h.Connected(tunnelID) {

@@ -18,7 +18,7 @@ func TestKeepAlive(t *testing.T) {
 	PingInterval, PingTimeout = 40*time.Millisecond, 300*time.Millisecond
 	defer func() { PingInterval, PingTimeout = interval, timeout }()
 
-	local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "laptop") }))
+	local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "app") }))
 	defer local.Close()
 	hub := NewHub(func(*http.Request, string) (string, bool) { return "budi", true }, nil)
 	edge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -47,7 +47,7 @@ func TestKeepAlive(t *testing.T) {
 	}
 	body, _ := io.ReadAll(res.Body)
 	res.Body.Close()
-	if !hub.Connected("tun_budi") || string(body) != "laptop" {
+	if !hub.Connected("tun_budi") || string(body) != "app" {
 		t.Fatalf("after idle pings: connected=%v %d %q", hub.Connected("tun_budi"), res.StatusCode, body)
 	}
 
@@ -94,7 +94,7 @@ func TestTunnelRoundTrip(t *testing.T) {
 	// The developer's local server.
 	local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
-		w.Header().Set("X-From", "laptop")
+		w.Header().Set("X-From", "app")
 		w.WriteHeader(201)
 		_, _ = io.WriteString(w, r.Method+" "+r.URL.RequestURI()+" "+r.Header.Get("X-Dev-Route")+" "+string(b))
 	}))
@@ -156,7 +156,7 @@ func TestTunnelRoundTrip(t *testing.T) {
 	}
 	body, _ := io.ReadAll(res.Body)
 	res.Body.Close()
-	if res.StatusCode != 201 || res.Header.Get("X-From") != "laptop" || string(body) != `POST /cart?id=7 budi {"qty":2}` {
+	if res.StatusCode != 201 || res.Header.Get("X-From") != "app" || string(body) != `POST /cart?id=7 budi {"qty":2}` {
 		t.Fatalf("through the tunnel: %d %q %v", res.StatusCode, body, res.Header)
 	}
 	if l := hub.List(); len(l) != 1 || l[0].Who != "budi" || l[0].Requests != 1 {
@@ -184,7 +184,7 @@ func TestTunnelRoundTrip(t *testing.T) {
 		t.Fatal("the CLI did not see the close")
 	}
 
-	// The laptop goes away: back to "not connected".
+	// The app goes away: back to "not connected".
 	cancel()
 	deadline = time.Now().Add(3 * time.Second)
 	for hub.Connected("tun_budi") && time.Now().Before(deadline) {

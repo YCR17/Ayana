@@ -103,7 +103,7 @@ function fromMock(d: Domain): Built {
         id: tun,
         type: "flow",
         position: { x: X.target, y },
-        data: { kind: "tunnel", title: `${o.value}'s laptop`, tunnel_id: o.tunnel_id, local_port: o.value === "sari" ? 5173 : 3000 },
+        data: { kind: "tunnel", title: `Tunnel ${o.tunnel_id || o.value}`, tunnel_id: o.tunnel_id, local_port: o.value === "sari" ? 5173 : 3000 },
       });
     }
     edges.push({ id: `e-router-${mid}`, source: "router", target: mid, type: "telemetry", data: { rps: 3, p95: 180, err: 0 } });

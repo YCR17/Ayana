@@ -35,7 +35,7 @@ export const kindMeta: Record<NodeKind, { label: string; icon: LucideIcon }> = {
   splitter: { label: "Traffic split", icon: Split },
   upstream: { label: "Service", icon: Server },
   mirror: { label: "Shadow copy", icon: Copy },
-  tunnel: { label: "Laptop", icon: Laptop },
+  tunnel: { label: "Local tunnel", icon: Laptop },
   mock: { label: "Mock", icon: Braces },
   chaos: { label: "Fault", icon: Zap },
   redirect: { label: "Redirect", icon: CornerUpRight },

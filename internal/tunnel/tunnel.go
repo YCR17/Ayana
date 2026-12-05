@@ -48,7 +48,7 @@ var PingInterval = 30 * time.Second
 var PingTimeout = 15 * time.Second
 
 // keepAlive pings ws until stop is closed. A ping without an answer closes the connection, so
-// the reader returns and the CLI reconnects (or the hub forgets the laptop). It needs a reader
+// the reader returns and the CLI reconnects (or the hub forgets the tunnel). It needs a reader
 // running on ws at the same time; both ends always have one.
 func keepAlive(ws *websocket.Conn, stop <-chan struct{}) {
 	t := time.NewTicker(PingInterval)
@@ -70,7 +70,7 @@ func keepAlive(ws *websocket.Conn, stop <-chan struct{}) {
 	}
 }
 
-// ErrNotConnected means no laptop holds that tunnel right now.
+// ErrNotConnected means nothing holds that tunnel right now.
 var ErrNotConnected = errors.New("tunnel not connected")
 
 // Message is one frame on the socket, either way.
@@ -292,14 +292,14 @@ func (h *Hub) Forward(w http.ResponseWriter, r *http.Request, id string, body []
 	return nil
 }
 
-// Connected reports whether a laptop holds tunnel id.
+// Connected reports whether tunnel id is connected.
 func (h *Hub) Connected(id string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.conns[strings.ToLower(id)] != nil
 }
 
-// Close drops the laptop holding tunnel id; its CLI sees the close and stops reconnecting.
+// Close drops the connection holding tunnel id; its CLI sees the close and stops reconnecting.
 func (h *Hub) Close(id string) bool {
 	h.mu.Lock()
 	c := h.conns[strings.ToLower(id)]
