@@ -1475,9 +1475,6 @@ export function CablePanel({
         <Figure label="p95" value={stats ? `${Math.round(stats.p95_ms)} ms` : "—"} />
         <Figure label="errors" value={stats ? `${stats.error_pct.toFixed(1)}%` : "—"} tone={stats && stats.error_pct >= 5 ? "text-err" : undefined} />
       </div>
-      {edge.id === FRONT_CABLE && (
-        <p className="text-[12.5px] text-muted">Every request to {site.host} goes through this cable first. Removing it leaves the step on the map, not connected; the step after it is then first.</p>
-      )}
       {from?.kind === "splitter" && <Slider id={`cable-${edge.id}`} label="Share of the split" value={edge.weight ?? 0} readOnly={readOnly} onCommit={onWeight} />}
       {to?.kind === "upstream" && (
         <div className="flex flex-col gap-4 border-t border-line pt-5">

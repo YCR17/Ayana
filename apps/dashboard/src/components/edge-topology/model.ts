@@ -919,7 +919,7 @@ function stepWarning(site: ApiDomain, n: ApiNode): string | undefined {
   const outs = site.routes.edges.filter((e) => e.from === n.id);
   const front = frontOf(site);
   if (n.kind !== "router" && !site.routes.edges.some((e) => e.to === n.id) && (!front.includes(n.id) || (site.routes.unplugged && front[0] === n.id)))
-    return site.routes.unplugged && front[0] === n.id ? "not connected: draw a cable from the site to it" : "not connected: draw a cable to it";
+    return "not connected: draw a cable to it";
   if (n.kind === "maintenance") return outs.length ? undefined : "everyone sees the page";
   // A copy or a match further along needs both of its cables.
   if (twoWay(site, n) && outs.length) {
