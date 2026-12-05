@@ -899,7 +899,7 @@ export function TopoCable({ id, sourceX, sourceY, targetX, targetY, sourcePositi
               : idle
                 ? "#d6d6d1"
                 : "#bdbdb7";
-  const width = data?.trail ? 4 : idle ? 1.5 : 2 + Math.min(4, Math.sqrt(data!.rps) / 4);
+  const width = data?.trail ? 5 : idle ? 2.5 : 3 + Math.min(4, Math.sqrt(data!.rps) / 4);
   const dash = status === "down" || status === "offline" ? "3 6" : data?.shadow ? "5 5" : undefined;
   const parts = data?.label?.split(" · ") ?? [];
   return (

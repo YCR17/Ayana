@@ -2034,6 +2034,7 @@ function Inner() {
             onNodeDragStop={(e, n) => dropInto(e, n)}
             onConnect={onConnect}
             onReconnect={onReconnect}
+            connectionLineStyle={{ stroke: "var(--accent)", strokeWidth: 3, strokeLinecap: "round" }}
             snapToGrid={snap}
             snapGrid={[16, 16]}
             edgesReconnectable={!readOnly}
@@ -2154,13 +2155,13 @@ function Inner() {
           </span>
           <span className="flex items-center gap-2">
             <svg width="26" height="8" aria-hidden>
-              <path d="M1 4H25" stroke="#bdbdb7" strokeWidth="1.5" strokeDasharray="5 5" />
+              <path d="M1 4H25" stroke="#bdbdb7" strokeWidth="2.5" strokeDasharray="5 5" />
             </svg>
             copy
           </span>
           <span className="flex items-center gap-2">
             <svg width="26" height="8" aria-hidden>
-              <path d="M1 4H25" stroke="var(--err)" strokeWidth="2.5" strokeLinecap="round" />
+              <path d="M1 4H25" stroke="var(--err)" strokeWidth="3.5" strokeLinecap="round" />
             </svg>
             errors
           </span>
