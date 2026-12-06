@@ -111,18 +111,28 @@ curl -fsSL https://raw.githubusercontent.com/YCR17/Ayana/main/install.sh | sh -s
 curl -fsSL https://raw.githubusercontent.com/YCR17/Ayana/main/install.sh | sh -s -- --mode docker
 ```
 
-**Updating.** The installer leaves a command behind:
+**Commands.** Next to `ayana` and `ayana-cli`, the installer leaves one command behind,
+`ayana-update`. It runs the installer again with whatever options you give it, so it updates,
+changes settings and removes Ayana (without it, use `curl … | sh -s -- <options>`; it is the
+same thing):
 
-```bash
-sudo ayana-update --check    # says whether a newer version exists, changes nothing
-sudo ayana-update            # updates, keeping your settings
-```
+| Command | What it does |
+| :--- | :--- |
+| `sudo ayana-update --check` | Says whether a newer version exists. Changes nothing |
+| `sudo ayana-update` | Updates to the newest release, keeping your settings |
+| `sudo ayana-update --version v1.2.3` | Installs that release (an older one too) |
+| `sudo ayana-update --rebuild` | Installs again even if this version is already there |
+| `sudo ayana-update --acme-email you@example.com` | Changes a setting, here turning on HTTPS; the other options work the same way: `--http-port`, `--https-port`, `--admin-port`, `--admin-bind`, `--public-ip`, `--trusted-proxies`, `--demo` |
+| `sudo ayana-update --uninstall` | Removes Ayana and keeps its data and settings |
+| `sudo ayana-update --uninstall --purge` | Removes Ayana and deletes the data too (asks first; `--yes` skips the question) |
+| `sudo ayana-update --help` | Lists every option |
+| `ayana version` | The installed version |
+| `sudo systemctl status ayana` | Whether it is running (`restart`, `stop` and `start` work too) |
+| `sudo journalctl -u ayana -f` | The log |
 
 An update copies the database first (the three newest copies stay in `/var/lib/ayana/backups`)
-and puts the previous version back if the new one does not start. Running the installer's
-`curl … | sh` again does the same. `--version v1.2.3` picks a release, `--uninstall` removes
-Ayana and keeps the data, and `--help` lists every option (ports, folders, where it comes from,
-and more). `ayana version` shows what is installed.
+and puts the previous version back if the new one does not start. With `--mode docker` the same
+commands work; the log is `sudo docker logs -f ayana-ayana-1` instead.
 
 An install from before the dashboard moved into the program keeps its dashboard address; the
 installer removes the old separate dashboard service on the way.
