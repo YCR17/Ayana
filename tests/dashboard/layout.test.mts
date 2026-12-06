@@ -7,7 +7,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { analyse, layout } from "../../apps/dashboard/src/components/edge-topology/model.ts";
+import { analyse, filterMap, layout } from "../../apps/dashboard/src/components/edge-topology/model.ts";
 
 type Step = { id: string; kind: string; [k: string]: unknown };
 
@@ -26,10 +26,10 @@ function chain(id: string, steps: number, address: string): any {
   return { id, host: `${id}.example.com`, routes: { nodes, edges }, placeholder: { kind: "soon" } };
 }
 
-const arrange = (sites: any[], positions: Record<string, { x: number; y: number }> = {}) => {
+const arrange = (sites: any[], positions: Record<string, { x: number; y: number }> = {}, order?: string[]) => {
   const state = { sites, services: [] } as any;
   const keys = new Set(analyse(state).targets.keys());
-  return layout(state, { expanded: new Set(sites.map((s) => s.id)), visibleSites: new Set(sites.map((s) => s.id)), visibleTargets: keys, focus: null, positions }).nodes;
+  return layout(state, { expanded: new Set(sites.map((s) => s.id)), visibleSites: new Set(sites.map((s) => s.id)), visibleTargets: keys, focus: null, positions, order }).nodes;
 };
 
 // The sizes the layout assumes before the browser has measured anything.
@@ -103,4 +103,68 @@ test("what you placed by hand stays where it is", () => {
   const nodes = arrange(sites, { [`t:${key}`]: { x: 5000, y: 700 } });
   const t = byType(nodes, "target")[0];
   assert.deepEqual(t.position, { x: 5000, y: 700 });
+});
+
+const where = (nodes: any[], match: (n: any) => boolean) => Object.fromEntries(nodes.filter(match).map((n) => [n.id, `${n.position.x},${n.position.y}`]));
+const ofSites = (ids: string[]) => (n: any) => ids.some((id) => n.id === `site:${id}` || n.id.startsWith(`in:${id}:`) || n.data?.target?.sub?.includes(`${id}.internal`));
+
+test("a site added later goes below the others and nothing else moves", () => {
+  const a = chain("a", 3, "http://a.internal:80");
+  const b = chain("b", 2, "http://b.internal:80");
+  const before = arrange([a, b], {}, ["site:a", "site:b"]);
+
+  // The server lists the newcomer first (its name sorts first), but it was put on the map last.
+  const fresh = chain("0new", 4, "http://0new.internal:80");
+  const after = arrange([fresh, a, b], {}, ["site:a", "site:b", "site:0new"]);
+
+  assert.deepEqual(where(after, ofSites(["a", "b"])), where(before, ofSites(["a", "b"])), "the sites that were there moved");
+  const lowest = Math.max(...byType(before, "site").map((n) => n.position.y));
+  assert.ok(after.find((n) => n.id === "site:0new")!.position.y > lowest, "the new site is not below the others");
+});
+
+test("a site put on the map by hand, in free space, moves nothing else", () => {
+  const a = chain("a", 3, "http://a.internal:80");
+  const b = chain("b", 2, "http://b.internal:80");
+  const before = arrange([a, b], {}, ["site:a", "site:b"]);
+  const fresh = chain("c", 2, "http://c.internal:80");
+  const below = Math.max(...before.map((n) => n.position.y + 200));
+  const after = arrange([a, b, fresh], { "site:c": { x: 0, y: below } }, ["site:a", "site:b", "site:c"]);
+  assert.deepEqual(where(after, ofSites(["a", "b"])), where(before, ofSites(["a", "b"])));
+});
+
+/* ---------------- the tag buttons and the search box ---------------- */
+
+const service = (id: string, tags: string[]) => ({ id, name: id, url: `http://${id}.internal:80`, health_path: "/", interval_s: 10, timeout_s: 3, skip_tls_verify: false, tags });
+const viaService = (id: string, svc: string, middle: Step[] = []): any => {
+  const nodes: Step[] = [{ id: "router", kind: "router", x: 0, y: 0 }, ...middle, { id: "end", kind: "upstream", service_id: svc, x: 0, y: 0 }];
+  const ids = ["router", ...middle.map((m) => m.id), "end"];
+  const edges = ids.slice(1).map((to, i) => ({ id: `e${i}`, from: ids[i], to }));
+  return { id, host: `${id}.example.com`, routes: { nodes, edges }, placeholder: { kind: "soon" } };
+};
+const filtered = (sites: any[], services: any[], tag: string | null, q = "") => {
+  const state = { sites, services } as any;
+  const { targets, links } = analyse(state);
+  const onMap = { sites: new Set<string>(sites.map((s) => s.id)), targets: new Set<string>(targets.keys()) };
+  return filterMap(state, targets, links, onMap, q, tag);
+};
+
+test("a tag brings the sites that use the tagged services, with their steps", () => {
+  const sites = [viaService("a", "svc_web", [{ id: "h", kind: "headers", x: 0, y: 0 }]), viaService("b", "svc_other")];
+  const out = filtered(sites, [service("svc_web", ["prod"]), service("svc_other", ["lab"])], "prod");
+  assert.deepEqual([...out.visibleSites], ["a"]);
+  assert.deepEqual([...out.visibleTargets], ["svc:svc_web"]);
+});
+
+test("a switched-off step does not hide the site that uses a tagged service", () => {
+  // The route is cut at a step that blocks everything, so no traffic reaches the service: the site still uses it.
+  const sites = [viaService("a", "svc_web", [{ id: "h", kind: "headers", state: "block", x: 0, y: 0 }])];
+  const out = filtered(sites, [service("svc_web", ["prod"])], "prod");
+  assert.deepEqual([...out.visibleSites], ["a"]);
+});
+
+test("a search for a site brings the destinations it names", () => {
+  const sites = [viaService("shop", "svc_web"), viaService("blog", "svc_other")];
+  const out = filtered(sites, [service("svc_web", []), service("svc_other", [])], null, "shop");
+  assert.deepEqual([...out.visibleSites], ["shop"]);
+  assert.deepEqual([...out.visibleTargets], ["svc:svc_web"]);
 });

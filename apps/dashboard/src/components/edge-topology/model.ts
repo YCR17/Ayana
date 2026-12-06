@@ -180,6 +180,45 @@ export function analyse(state: ApiEdgeState, tunnels?: TunnelInfo): { targets: M
 }
 
 /**
+ * What the search box and the tag buttons leave on the map. A matching service brings the sites
+ * whose routes name it, with all their steps and cables; a matching site brings the destinations
+ * it names. By the route, not by the traffic that gets through: a switched-off step, or a cable
+ * not drawn yet, must not hide a site that plainly uses the service.
+ */
+export function filterMap(
+  state: ApiEdgeState,
+  targets: Map<string, Target>,
+  links: Link[],
+  onMap: { sites: Set<string>; targets: Set<string> },
+  q: string,
+  tag: string | null,
+): { visibleSites: Set<string>; visibleTargets: Set<string> } {
+  const term = q.trim().toLowerCase();
+  if (!term && !tag) return { visibleSites: onMap.sites, visibleTargets: onMap.targets };
+  const tHit = (t: Target) => (!tag || t.tags.includes(tag)) && (!term || t.label.toLowerCase().includes(term) || t.sub.toLowerCase().includes(term));
+  const sHit = new Set(!tag && term ? state.sites.filter((s) => onMap.sites.has(s.id) && s.host.includes(term)).map((s) => s.id) : []);
+  const vt = new Set([...targets.values()].filter((t) => onMap.targets.has(t.key) && tHit(t)).map((t) => t.key));
+  const vs = new Set(sHit);
+  // Which sites name which destination in their routes, reached or not.
+  const naming = new Map<string, Set<string>>();
+  for (const s of state.sites) {
+    for (const n of s.routes.nodes) {
+      const key = isEnd(n.kind) ? targetKeyOf(s, n) : null;
+      if (key) naming.set(key, (naming.get(key) ?? new Set()).add(s.id));
+    }
+  }
+  for (const l of links) {
+    if (vt.has(l.target) && onMap.sites.has(l.site)) vs.add(l.site);
+    if (sHit.has(l.site)) vt.add(l.target);
+  }
+  for (const [key, ids] of naming) {
+    if (vt.has(key)) for (const id of ids) if (onMap.sites.has(id)) vs.add(id);
+    if ([...ids].some((id) => sHit.has(id)) && targets.has(key)) vt.add(key);
+  }
+  return { visibleSites: vs, visibleTargets: vt };
+}
+
+/**
  * The steps in front of the router, from where requests come in to the one that hands them to
  * the router: every request passes them, whatever route it takes after (pkg/config Front).
  */
@@ -279,7 +318,7 @@ export const lastFront = (site: ApiDomain): string | undefined => frontOf(site).
 /* ---------------- layout ---------------- */
 
 export const SITE_W = 250;
-const SITE_H = 84; // the site card: header and numbers (views.tsx)
+export const SITE_H = 84; // the site card: header and numbers (views.tsx)
 const INNER_X = SITE_W + 110; // from the site card to its first step: long enough to read as a cable
 const TARGET_GAP = 110; // from the last step to the destination it sends to
 const COL = 190; // a column of steps with nothing measured yet, or no steps at all
@@ -435,6 +474,8 @@ export function layout(
     whatIf?: Set<string>;
     /** infrastructure view: destinations grouped by the machine or network they run on */
     infra?: boolean;
+    /** what is on the map, in the order it was put there ("site:ID", "t:KEY"): sites stack in this order */
+    order?: string[];
   },
 ): { nodes: TopoNode[]; edges: TopoEdge[] } {
   const out = layoutInner(state, opts);
@@ -446,7 +487,17 @@ const fmtRate = (r: number) => (r >= 100 ? `${Math.round(r)}/s` : r >= 10 ? `${r
 
 function layoutInner(state: ApiEdgeState, opts: Parameters<typeof layout>[1]): { nodes: TopoNode[]; edges: TopoEdge[] } {
   const { targets, links } = analyse(state, opts.tunnels);
-  const sites = state.sites.filter((s) => opts.visibleSites.has(s.id));
+  // Sites stack top to bottom in the order they were put on the map, a new one last: one that
+  // sorts into the middle of the list must not push the others down.
+  const rank = (id: string) => {
+    const at = opts.order?.indexOf(`site:${id}`) ?? -1;
+    return at < 0 ? Number.MAX_SAFE_INTEGER : at;
+  };
+  const sites = state.sites
+    .filter((s) => opts.visibleSites.has(s.id))
+    .map((s, i) => ({ s, i }))
+    .sort((a, b) => rank(a.s.id) - rank(b.s.id) || a.i - b.i)
+    .map(({ s }) => s);
   const nodes: TopoNode[] = [];
   const edges: TopoEdge[] = [];
 

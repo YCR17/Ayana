@@ -1,6 +1,7 @@
 import type { ComponentType } from "react";
 import { createBrowserRouter, Navigate, type RouteObject } from "react-router-dom";
 import { Root } from "./root";
+import { RouteError } from "./pages/route-error";
 
 /** A page that downloads when it is first opened, so the first screen stays light. */
 const page = (load: () => Promise<{ default: ComponentType }>): Pick<RouteObject, "lazy"> => ({
@@ -10,6 +11,7 @@ const page = (load: () => Promise<{ default: ComponentType }>): Pick<RouteObject
 export const router = createBrowserRouter([
   {
     Component: Root,
+    ErrorBoundary: RouteError,
     // Shown for the moment before the first page is ready.
     HydrateFallback: () => (
       <div aria-busy="true" className="grid min-h-screen place-items-center">

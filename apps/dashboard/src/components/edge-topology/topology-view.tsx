@@ -79,6 +79,8 @@ import {
   FRONT_CABLE,
   stepLabel,
   stepWord,
+  filterMap,
+  SITE_H,
   type WayHandle,
   manyOut,
   promoteEdge,
@@ -432,30 +434,37 @@ function Inner() {
     }),
     [state.sites, targets, onMap],
   );
+  /**
+   * Where a site or destination put on the map can go, near where it was asked for, without
+   * sitting on anything: what is on the map stays where it is, and the newcomer moves. A site
+   * brings its steps to the right of it, so it needs a free band to the right, not just a card.
+   */
+  const clearSpot = (canvasId: string, at: { x: number; y: number }) => {
+    const isSite = canvasId.startsWith("site:");
+    const need = isSite ? { w: 1_000_000, h: SITE_H + 120 } : { w: 236, h: 64 };
+    const others = getNodes()
+      .filter((n) => n.id !== canvasId && !["frame", "block", "popup", "note"].includes(n.type ?? "") && !n.hidden)
+      .map((n) => ({ x: n.position.x, y: n.position.y, w: n.measured?.width ?? 180, h: n.measured?.height ?? 60 }));
+    const q = { ...at };
+    for (let i = 0; i < 300; i++) {
+      const hit = others.find((r) => q.x < r.x + r.w + 16 && q.x + need.w + 16 > r.x && q.y < r.y + r.h + 16 && q.y + need.h + 16 > r.y);
+      if (!hit) break;
+      q.y = hit.y + hit.h + 16;
+    }
+    return q;
+  };
   const place = (canvasId: string, at?: { x: number; y: number }) => {
     setPlaced((p) => {
       const now = p ?? everything;
       return now.includes(canvasId) ? now : [...now, canvasId];
     });
-    if (at) setPositions((ps) => ({ ...ps, [canvasId]: at }));
+    if (at) setPositions((ps) => ({ ...ps, [canvasId]: clearSpot(canvasId, at) }));
   };
   const unplace = (canvasId: string) => setPlaced((p) => (p ?? everything).filter((x) => x !== canvasId));
 
   // Search and tag filter: matching sites show all their cables; matching services show who uses them.
   const tags = useMemo(() => [...new Set(state.services.flatMap((s) => s.tags ?? []))].sort(), [state.services]);
-  const { visibleSites, visibleTargets } = useMemo(() => {
-    const term = q.trim().toLowerCase();
-    if (!term && !tag) return { visibleSites: onMap.sites, visibleTargets: onMap.targets };
-    const tHit = (t: Target) => (!tag || t.tags.includes(tag)) && (!term || t.label.toLowerCase().includes(term) || t.sub.toLowerCase().includes(term));
-    const sHit = new Set(!tag && term ? state.sites.filter((s) => onMap.sites.has(s.id) && s.host.includes(term)).map((s) => s.id) : []);
-    const vt = new Set([...targets.values()].filter((t) => onMap.targets.has(t.key) && tHit(t)).map((t) => t.key));
-    const vs = new Set(sHit);
-    for (const l of links) {
-      if (vt.has(l.target) && onMap.sites.has(l.site)) vs.add(l.site);
-      if (sHit.has(l.site)) vt.add(l.target);
-    }
-    return { visibleSites: vs, visibleTargets: vt };
-  }, [q, tag, state.sites, targets, links, onMap]);
+  const { visibleSites, visibleTargets } = useMemo(() => filterMap(state, targets, links, onMap, q, tag), [state, targets, links, onMap, q, tag]);
 
   // The status strip: traffic and errors across the sites on the map, and how many destinations are up.
   const totals = useMemo(() => {
@@ -489,8 +498,9 @@ function Inner() {
         trail: trail?.trail ?? null,
         whatIf,
         infra,
+        order: preview ? undefined : onMapIds,
       }),
-    [state, everySite, visibleSites, visibleTargets, focus, positions, changed, pending, readOnly, selectedNode, edgeStats, preview, dims, stepDrafts, tunnels, trail, whatIf, infra],
+    [state, everySite, visibleSites, visibleTargets, focus, positions, changed, pending, readOnly, selectedNode, edgeStats, preview, dims, stepDrafts, tunnels, trail, whatIf, infra, onMapIds],
   );
 
   // On top of the routes: probe results on destinations, notes, and frames around groups.
