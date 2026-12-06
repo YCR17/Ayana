@@ -91,6 +91,27 @@ service; a request that comes round to the same edge twice is stopped with `508 
 
 The folder layout is in [`docs/STRUCTURE.md`](docs/STRUCTURE.md).
 
+## Install on Linux
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/YCR17/Ayana/main/install.sh | sh
+```
+
+On a 64-bit server (amd64 or arm64) with systemd, this builds Ayana from source and runs the
+engine and the dashboard as services under their own `ayana` user, with the data in
+`/var/lib/ayana`. At the end it prints the dashboard's address: open it and create the first
+account. Options go after `sh -s --`:
+
+```bash
+# HTTPS with automatic certificates (ports 80 and 443 must reach this server)
+curl -fsSL https://raw.githubusercontent.com/YCR17/Ayana/main/install.sh | sh -s -- --acme-email you@example.com
+# On Docker instead, with docker-compose.yml
+curl -fsSL https://raw.githubusercontent.com/YCR17/Ayana/main/install.sh | sh -s -- --mode docker
+```
+
+Run it again to update; it keeps your settings. `--uninstall` removes Ayana and keeps the data,
+and `--help` lists every option (branch, folders, ports, the dashboard, and more).
+
 ## Quick start
 
 You need Go 1.26+, Node.js 22+ and pnpm.
