@@ -321,6 +321,14 @@ Working today: everything above. Settings show what the running edge uses; the s
 change it. Not built yet: cluster mode (PostgreSQL, Redis and ClickHouse), Docker service
 discovery (its screens exist but are hidden), alert delivery, and preview URLs.
 
+## Contributing
+
+Ayana is open to contributions, and anyone is welcome to join in. Found a bug, have an idea, or
+want to fix something that annoys you? Open an [issue](https://github.com/YCR17/Ayana/issues) to
+talk it through, or send a pull request straight away. Small fixes, docs, tests and new ideas
+are all appreciated. [Development](#development) shows how to run the tests; please run them
+before you open a pull request.
+
 ## License
 
 Ayana is licensed under the [Apache License 2.0](LICENSE). See [`NOTICE`](NOTICE).
