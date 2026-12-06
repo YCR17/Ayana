@@ -1,6 +1,7 @@
 {
   "name": "ayana",
   "private": true,
+  "packageManager": "pnpm@11.0.9",
   "scripts": {
     "dev": "pnpm --filter dashboard dev",
     "build": "pnpm --filter dashboard build",

@@ -912,7 +912,7 @@ in_src() {
 
 # The dashboard, built to plain files in internal/webui/dist, where the Go build picks them up.
 build_dashboard() {
-	pnpm_version=$(sed -n 's/.*"packageManager": *"pnpm@\([0-9.]*\)".*/\1/p' "$SRC/apps/dashboard/package.json" 2>/dev/null)
+	pnpm_version=$(sed -n 's/.*"packageManager": *"pnpm@\([0-9.]*\)".*/\1/p' "$SRC/package.json" 2>/dev/null)
 	pnpm_version=${pnpm_version:-$PNPM_FALLBACK}
 	info "Installing the dashboard's packages (pnpm $pnpm_version) ..."
 	if ! in_src corepack "pnpm@$pnpm_version" install --frozen-lockfile --filter 'dashboard...'; then
