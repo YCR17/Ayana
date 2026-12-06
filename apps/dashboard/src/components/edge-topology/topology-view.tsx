@@ -710,6 +710,17 @@ function Inner() {
     redoStack.current = [];
     bumpHistory();
   };
+  /**
+   * Tidy up: every site, step and destination goes back to where the map puts it by itself, and
+   * the boxes of group blocks shrink back around their steps (a size you pulled them to would
+   * keep them big and empty). Your notes stay where you put them. Undo brings it all back.
+   */
+  const tidy = () => {
+    remember();
+    setPositions((p) => Object.fromEntries(Object.entries(p).filter(([k]) => k.startsWith("note:"))));
+    setBlocks((bs) => bs.map((b) => ({ ...b, w: undefined, h: undefined })));
+    fitted.current = "";
+  };
   const undo = () => {
     const prev = undoStack.current.at(-1);
     if (!prev || readOnly) return;
@@ -2216,7 +2227,7 @@ function Inner() {
           <button type="button" className={cn("btn size-9 px-0 max-sm:hidden", miniMap ? "btn--secondary" : "btn--quiet")} title="Mini-map" aria-label="Mini-map" aria-pressed={miniMap} onClick={() => setMiniMap((v) => !v)}>
             <MapIcon size={15} />
           </button>
-          <button type="button" className="btn btn--quiet size-9 px-0" title="Tidy up: arrange everything automatically" aria-label="Tidy up the map" onClick={() => (remember(), setPositions({}), (fitted.current = ""))}>
+          <button type="button" className="btn btn--quiet size-9 px-0" title="Tidy up: arrange everything automatically" aria-label="Tidy up the map" onClick={tidy}>
             <WandSparkles size={15} />
           </button>
           <button type="button" className="btn btn--quiet size-9 px-0" title="Fit to screen" aria-label="Fit to screen" onClick={() => fitView({ padding: 0.15, maxZoom: 1, duration: 300 })}>
@@ -2418,7 +2429,7 @@ function Inner() {
             }}
             onCheck={(siteId, slot) => useTopoActions.getState().openCheck(siteId, slot)}
             onFit={() => fitView({ padding: 0.15, maxZoom: 1, duration: 300 })}
-            onTidy={() => (remember(), setPositions({}), (fitted.current = ""))}
+            onTidy={tidy}
             onFullscreen={toggleFull}
             full={full}
           />
