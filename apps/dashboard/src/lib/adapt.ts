@@ -18,9 +18,9 @@ export function toUiService(s: ApiService): Service {
     tags: s.tags ?? [],
     notes: s.notes,
     health: s.breaker_open ? "degraded" : s.health === "healthy" ? "healthy" : s.health === "down" ? "down" : "unknown",
-    p95_ms: 0,
-    rps: 0,
-    series: [0, 0],
+    p95_ms: Math.round(s.p95_ms ?? 0),
+    rps: Math.round((s.rps ?? 0) * 100) / 100,
+    series: s.series?.length ? s.series : [0, 0],
   };
 }
 

@@ -864,6 +864,11 @@ type serviceView struct {
 	BreakerOpen bool     `json:"breaker_open"`
 	InFlight    int64    `json:"in_flight"`
 	UsedBy      []string `json:"used_by"`
+	// What it did over the last minute (nothing sent: it has not answered lately).
+	RPS      float64   `json:"rps"`
+	P95Ms    float64   `json:"p95_ms"`
+	ErrorPct float64   `json:"error_pct"`
+	Series   []float64 `json:"series"`
 }
 
 func (s *Server) usedBy(ctx context.Context) (map[string][]string, error) {
@@ -894,11 +899,18 @@ func (s *Server) listServices(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now()
+	stats := map[string]telemetry.Stats{}
+	if s.Hub != nil {
+		stats = s.Hub.ServiceStats()
+	}
 	out := make([]serviceView, 0, len(svcs))
 	for _, x := range svcs {
-		v := serviceView{Service: x, Health: "unknown", UsedBy: used[x.ID]}
+		v := serviceView{Service: x, Health: "unknown", UsedBy: used[x.ID], Series: []float64{}}
 		if v.UsedBy == nil {
 			v.UsedBy = []string{}
+		}
+		if st, ok := stats[x.ID]; ok {
+			v.RPS, v.P95Ms, v.ErrorPct, v.Series = st.RPS, st.P95Ms, st.ErrorPct, st.Series
 		}
 		if t := s.Pool.Get(x.ID); t != nil {
 			v.Health, v.BreakerOpen, v.InFlight = t.Health().String(), t.BreakerOpen(now), t.InFlight()

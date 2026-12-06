@@ -5,6 +5,47 @@ import (
 	"time"
 )
 
+func TestServiceStats(t *testing.T) {
+	h := New(100)
+	base := time.Unix(1_700_000_000, 0)
+	h.now = func() time.Time { return base.Add(30 * time.Second) }
+	// Ten requests a few seconds apart over the last half minute, one of them a server error.
+	for i := 0; i < 10; i++ {
+		status := 200
+		if i == 9 {
+			status = 502
+		}
+		h.Observe(Record{RayID: string(rune('a' + i)), Time: base.Add(time.Duration(i*3) * time.Second), Service: "svc_1", Status: status, LatencyMs: float64(10 * (i + 1))})
+	}
+	h.Observe(Record{RayID: "z", Time: base.Add(5 * time.Second), Service: "svc_2", Status: 200, LatencyMs: 7})
+	// A request no service answered (a fixed answer, the cache) counts for none.
+	h.Observe(Record{RayID: "y", Time: base.Add(5 * time.Second), Status: 200, LatencyMs: 1})
+
+	all := h.ServiceStats()
+	if len(all) != 2 {
+		t.Fatalf("two services answered, got %v", all)
+	}
+	s := all["svc_1"]
+	// 10 requests over the 59 seconds it looks back on.
+	if want := 10.0 / 59; s.RPS < want-0.001 || s.RPS > want+0.001 {
+		t.Fatalf("rps %.4f, want %.4f", s.RPS, want)
+	}
+	if s.ErrorPct != 10 {
+		t.Fatalf("error %% %.1f, want 10", s.ErrorPct)
+	}
+	if s.P95Ms != 90 {
+		t.Fatalf("p95 %.1f, want 90", s.P95Ms)
+	}
+	if len(s.Series) == 0 {
+		t.Fatal("a chart needs a series")
+	}
+	// Past the minute it looks back on, the service has gone quiet.
+	h.now = func() time.Time { return base.Add(200 * time.Second) }
+	if q := h.ServiceStats()["svc_1"]; q.RPS != 0 || q.P95Ms != 0 {
+		t.Fatalf("nothing in the last minute, got %+v", q)
+	}
+}
+
 func TestRingAndStats(t *testing.T) {
 	h := New(3)
 	base := time.Unix(1_700_000_000, 0)

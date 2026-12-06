@@ -694,6 +694,7 @@ func (rt *Router) proxy(x *exchange, n *node, retryable bool) bool {
 		return true
 	}
 	x.rec.Upstream = n.name
+	x.rec.Service = n.key
 	t.Begin()
 	defer t.End()
 

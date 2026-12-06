@@ -299,6 +299,11 @@ export interface ApiService {
   breaker_open?: boolean;
   in_flight?: number;
   used_by?: string[];
+  /** over the last minute: requests per second, the p95 time, errors, and requests each second */
+  rps?: number;
+  p95_ms?: number;
+  error_pct?: number;
+  series?: number[];
 }
 
 export interface ApiRecord {

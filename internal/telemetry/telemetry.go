@@ -17,7 +17,8 @@ type Record struct {
 	Status            int               `json:"status"`
 	LatencyMs         float64           `json:"latency_ms"`
 	Upstream          string            `json:"upstream"`
-	ClientIP          string            `json:"client_ip"`
+	Service           string            `json:"service,omitempty"` // the pool key of the service that answered (its ID), for the Services page
+	ClientIP         string            `json:"client_ip"`
 	Country           string            `json:"country,omitempty"`
 	Scheme            string            `json:"scheme"`
 	ViaProxy          bool              `json:"via_proxy"`
@@ -111,6 +112,7 @@ type Hub struct {
 	full    bool
 	domains map[string]*counter
 	edges   map[string]*counter // domainID + "/" + edgeID
+	svcs    map[string]*counter // the service that answered (Record.Service)
 	subs    map[chan Record]struct{}
 	now     func() time.Time
 
@@ -130,7 +132,7 @@ func New(size int) *Hub {
 		size = 10000
 	}
 	return &Hub{
-		ring: make([]Record, size), domains: map[string]*counter{}, edges: map[string]*counter{}, subs: map[chan Record]struct{}{}, now: time.Now,
+		ring: make([]Record, size), domains: map[string]*counter{}, edges: map[string]*counter{}, svcs: map[string]*counter{}, subs: map[chan Record]struct{}{}, now: time.Now,
 		checks: map[string]*counter{}, siteMinutes: map[string]*minuteCounter{}, edgeMinutes: map[string]*minuteCounter{},
 	}
 }
@@ -144,6 +146,9 @@ func (h *Hub) Observe(r Record) {
 	h.next = (h.next + 1) % len(h.ring)
 	if h.next == 0 {
 		h.full = true
+	}
+	if r.Service != "" {
+		h.counterFor(h.svcs, r.Service).add(sec, r.LatencyMs, isErr)
 	}
 	if r.DomainID != "" {
 		h.counterFor(h.domains, r.DomainID).add(sec, r.LatencyMs, isErr)
@@ -234,6 +239,21 @@ func (h *Hub) EdgeStats(domainID string) map[string]Stats {
 		if len(k) > len(prefix) && k[:len(prefix)] == prefix {
 			out[k[len(prefix):]] = c.stats(now, 10, false)
 		}
+	}
+	return out
+}
+
+// ServiceStats returns what every service that answered lately did over the last minute: the
+// requests per second, the p95 time it took, the errors, and the busy-ness second by second.
+// A minute, not the ten seconds of a site: a service may see a request now and then, and its
+// card would otherwise be empty between them.
+func (h *Hub) ServiceStats() map[string]Stats {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	now := h.now().Unix()
+	out := make(map[string]Stats, len(h.svcs))
+	for id, c := range h.svcs {
+		out[id] = c.stats(now, window-1, true)
 	}
 	return out
 }
