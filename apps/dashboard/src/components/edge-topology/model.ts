@@ -280,9 +280,10 @@ export const lastFront = (site: ApiDomain): string | undefined => frontOf(site).
 
 export const SITE_W = 250;
 const SITE_H = 84; // the site card: header and numbers (views.tsx)
-const INNER_X = SITE_W + 70;
-const COL = 190;
-const ROW = 62;
+const INNER_X = SITE_W + 120; // from the site card to its first step: long enough to read as a cable
+const COL = 190; // a column of steps with nothing measured yet, or no steps at all
+const CABLE = 150; // clear space between two columns of steps: room for a cable to fan out and carry its number
+const ROW = 70;
 const GAP = 26;
 const TARGET_H = 64;
 
@@ -460,7 +461,25 @@ function layoutInner(state: ApiEdgeState, opts: Parameters<typeof layout>[1]): {
       if (n && !isEnd(n.kind)) maxDepth = Math.max(maxDepth, d);
     }
   }
-  const targetX = INNER_X + Math.max(1, maxDepth) * COL + 90;
+  // Columns of steps start where the one before ends (steps differ in width, and a fixed
+  // distance either overlaps the wide ones or leaves no room for the cable). Every site's steps
+  // of the same depth share a column, so the map reads in straight lines.
+  const colX = new Map<number, number>();
+  let colEnd = INNER_X;
+  for (let d = 1; d <= maxDepth; d++) {
+    colX.set(d, colEnd);
+    let widest = 0;
+    for (const s of sites) {
+      const ds = siteDepths.get(s.id);
+      if (!ds) continue;
+      for (const [nid, dd] of ds) {
+        const n = s.routes.nodes.find((x) => x.id === nid);
+        if (dd === d && n && !isEnd(n.kind)) widest = Math.max(widest, opts.measured?.[`in:${s.id}:${nid}`]?.width ?? 180);
+      }
+    }
+    colEnd += widest + CABLE;
+  }
+  const targetX = maxDepth ? colEnd + 50 : INNER_X + COL + 90;
 
   // Things with a place (dragged, or put there from the menu) stay exactly there. Anything
   // placed automatically moves down until it overlaps none of them and none placed before it,
@@ -485,7 +504,9 @@ function layoutInner(state: ApiEdgeState, opts: Parameters<typeof layout>[1]): {
     const { width: w, height: h } = sizeOf(id);
     const q = { ...p };
     for (let i = 0; i < 500; i++) {
-      const hit = taken.find((r) => q.x < r.x + r.w + PAD && q.x + w + PAD > r.x && q.y < r.y + r.h + PAD && q.y + h + PAD > r.y);
+      // Side by side is fine however narrow the gap (steps of one route sit a few pixels apart on
+      // purpose); the margin only counts above and below, or every step would be pushed down.
+      const hit = taken.find((r) => q.x < r.x + r.w && q.x + w > r.x && q.y < r.y + r.h + PAD && q.y + h + PAD > r.y);
       if (!hit) break;
       q.y = hit.y + hit.h + PAD;
     }
@@ -563,7 +584,7 @@ function layoutInner(state: ApiEdgeState, opts: Parameters<typeof layout>[1]): {
           nodes.push({
             id: iid,
             type: "inner",
-            position: placeAt(iid, { x: INNER_X + (d - 1) * COL, y: top }),
+            position: placeAt(iid, { x: colX.get(d) ?? INNER_X + (d - 1) * COL, y: top }),
             data: {
               role: "inner",
               inner: n,
@@ -600,10 +621,33 @@ function layoutInner(state: ApiEdgeState, opts: Parameters<typeof layout>[1]): {
   const visibleLinks = links.filter((l) => opts.visibleSites.has(l.site) && opts.visibleTargets.has(l.target));
   const used = new Map<string, number[]>();
   for (const l of visibleLinks) used.set(l.target, [...(used.get(l.target) ?? []), siteY.get(l.site) ?? 0]);
+  // A site that shows its steps sends its cables from the steps, not from the card: those are
+  // the heights a destination should line up with, or cables from a tall site cross.
+  const centreOf = (id: string) => {
+    const n = nodes.find((x) => x.id === id);
+    return n ? n.position.y + (opts.measured?.[id]?.height ?? (id.startsWith("site:") ? SITE_H : 48)) / 2 : undefined;
+  };
+  const fromSteps = new Map<string, number[]>();
+  for (const s of sites) {
+    if (!opts.expanded.has(s.id)) continue;
+    const router = s.routes.nodes.find((n) => n.kind === "router");
+    const front = frontOf(s);
+    const fanOut = front.length ? `in:${s.id}:${front[front.length - 1]}` : `site:${s.id}`;
+    for (const e of s.routes.edges) {
+      const dest = s.routes.nodes.find((x) => x.id === e.to);
+      if (!dest || !isEnd(dest.kind)) continue;
+      const key = targetKeyOf(s, dest);
+      if (!key || !opts.visibleTargets.has(key)) continue;
+      const y = centreOf(e.from === router?.id ? fanOut : `in:${s.id}:${e.from}`);
+      if (y !== undefined) fromSteps.set(key, [...(fromSteps.get(key) ?? []), y]);
+    }
+  }
   const shown = [...targets.values()].filter((t) => opts.visibleTargets.has(t.key));
   const bary = (t: Target) => {
-    const ys = used.get(t.key);
-    return ys?.length ? ys.reduce((a, b) => a + b, 0) / ys.length : Number.POSITIVE_INFINITY;
+    // Sites that show no steps count by their card; the others by the steps their cables leave from.
+    const ys = [...(fromSteps.get(t.key) ?? []), ...visibleLinks.filter((l) => l.target === t.key && !opts.expanded.has(l.site)).map((l) => siteY.get(l.site) ?? 0)];
+    const all = ys.length ? ys : used.get(t.key);
+    return all?.length ? all.reduce((a, b) => a + b, 0) / all.length : Number.POSITIVE_INFINITY;
   };
   shown.sort((a, b) => bary(a) - bary(b) || a.label.localeCompare(b.label));
   const targetData = (t: Target, id: string): TopoNodeData => ({

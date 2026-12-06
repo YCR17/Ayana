@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -31,6 +32,11 @@ import (
 	"ayana/internal/telemetry"
 	"ayana/internal/tunnel"
 )
+
+// version is "dev" for a build from a checkout; releases and the installer set it with
+// -ldflags "-X main.version=v1.2.3". `ayana version` prints it, and the installer reads it to
+// tell whether an update has anything new.
+var version = "dev"
 
 type options struct {
 	proxy, https, admin, db, data, email string
@@ -60,6 +66,10 @@ func main() {
 		geoA      = flag.String("geoip-asn", envStr("AYANA_GEOIP_ASN", ""), "DB-IP Lite ASN CSV (.csv or .csv.gz) for blocking networks such as data centres [AYANA_GEOIP_ASN]")
 		publicIP  = flag.String("public-ip", envStr("AYANA_PUBLIC_IP", ""), "comma-separated public addresses visitors reach this edge on, for DNS records and the DNS check (default: this machine's public addresses; set it behind NAT or in a container) [AYANA_PUBLIC_IP]")
 	)
+	if len(os.Args) > 1 && (os.Args[1] == "version" || os.Args[1] == "-version" || os.Args[1] == "--version") {
+		fmt.Printf("ayana %s %s/%s\n", version, runtime.GOOS, runtime.GOARCH)
+		return
+	}
 	// `ayana link …` links this machine to an edge as a local tunnel, same as ayana-cli link.
 	if len(os.Args) > 1 && os.Args[1] == "link" {
 		os.Exit(tunnel.LinkCommand("ayana", os.Args[2:]))
@@ -203,7 +213,7 @@ func run(ctx context.Context, log *slog.Logger, o options) error {
 			}
 		}(s, ln)
 	}
-	log.Info("ayana is up", "http", o.proxy, "https", o.https, "api", "http://"+o.admin+"/v1", "db", o.db, "token", os.Getenv("AYANA_TOKEN") != "")
+	log.Info("ayana is up", "version", version, "http", o.proxy, "https", o.https, "api", "http://"+o.admin+"/v1", "db", o.db, "token", os.Getenv("AYANA_TOKEN") != "")
 	if !strings.HasPrefix(o.admin, "127.0.0.1") && !strings.HasPrefix(o.admin, "localhost") && os.Getenv("AYANA_TOKEN") == "" {
 		if has, err := st.HasUsers(ctx); err == nil && !has {
 			log.Warn("the API listens beyond this machine and has no account yet: create the first one in the dashboard now, or whoever reaches " + o.admin + " first can")

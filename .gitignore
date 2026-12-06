@@ -2,6 +2,11 @@
 bin/
 dist/
 out/
+# The dashboard, built into the binary (internal/webui): the build output stays out of git,
+# the folder itself stays so the engine compiles without Node.
+!/internal/webui/dist/
+/internal/webui/dist/*
+!/internal/webui/dist/.gitkeep
 /ayana
 /ayana-cli
 *.exe
@@ -9,9 +14,10 @@ out/
 *.out
 coverage.*
 
-# --- Node and Next.js --------------------------------------------------------
+# --- Node ---------------------------------------------------------------------
 node_modules/
-.next/
+# A local copy kept beside the dashboard; never committed.
+apps/dashboard-old/
 .pnpm-store/
 *.tsbuildinfo
 .pnpm-debug.log*

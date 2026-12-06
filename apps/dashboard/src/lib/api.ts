@@ -1,16 +1,18 @@
 /**
- * Control plane client. Set NEXT_PUBLIC_API_URL to talk to the Go engine; leave it empty and
- * the dashboard runs on its built-in sample data. It is either the API's own address
- * (http://127.0.0.1:9090 in development) or a path on this dashboard, "/edge-api", which the
- * dashboard's server forwards to the engine (AYANA_API_INTERNAL, next.config.ts): what the
- * Docker image does, so browsers never need to reach the engine themselves.
+ * Control plane client. Built into the engine, the dashboard is served by the API itself, so it
+ * calls the same address it was loaded from (VITE_API_URL unset in a build). In development
+ * (pnpm dev) set VITE_API_URL to the engine's address (http://127.0.0.1:9090); leave it empty
+ * and the dashboard runs on its built-in sample data.
  */
 
-export const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? "").replace(/\/$/, "");
-// A master key from the environment, for kiosks and scripts; people sign in instead.
-const ENV_TOKEN = process.env.NEXT_PUBLIC_API_TOKEN ?? "";
+const configured: string = import.meta.env.VITE_API_URL ?? (import.meta.env.PROD ? "/" : "");
 
-export const apiEnabled = API_URL !== "";
+/** "" is this page's own address (the engine serves the dashboard); otherwise the engine's address. */
+export const API_URL = configured.replace(/\/+$/, "");
+// A master key from the environment, for kiosks and scripts; people sign in instead.
+const ENV_TOKEN = import.meta.env.VITE_API_TOKEN ?? "";
+
+export const apiEnabled = configured !== "";
 
 /* The signed-in person's session token, set by lib/session.ts. */
 let sessionToken = "";
@@ -53,7 +55,7 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
       cache: "no-store",
     });
   } catch {
-    throw new ApiError(0, `Can't reach the edge at ${API_URL}. Is ayana running?`);
+    throw new ApiError(0, `Can't reach the edge at ${API_URL || window.location.origin}. Is ayana running?`);
   }
   if (res.status === 204) return undefined as T;
   const data = await res.json().catch(() => ({}));

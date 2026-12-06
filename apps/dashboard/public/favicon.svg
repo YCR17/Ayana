@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 22 22">
+  <style>
+    .ground { fill: #111111; }
+    .route { stroke: #ffffff; }
+    @media (prefers-color-scheme: dark) {
+      .ground { fill: #ffffff; }
+      .route { stroke: #111111; }
+    }
+  </style>
+  <rect class="ground" width="22" height="22" rx="6" />
+  <path class="route" d="M5 11h4.5M9.5 11 13 7.2h4M9.5 11l3.5 3.8h4" fill="none" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" />
+</svg>

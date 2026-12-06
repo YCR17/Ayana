@@ -35,7 +35,7 @@ import {
   Zap,
   type LucideIcon,
 } from "lucide-react";
-import Link from "next/link";
+import { Link } from "@/lib/nav";
 import type { ApiStepState, ApiAuth, ApiDomain, ApiEdge, ApiNode, ApiPipeline, ApiService, BodyRule, MatchOn } from "@/lib/api-types";
 import { toApiPipeline, toUiDomain } from "@/lib/adapt";
 import { cn } from "@/lib/format";

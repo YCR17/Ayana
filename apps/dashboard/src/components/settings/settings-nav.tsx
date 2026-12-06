@@ -1,7 +1,6 @@
 "use client";
 
-import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { Link, usePathname } from "@/lib/nav";
 import { Bell, Database, HardDrive, Lock, Route, Server, Users, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/format";
 

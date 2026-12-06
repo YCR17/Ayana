@@ -40,7 +40,7 @@ export function EdgeSync() {
   if (error)
     return (
       <div role="status" className="sticky top-[var(--topbar)] z-10 border-b border-err/30 bg-err-soft px-8 py-2.5 text-[13.5px] text-err">
-        {error} Trying {API_URL} again every few seconds.
+        {error} Trying {API_URL || "the engine"} again every few seconds.
       </div>
     );
 

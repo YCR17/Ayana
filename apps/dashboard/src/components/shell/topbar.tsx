@@ -1,7 +1,6 @@
 "use client";
 
-import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { Link, usePathname } from "@/lib/nav";
 import { Menu } from "lucide-react";
 import { CommandMenu } from "./command";
 import { AccountMenu } from "./account-menu";

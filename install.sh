@@ -1,5 +1,5 @@
 #!/bin/sh
-# Ayana installer for Linux: install, update or remove Ayana on a server.
+# Ayana installer for Linux: install, update, check for updates or remove Ayana on a server.
 #
 #   curl -fsSL https://raw.githubusercontent.com/YCR17/Ayana/main/install.sh | sh
 #
@@ -7,15 +7,20 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/YCR17/Ayana/main/install.sh | sh -s -- --acme-email you@example.com
 #
-# Ayana has no prebuilt releases yet, so this builds it from source, in one of two ways:
+# Ayana is one file: the proxy, the firewall, HTTPS, the API and the dashboard. The installer
+# gets it from the newest GitHub release (checked against its SHA-256 sum), or, while a
+# repository has no release yet, builds it from source on this server. Then it runs in one of
+# two ways:
 #
-#   native (default)  The engine and the dashboard run as systemd services under their own
-#                     "ayana" system user, with the data in /var/lib/ayana. Go and Node.js are
-#                     set up for the build inside the install folder (/opt/ayana).
+#   native (default)  A systemd service under its own "ayana" system user, with the data in
+#                     /var/lib/ayana.
 #   docker            The repository's docker-compose.yml, with the ports published on this host.
 #
-# Run it again to update: it keeps the settings of the last run (/etc/ayana/install.conf).
-# `--uninstall` removes Ayana and keeps its data; `--uninstall --purge` deletes the data too.
+# Updating: run it again, or run `sudo ayana-update` (the installer leaves it in
+# /usr/local/bin). It keeps the settings of the last run (/etc/ayana/install.conf), copies the
+# database first, and puts the old version back if the new one does not start.
+# `--check` only says whether there is anything newer. `--uninstall` removes Ayana and keeps
+# its data; `--uninstall --purge` deletes the data too.
 #
 # Nothing runs until the last line calls main, so a download cut short does nothing.
 
@@ -78,16 +83,22 @@ Install, update or remove Ayana on a Linux server (amd64 or arm64).
   curl -fsSL $INSTALL_URL | sh
   curl -fsSL $INSTALL_URL | sh -s -- [options]
 
-Ayana has no prebuilt releases yet, so this builds it from source on this server.
+Ayana is one program: proxy, firewall, HTTPS, API and dashboard. The installer downloads the
+newest release, or builds it from source on this server while there is no release yet.
 
 How to run it
-  --mode native|docker    native (default): the engine and the dashboard as systemd services,
-                          run by the "ayana" user, data in /var/lib/ayana.
+  --mode native|docker    native (default): a systemd service run by the "ayana" user,
+                          data in /var/lib/ayana.
                           docker: the repository's docker-compose.yml, ports published here.
-  --ref NAME              branch, tag or full commit hash to install (default: main)
-  --branch NAME           same as --ref
+  --from auto|release|source
+                          where the program comes from (default: auto, a release when there
+                          is one, else source)
+  --version TAG           the release to install, such as v1.2.3 (default: the newest).
+                          With --from source it is a branch, tag or full commit hash
+                          (default: main). --ref and --branch mean the same.
   --repo URL              Git repository (default: $REPO_DEFAULT)
-  --dir PATH              install folder: source, build tools, dashboard (default: /opt/ayana)
+  --dir PATH              install folder: copies of the program, source, build tools
+                          (default: /opt/ayana)
   --data-dir PATH         native mode: database, certificates, local CA (default: /var/lib/ayana)
 
 Network
@@ -96,11 +107,9 @@ Network
   --https                 HTTPS with automatic certificates (works without an email too)
   --https-port N          where visitors connect over HTTPS and HTTP/3 (default: 443)
   --no-https              plain HTTP only (the default), e.g. behind a proxy that does HTTPS
-  --api-port N            the dashboard API, on 127.0.0.1 only (default: 9090)
-  --dashboard-port N      the dashboard (default: 3000)
-  --dashboard-bind ADDR   where the dashboard listens (default: 0.0.0.0, every address;
+  --admin-port N          the dashboard and its API (default: 9090). --api-port is the same.
+  --admin-bind ADDR       where the dashboard listens (default: 0.0.0.0, every address;
                           127.0.0.1 keeps it to this machine, reach it over an SSH tunnel)
-  --no-dashboard          the engine only (--dashboard brings it back)
   --public-ip LIST        this server's public address(es), comma-separated, for the DNS
                           records the dashboard shows (default: the engine finds them)
   --trusted-proxies LIST  proxies whose X-Forwarded-* and CF-* headers are believed
@@ -108,8 +117,11 @@ Network
   --demo, --no-demo       sample backends and sample sites in an empty database
 
 Updating and removing
-  (run it again)          update to the newest commit of --ref, keeping your settings
-  --rebuild               build again even when nothing changed
+  (run it again)          update to the newest release, keeping your settings. Also:
+                          sudo ayana-update
+  --check                 only say whether a newer version exists; change nothing
+  --update                like running it again, but refuses to start a new install
+  --rebuild               install again even when this version is already there
   --uninstall             remove Ayana but keep its data and settings
   --purge                 with --uninstall: also delete the data, settings and the ayana user
   -y, --yes               don't ask before deleting (needed for --purge without a terminal)
@@ -118,9 +130,8 @@ Updating and removing
 Each option can also be set as an environment variable for sh:
   curl -fsSL $INSTALL_URL | AYANA_MODE=docker sh
 
-  AYANA_MODE  AYANA_REF  AYANA_REPO  AYANA_DIR  AYANA_DATA_DIR  AYANA_HTTP_PORT
-  AYANA_TLS (on|off)  AYANA_HTTPS_PORT  AYANA_ACME_EMAIL  AYANA_API_PORT
-  AYANA_DASHBOARD (yes|no)  AYANA_DASHBOARD_PORT  AYANA_DASHBOARD_BIND
+  AYANA_MODE  AYANA_FROM  AYANA_REF  AYANA_REPO  AYANA_DIR  AYANA_DATA_DIR  AYANA_HTTP_PORT
+  AYANA_TLS (on|off)  AYANA_HTTPS_PORT  AYANA_ACME_EMAIL  AYANA_ADMIN_PORT  AYANA_ADMIN_BIND
   AYANA_PUBLIC_IP  AYANA_TRUSTED_PROXIES  AYANA_DEMO (true|false)
 
 Options win over variables, and both win over the last run's settings ($CONF_FILE).
@@ -233,6 +244,11 @@ url_host() {
 	esac
 }
 
+# host:port for a listener, with an IPv6 host in brackets.
+listen_addr() {
+	printf '%s:%s' "$(url_host "$1")" "$2"
+}
+
 # ---------------------------------------------------------------------------------------
 # Options
 # ---------------------------------------------------------------------------------------
@@ -247,7 +263,7 @@ need_value() {
 }
 
 parse_args() {
-	ACTION=install PURGE=0 ASSUME_YES=0 REBUILD=0
+	ACTION=install PURGE=0 ASSUME_YES=0 REBUILD=0 OLD_OPTION_NOTES=''
 	while [ $# -gt 0 ]; do
 		case $1 in
 			--*=*)
@@ -257,25 +273,29 @@ parse_args() {
 				continue
 				;;
 			--mode) need_value "$@"; ARG_MODE=$2; shift ;;
-			--ref | --branch) need_value "$@"; ARG_REF=$2; shift ;;
+			--from) need_value "$@"; ARG_FROM=$2; shift ;;
+			--ref | --branch | --version) need_value "$@"; ARG_REF=$2; shift ;;
 			--repo) need_value "$@"; ARG_REPO=$2; shift ;;
 			--dir) need_value "$@"; ARG_DIR=$2; shift ;;
 			--data-dir) need_value "$@"; ARG_DATA_DIR=$2; shift ;;
 			--http-port) need_value "$@"; ARG_HTTP_PORT=$2; shift ;;
 			--https-port) need_value "$@"; ARG_HTTPS_PORT=$2; shift ;;
 			--acme-email) need_value "$@"; ARG_ACME_EMAIL=$2; shift ;;
-			--api-port) need_value "$@"; ARG_API_PORT=$2; shift ;;
-			--dashboard-port) need_value "$@"; ARG_DASHBOARD_PORT=$2; shift ;;
-			--dashboard-bind) need_value "$@"; ARG_DASHBOARD_BIND=$2; shift ;;
+			--admin-port | --api-port) need_value "$@"; ARG_ADMIN_PORT=$2; shift ;;
+			--admin-bind) need_value "$@"; ARG_ADMIN_BIND=$2; shift ;;
 			--public-ip) need_value "$@"; ARG_PUBLIC_IP=$2; shift ;;
 			--trusted-proxies) need_value "$@"; ARG_TRUSTED_PROXIES=$2; shift ;;
+			# From before the dashboard moved into the program: they still work.
+			--dashboard-port) need_value "$@"; ARG_ADMIN_PORT=$2; OLD_OPTION_NOTES="$OLD_OPTION_NOTES --dashboard-port(now --admin-port)"; shift ;;
+			--dashboard-bind) need_value "$@"; ARG_ADMIN_BIND=$2; OLD_OPTION_NOTES="$OLD_OPTION_NOTES --dashboard-bind(now --admin-bind)"; shift ;;
+			--dashboard | --no-dashboard) OLD_OPTION_NOTES="$OLD_OPTION_NOTES $1(the dashboard is part of Ayana now)" ;;
 			--https) ARG_TLS=on ;;
 			--no-https) ARG_TLS=off ;;
-			--dashboard) ARG_DASHBOARD=yes ;;
-			--no-dashboard) ARG_DASHBOARD=no ;;
 			--demo) ARG_DEMO=true ;;
 			--no-demo) ARG_DEMO=false ;;
 			--rebuild) REBUILD=1 ;;
+			--check) ACTION=check ;;
+			--update) ACTION=update ;;
 			--uninstall) ACTION=uninstall ;;
 			--purge) PURGE=1 ;;
 			-y | --yes) ASSUME_YES=1 ;;
@@ -329,8 +349,25 @@ check_dir_value() {
 }
 
 resolve_options() {
+	# An install from before the dashboard moved into the program kept the dashboard on its own
+	# port (3000) and the API on 127.0.0.1:9090. Both are one address now; keep the one people
+	# open in their browser.
+	MIGRATING=0
+	admin_port_default=9090 admin_bind_default=0.0.0.0
+	if [ -z "${SAVED_ADMIN_PORT+x}" ] && [ -n "${SAVED_API_PORT-}" ]; then
+		MIGRATING=1
+		if [ "${SAVED_DASHBOARD-yes}" = yes ]; then
+			admin_port_default=${SAVED_DASHBOARD_PORT:-3000}
+			admin_bind_default=${SAVED_DASHBOARD_BIND:-0.0.0.0}
+		else
+			admin_port_default=$SAVED_API_PORT
+			admin_bind_default=127.0.0.1
+		fi
+	fi
+
 	opt MODE native
-	opt REF main
+	opt FROM auto
+	opt REF ''
 	opt REPO "$REPO_DEFAULT"
 	opt DIR /opt/ayana
 	opt DATA_DIR /var/lib/ayana
@@ -338,13 +375,19 @@ resolve_options() {
 	opt TLS off
 	opt HTTPS_PORT 443
 	opt ACME_EMAIL ''
-	opt API_PORT 9090
-	opt DASHBOARD yes
-	opt DASHBOARD_PORT 3000
-	opt DASHBOARD_BIND 0.0.0.0
+	opt ADMIN_PORT "$admin_port_default"
+	opt ADMIN_BIND "$admin_bind_default"
 	opt PUBLIC_IP ''
 	opt TRUSTED_PROXIES '127.0.0.0/8,::1'
 	opt DEMO false
+	# What the last run installed (not an option): `--check` and Docker mode compare against it.
+	LAST_VERSION=${SAVED_LAST_VERSION-}
+
+	# The old installer's default branch said "main": that meant "the newest", which is now the
+	# newest release.
+	if [ -z "${SAVED_FROM+x}" ] && [ "$FROM_REF" = saved ] && [ "$REF" = main ]; then
+		REF=''
+	fi
 
 	# An email given this time turns HTTPS on, unless this run also says otherwise.
 	if [ -n "$ACME_EMAIL" ] && [ "$FROM_ACME_EMAIL" = new ] && [ "$FROM_TLS" != new ]; then
@@ -355,15 +398,14 @@ resolve_options() {
 		native | docker) ;;
 		*) die "--mode must be native or docker, not '$MODE'." ;;
 	esac
+	case $FROM in
+		auto | release | source) ;;
+		*) die "--from must be auto, release or source, not '$FROM'." ;;
+	esac
 	case $TLS in
 		on | yes | true | 1) TLS=on ;;
 		off | no | false | 0 | '') TLS=off ;;
 		*) die "AYANA_TLS must be on or off, not '$TLS'." ;;
-	esac
-	case $DASHBOARD in
-		yes | on | true | 1) DASHBOARD=yes ;;
-		no | off | false | 0) DASHBOARD=no ;;
-		*) die "AYANA_DASHBOARD must be yes or no, not '$DASHBOARD'." ;;
 	esac
 	case $DEMO in
 		true | yes | on | 1) DEMO=true ;;
@@ -371,7 +413,7 @@ resolve_options() {
 		*) die "AYANA_DEMO must be true or false, not '$DEMO'." ;;
 	esac
 	case $REF in
-		'' | -* | *[!A-Za-z0-9._/-]*) die "--ref must be a branch, tag or full commit hash, not '$REF'." ;;
+		-* | *[!A-Za-z0-9._/-]*) die "--version must be a release tag (v1.2.3), or with --from source a branch, tag or full commit hash, not '$REF'." ;;
 	esac
 	case $REPO in
 		'' | -* | *[[:space:]]* | *\'* | *\"*) die "--repo must be a Git URL, not '$REPO'." ;;
@@ -381,8 +423,7 @@ resolve_options() {
 	check_dir_value --data-dir "$DATA_DIR"
 	check_port_value --http-port "$HTTP_PORT"
 	check_port_value --https-port "$HTTPS_PORT"
-	check_port_value --api-port "$API_PORT"
-	check_port_value --dashboard-port "$DASHBOARD_PORT"
+	check_port_value --admin-port "$ADMIN_PORT"
 	if [ -n "$ACME_EMAIL" ]; then
 		case $ACME_EMAIL in
 			*[[:space:]]* | *\'* | *\"* | *\\*) die "--acme-email doesn't look like an email address: '$ACME_EMAIL'." ;;
@@ -390,8 +431,8 @@ resolve_options() {
 			*) die "--acme-email doesn't look like an email address: '$ACME_EMAIL'." ;;
 		esac
 	fi
-	case $DASHBOARD_BIND in
-		'' | *[!0-9A-Fa-f.:]*) die "--dashboard-bind must be an IP address such as 0.0.0.0 or 127.0.0.1, not '$DASHBOARD_BIND'." ;;
+	case $ADMIN_BIND in
+		'' | *[!0-9A-Fa-f.:]*) die "--admin-bind must be an IP address such as 0.0.0.0 or 127.0.0.1, not '$ADMIN_BIND'." ;;
 	esac
 	case $PUBLIC_IP in
 		*[!0-9A-Fa-f.:,]*) die "--public-ip must be IP addresses separated by commas, not '$PUBLIC_IP'." ;;
@@ -401,18 +442,18 @@ resolve_options() {
 	esac
 
 	# Two listeners on one port can't both start.
-	ports="$HTTP_PORT $API_PORT"
+	ports="$HTTP_PORT $ADMIN_PORT"
 	if [ "$TLS" = on ]; then ports="$ports $HTTPS_PORT"; fi
-	if [ "$DASHBOARD" = yes ]; then ports="$ports $DASHBOARD_PORT"; fi
 	seen=' '
 	for p in $ports; do
 		case $seen in
-			*" $p "*) die "Port $p is set for two things at once." "Give each of --http-port, --https-port, --api-port and --dashboard-port its own port." ;;
+			*" $p "*) die "Port $p is set for two things at once." "Give each of --http-port, --https-port and --admin-port its own port." ;;
 		esac
 		seen="$seen$p "
 	done
 
 	SRC=$DIR/src
+	NEW_DIR=$DIR/build/new
 }
 
 # ---------------------------------------------------------------------------------------
@@ -484,7 +525,7 @@ save_conf() {
 	{
 		printf '%s\n' "# Settings of the last Ayana installer run, read again by the next one so updates keep" \
 			"# them. Change them by running the installer with options (--help lists them)."
-		for key in MODE REF REPO DIR DATA_DIR HTTP_PORT TLS HTTPS_PORT ACME_EMAIL API_PORT DASHBOARD DASHBOARD_PORT DASHBOARD_BIND PUBLIC_IP TRUSTED_PROXIES DEMO; do
+		for key in MODE FROM REF REPO DIR DATA_DIR HTTP_PORT TLS HTTPS_PORT ACME_EMAIL ADMIN_PORT ADMIN_BIND PUBLIC_IP TRUSTED_PROXIES DEMO LAST_VERSION; do
 			value=''
 			eval "value=\$$key"
 			printf 'SAVED_%s=%s\n' "$key" "$(shell_quote "$value")"
@@ -550,6 +591,7 @@ ensure_commands() {
 	ok "Installed:$pkgs"
 }
 
+# Only a build from source needs this much; a release is a download of a few megabytes.
 check_resources() {
 	mem_kb=$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo 2>/dev/null)
 	swap_kb=$(awk '/^SwapTotal:/ { print $2 }' /proc/meminfo 2>/dev/null)
@@ -598,25 +640,22 @@ check_ports() {
 		info "Can't check whether the ports are free (the ss command is missing); going on."
 		return 0
 	fi
+	engine_running=0
 	if [ "$MODE" = native ]; then
-		engine_running=0 dashboard_running=0
 		if as_root systemctl is-active --quiet ayana 2>/dev/null; then engine_running=1; fi
-		if as_root systemctl is-active --quiet ayana-dashboard 2>/dev/null; then dashboard_running=1; fi
-	else
-		engine_running=0
-		if [ -n "$(as_root docker ps -q --filter label=com.docker.compose.project=ayana 2>/dev/null)" ]; then engine_running=1; fi
-		dashboard_running=$engine_running
+	elif [ -n "$(as_root docker ps -q --filter label=com.docker.compose.project=ayana 2>/dev/null)" ]; then
+		engine_running=1
 	fi
 	saved_https=''
 	if [ "${SAVED_TLS-}" = on ]; then saved_https=${SAVED_HTTPS_PORT-}; fi
+	# An install from before the dashboard moved in answered on its dashboard port.
+	saved_admin=${SAVED_ADMIN_PORT-}
+	if [ -z "$saved_admin" ] && [ "$MIGRATING" = 1 ]; then saved_admin=$ADMIN_PORT; fi
 	check_port "$HTTP_PORT" "${SAVED_HTTP_PORT-}" "$engine_running" "visitors over HTTP" --http-port
 	if [ "$TLS" = on ]; then
 		check_port "$HTTPS_PORT" "$saved_https" "$engine_running" "visitors over HTTPS" --https-port
 	fi
-	check_port "$API_PORT" "${SAVED_API_PORT-}" "$engine_running" "the dashboard API" --api-port
-	if [ "$DASHBOARD" = yes ]; then
-		check_port "$DASHBOARD_PORT" "${SAVED_DASHBOARD_PORT-}" "$dashboard_running" "the dashboard" --dashboard-port
-	fi
+	check_port "$ADMIN_PORT" "$saved_admin" "$engine_running" "the dashboard and its API" --admin-port
 	ok "Ports are free: $ports"
 	if [ "$TLS" = on ] && { [ "$HTTP_PORT" != 80 ] || [ "$HTTPS_PORT" != 443 ]; }; then
 		warn "HTTPS is on with ports $HTTP_PORT and $HTTPS_PORT." \
@@ -626,34 +665,159 @@ check_ports() {
 }
 
 # ---------------------------------------------------------------------------------------
+# Which version: a release, or the source
+# ---------------------------------------------------------------------------------------
+
+# The releases page of the repository, when it is on GitHub.
+release_base() {
+	case $REPO in
+		https://github.com/*/*) printf '%s/releases' "${REPO%.git}" ;;
+		*) return 1 ;;
+	esac
+}
+
+# The tag of the newest release: /releases/latest redirects to /releases/tag/<tag>.
+latest_tag() {
+	base=$(release_base) || return 1
+	final=$(curl -fsSIL --retry 2 --connect-timeout 15 -o /dev/null -w '%{url_effective}' "$base/latest" 2>/dev/null) || return 1
+	case $final in
+		*/releases/tag/*) printf '%s' "${final##*/}" ;;
+		*) return 1 ;;
+	esac
+}
+
+release_has() {
+	base=$(release_base) || return 1
+	curl -fsSIL --retry 2 --connect-timeout 15 -o /dev/null "$base/download/$1/SHA256SUMS" 2>/dev/null
+}
+
+# Sets SOURCE_KIND (release or source) and, for a release, TAG.
+choose_source() {
+	SOURCE_KIND='' TAG=''
+	if [ "$FROM" = source ]; then
+		SOURCE_KIND=source
+		return 0
+	fi
+	want=''
+	case $REF in
+		'' | latest) ;;
+		v[0-9]*) want=$REF ;;
+		*)
+			if [ "$FROM" = release ]; then
+				die "--version $REF is not a release tag (such as v1.2.3)."
+			fi
+			info "'$REF' is a branch or commit, not a release: building from source."
+			SOURCE_KIND=source
+			return 0
+			;;
+	esac
+	if [ -z "$want" ]; then
+		want=$(latest_tag) || want=''
+	fi
+	if [ -n "$want" ] && release_has "$want"; then
+		SOURCE_KIND=release TAG=$want
+		return 0
+	fi
+	if [ "$FROM" = release ]; then
+		die "There is no release${want:+ $want} (or $REPO is not on GitHub)." "Look at: $(release_base 2>/dev/null || printf '%s' "$REPO")"
+	fi
+	info "No release of Ayana to download${want:+ ($want)} yet: building it from source on this server."
+	SOURCE_KIND=source
+}
+
+# The version of the Ayana running here: "ayana v1.2.3 linux/amd64" says v1.2.3.
+current_version() {
+	if [ "$MODE" = native ]; then
+		if as_root test -x /usr/local/bin/ayana; then
+			as_root /usr/local/bin/ayana version 2>/dev/null | awk 'NR == 1 { print $2 }' || true
+		fi
+	else
+		printf '%s' "${SAVED_LAST_VERSION-}"
+	fi
+}
+
+# --check: what is installed, what is newest, and whether they differ.
+check_for_update() {
+	step "Checking for updates"
+	CURRENT_VERSION=$(current_version)
+	if [ "$INSTALLED_BEFORE" = 0 ] && [ -z "$CURRENT_VERSION" ]; then
+		info "Ayana is not installed here."
+	else
+		ok "Installed: ${CURRENT_VERSION:-an older version without a version number}"
+	fi
+	ensure_commands curl
+	choose_source
+	if [ "$SOURCE_KIND" = release ]; then
+		newest=$TAG
+		ok "Newest release: $newest"
+	else
+		wanted=${REF:-main}
+		ensure_commands git
+		newest_commit=$(git ls-remote "$REPO" "$wanted" 2>/dev/null | awk 'NR == 1 { print substr($1, 1, 7) }')
+		if [ -z "$newest_commit" ]; then
+			die "Could not look up '$wanted' in $REPO." "Check this server's internet connection and the --version/--repo you gave."
+		fi
+		newest=$wanted-$newest_commit
+		ok "Newest source ($wanted): $newest_commit"
+	fi
+	printf '\n'
+	if [ "$CURRENT_VERSION" = "$newest" ]; then
+		printf '%sAyana is up to date (%s).%s\n\n' "$GREEN$BOLD" "$newest" "$RESET"
+	else
+		printf '%sThere is a newer version: %s%s\n' "$BOLD" "$newest" "$RESET"
+		printf 'Update with:  sudo ayana-update   (or: curl -fsSL %s | sh)\n\n' "$INSTALL_URL"
+	fi
+}
+
+# A release: download, verify against SHA256SUMS, unpack into $NEW_DIR.
+fetch_release() {
+	base=$(release_base)
+	info "Downloading Ayana $TAG for linux/$ARCH ..."
+	download "$base/download/$TAG/SHA256SUMS" "$TMP_DIR/SHA256SUMS"
+	file=ayana_linux_$ARCH.tar.gz
+	sum=$(awk -v f="$file" '$2 == f || $2 == "*" f { print $1; exit }' "$TMP_DIR/SHA256SUMS")
+	if [ -z "$sum" ]; then
+		die "Release $TAG has no $file." "It may not be built for this processor. Try --from source."
+	fi
+	download "$base/download/$TAG/$file" "$TMP_DIR/$file"
+	check_sha256 "$TMP_DIR/$file" "$sum"
+	as_root rm -rf "$NEW_DIR"
+	as_root mkdir -p "$NEW_DIR"
+	as_root tar --no-same-owner -C "$NEW_DIR" -xzf "$TMP_DIR/$file" ayana ayana-cli
+	NEW_VERSION=$TAG
+	ok "Ayana $TAG (checksum verified)"
+}
+
+# ---------------------------------------------------------------------------------------
 # Source
 # ---------------------------------------------------------------------------------------
 
 get_source() {
+	wanted=${SRC_REF:-${REF:-main}}
 	if as_root test -d "$SRC/.git"; then
-		info "Updating $SRC from $REPO ($REF) ..."
+		info "Updating $SRC from $REPO ($wanted) ..."
 		as_root git -C "$SRC" remote set-url origin "$REPO"
 	else
-		info "Downloading $REPO ($REF) into $SRC ..."
+		info "Downloading $REPO ($wanted) into $SRC ..."
 		as_root mkdir -p "$SRC"
 		as_root git -c init.defaultBranch=main -C "$SRC" init -q
 		as_root git -C "$SRC" remote add origin "$REPO"
 	fi
-	if ! as_root git -C "$SRC" fetch -q --depth 1 origin "$REF"; then
-		die "Could not fetch '$REF' from $REPO." \
+	if ! as_root git -C "$SRC" fetch -q --depth 1 origin "$wanted"; then
+		die "Could not fetch '$wanted' from $REPO." \
 			"Check that the branch, tag or full commit hash exists and that this server can reach it."
 	fi
 	as_root git -C "$SRC" checkout -q --force --detach FETCH_HEAD
-	# Untracked files go; ignored ones (node_modules, .next) stay to speed up the next build.
+	# Untracked files go; ignored ones (node_modules, the built dashboard) stay to speed up the next build.
 	as_root git -C "$SRC" clean -q -fd
 	COMMIT=$(as_root git -C "$SRC" rev-parse HEAD)
 	SHORT_COMMIT=$(printf '%s' "$COMMIT" | cut -c1-7)
-	ok "$REF at $SHORT_COMMIT"
+	case $wanted in
+		v[0-9]*) NEW_VERSION=$wanted ;;
+		*) NEW_VERSION=$wanted-$SHORT_COMMIT ;;
+	esac
+	ok "$wanted at $SHORT_COMMIT"
 }
-
-# ---------------------------------------------------------------------------------------
-# Native mode: toolchains, builds, systemd
-# ---------------------------------------------------------------------------------------
 
 ensure_go() {
 	need=$(awk '$1 == "go" { print $2; exit }' "$SRC/go.mod" 2>/dev/null)
@@ -692,16 +856,16 @@ ensure_go() {
 	as_root tar --no-same-owner -C "$DIR/toolchain" -xzf "$TMP_DIR/$go_file"
 	GO_BIN=$DIR/toolchain/go/bin/go
 	if ! version_ge "${go_version#go}" "$need"; then
-		die "The newest Go ($go_version) is older than the $need Ayana needs." "Pick an older --ref, or install a newer Go yourself."
+		die "The newest Go ($go_version) is older than the $need Ayana needs." "Pick an older --version, or install a newer Go yourself."
 	fi
 	ok "Go ${go_version#go} ($GO_BIN)"
 }
 
+# Node.js is only needed to build the dashboard that goes inside the program.
 ensure_node() {
 	NODE_BIN=''
 	for cand in "$DIR/toolchain/node/bin/node" "$(command -v node 2>/dev/null || true)"; do
 		if [ -z "$cand" ] || [ ! -x "$cand" ]; then continue; fi
-		# The service can't see home folders (ProtectHome), so a Node from nvm won't do.
 		case $cand in /home/* | /root/*) continue ;; esac
 		v=$("$cand" -v 2>/dev/null || true)
 		v=${v#v}
@@ -743,98 +907,47 @@ in_src() {
 		XDG_CACHE_HOME="$DIR/cache" XDG_DATA_HOME="$DIR/cache/share" XDG_CONFIG_HOME="$DIR/cache/config" \
 		GOPATH="$DIR/cache/go" GOCACHE="$DIR/cache/go-build" GOTOOLCHAIN=local GOFLAGS="$GOFLAGS_EXTRA" \
 		COREPACK_HOME="$DIR/cache/corepack" COREPACK_ENABLE_DOWNLOAD_PROMPT=0 COREPACK_ENABLE_STRICT=0 \
-		NEXT_TELEMETRY_DISABLED=1 \
 		sh -c 'cd "$0" && exec "$@"' "$SRC" "$@"
 }
 
-stamp_get() {
-	as_root sed -n "s/^$1=//p" "$DIR/build/stamp" 2>/dev/null || true
-}
-
-stamp_set() {
-	{
-		as_root sed "/^$1=/d" "$DIR/build/stamp" 2>/dev/null || true
-		printf '%s=%s\n' "$1" "$2"
-	} >"$TMP_DIR/stamp"
-	as_root install -m 0644 "$TMP_DIR/stamp" "$DIR/build/stamp"
-}
-
-install_binary() {
-	if as_root cmp -s "$DIR/build/$1" "/usr/local/bin/$1" 2>/dev/null; then
-		return 0
-	fi
-	as_root install -m 0755 "$DIR/build/$1" "/usr/local/bin/$1.new"
-	as_root mv -f "/usr/local/bin/$1.new" "/usr/local/bin/$1"
-	ENGINE_CHANGED=1
-	ok "Installed /usr/local/bin/$1"
-}
-
-build_engine() {
-	as_root mkdir -p "$DIR/build" "$DIR/cache/home"
-	if [ "$REBUILD" = 0 ] && [ "$(stamp_get engine)" = "$COMMIT" ] && as_root test -x "$DIR/build/ayana" && as_root test -x "$DIR/build/ayana-cli"; then
-		ok "Already built for $SHORT_COMMIT (--rebuild builds it again)"
-	else
-		info "Compiling ./cmd/ayana and ./cmd/ayana-cli (a few minutes the first time) ..."
-		for cmd in ayana ayana-cli; do
-			if ! in_src env CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w" -o "$DIR/build/$cmd" "./cmd/$cmd"; then
-				die "Building $cmd failed." \
-					"The Go compiler's message is above. If it says 'signal: killed', the server ran" \
-					"out of memory: add swap and run the installer again."
-			fi
-		done
-		stamp_set engine "$COMMIT"
-		ok "Built ayana and ayana-cli"
-	fi
-	install_binary ayana
-	install_binary ayana-cli
-}
-
+# The dashboard, built to plain files in internal/webui/dist, where the Go build picks them up.
 build_dashboard() {
-	want="$COMMIT api=$API_PORT"
-	if [ "$REBUILD" = 0 ] && [ "$(stamp_get dashboard)" = "$want" ] && as_root test -f "$DIR/dashboard/apps/dashboard/server.js"; then
-		ok "Already built for $SHORT_COMMIT (--rebuild builds it again)"
-		return 0
-	fi
 	pnpm_version=$(sed -n 's/.*"packageManager": *"pnpm@\([0-9.]*\)".*/\1/p' "$SRC/apps/dashboard/package.json" 2>/dev/null)
 	pnpm_version=${pnpm_version:-$PNPM_FALLBACK}
-
 	info "Installing the dashboard's packages (pnpm $pnpm_version) ..."
 	if ! in_src corepack "pnpm@$pnpm_version" install --frozen-lockfile --filter 'dashboard...'; then
 		die "Installing the dashboard's packages failed." "pnpm's message is above. Running the installer again often gets past network hiccups."
 	fi
-	info "Building the dashboard (Next.js; a few minutes) ..."
-	# Browsers call /edge-api on the dashboard, which passes it to the engine's API on this
-	# machine. Both are written in at build time: a new --api-port means a new build.
-	if ! in_src env NEXT_OUTPUT=standalone NEXT_PUBLIC_API_URL=/edge-api AYANA_API_INTERNAL="http://127.0.0.1:$API_PORT" \
-		corepack "pnpm@$pnpm_version" --filter dashboard build; then
+	info "Building the dashboard ..."
+	if ! in_src corepack "pnpm@$pnpm_version" --filter dashboard build; then
 		die "Building the dashboard failed." \
 			"The message is above. If the build was 'killed', the server ran out of memory:" \
 			"add swap and run the installer again."
 	fi
-
-	out=$SRC/apps/dashboard
-	new=$DIR/dashboard.new
-	as_root rm -rf "$new"
-	as_root mkdir -p "$new"
-	as_root cp -a "$out/.next/standalone/." "$new/"
-	as_root mkdir -p "$new/apps/dashboard/.next"
-	as_root cp -a "$out/.next/static" "$new/apps/dashboard/.next/static"
-	if as_root test -d "$out/public"; then
-		as_root cp -a "$out/public" "$new/apps/dashboard/public"
+	if ! as_root test -f "$SRC/internal/webui/dist/index.html"; then
+		die "The dashboard build left no internal/webui/dist/index.html." "Check the build output above."
 	fi
-	if ! as_root test -f "$new/apps/dashboard/server.js"; then
-		die "The dashboard build has no apps/dashboard/server.js." "Next.js did not make a standalone server; check the build output above."
-	fi
-	as_root rm -rf "$DIR/dashboard.old"
-	if as_root test -d "$DIR/dashboard"; then
-		as_root mv "$DIR/dashboard" "$DIR/dashboard.old"
-	fi
-	as_root mv "$new" "$DIR/dashboard"
-	as_root rm -rf "$DIR/dashboard.old"
-	stamp_set dashboard "$want"
-	DASHBOARD_CHANGED=1
-	ok "Built the dashboard into $DIR/dashboard"
+	ok "Built the dashboard"
 }
+
+build_engine() {
+	as_root mkdir -p "$NEW_DIR" "$DIR/cache/home"
+	info "Compiling ./cmd/ayana and ./cmd/ayana-cli (a few minutes the first time) ..."
+	for cmd in ayana ayana-cli; do
+		flags="-s -w"
+		if [ "$cmd" = ayana ]; then flags="-s -w -X main.version=$NEW_VERSION"; fi
+		if ! in_src env CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="$flags" -o "$NEW_DIR/$cmd" "./cmd/$cmd"; then
+			die "Building $cmd failed." \
+				"The Go compiler's message is above. If it says 'signal: killed', the server ran" \
+				"out of memory: add swap and run the installer again."
+		fi
+	done
+	ok "Built ayana $NEW_VERSION and ayana-cli"
+}
+
+# ---------------------------------------------------------------------------------------
+# Native mode: user, files, systemd
+# ---------------------------------------------------------------------------------------
 
 ensure_user() {
 	if id ayana >/dev/null 2>&1; then
@@ -858,6 +971,17 @@ ensure_user() {
 	ok "Created the system user ayana"
 }
 
+# Before the dashboard moved into the program it ran as a second service on Node.js.
+remove_old_dashboard() {
+	if as_root test -f /etc/systemd/system/ayana-dashboard.service; then
+		as_root systemctl disable -q --now ayana-dashboard.service 2>/dev/null || true
+		as_root rm -f /etc/systemd/system/ayana-dashboard.service
+		UNITS_CHANGED=1
+		ok "Removed the old separate dashboard service (Ayana serves the dashboard itself now)"
+	fi
+	as_root rm -rf "$DIR/dashboard" "$DIR/dashboard.old" "$DIR/dashboard.new" "$DIR/build/stamp"
+}
+
 write_native_files() {
 	ensure_user
 
@@ -866,12 +990,6 @@ write_native_files() {
 	as_root chown -R ayana:ayana "$DATA_DIR"
 	as_root chmod 0750 "$DATA_DIR"
 	ok "Data folder $DATA_DIR (owner ayana, mode 750)"
-
-	if [ "$DASHBOARD" = yes ]; then
-		# Next.js writes its cache (and pages it renders again) inside .next.
-		as_root mkdir -p "$DIR/dashboard/apps/dashboard/.next/cache"
-		as_root chown -R ayana:ayana "$DIR/dashboard/apps/dashboard/.next"
-	fi
 
 	https_addr=''
 	if [ "$TLS" = on ]; then https_addr=:$HTTPS_PORT; fi
@@ -884,7 +1002,7 @@ write_native_files() {
 		printf 'AYANA_PROXY=:%s\n' "$HTTP_PORT"
 		printf 'AYANA_HTTPS=%s\n' "$https_addr"
 		printf 'AYANA_ACME_EMAIL=%s\n' "$ACME_EMAIL"
-		printf 'AYANA_ADMIN=127.0.0.1:%s\n' "$API_PORT"
+		printf 'AYANA_ADMIN=%s\n' "$(listen_addr "$ADMIN_BIND" "$ADMIN_PORT")"
 		printf 'AYANA_DB=%s/ayana.db\n' "$DATA_DIR"
 		printf 'AYANA_DATA=%s/ayana-data\n' "$DATA_DIR"
 		printf 'AYANA_TRUSTED_PROXIES=%s\n' "$TRUSTED_PROXIES"
@@ -913,7 +1031,7 @@ write_native_files() {
 	cat >"$f" <<EOF
 # Written by the Ayana installer; rewritten on every run.
 [Unit]
-Description=Ayana edge: reverse proxy, firewall, HTTPS and the dashboard API
+Description=Ayana edge: reverse proxy, firewall, HTTPS, the API and the dashboard
 Documentation=https://github.com/YCR17/Ayana
 After=network-online.target
 Wants=network-online.target
@@ -944,40 +1062,19 @@ ReadWritePaths=$DATA_DIR
 WantedBy=multi-user.target
 EOF
 	put_file "$f" /etc/systemd/system/ayana.service 0644
-	UNITS_CHANGED=$PUT_CHANGED
-	if [ "$PUT_CHANGED" = 1 ]; then ENGINE_CONFIG_CHANGED=1; fi
+	if [ "$PUT_CHANGED" = 1 ]; then UNITS_CHANGED=1 ENGINE_CONFIG_CHANGED=1; fi
+	ok "systemd unit /etc/systemd/system/ayana.service"
 
-	if [ "$DASHBOARD" = yes ]; then
-		f=$TMP_DIR/ayana-dashboard.service
-		cat >"$f" <<EOF
-# Written by the Ayana installer; rewritten on every run.
-[Unit]
-Description=Ayana dashboard
-Documentation=https://github.com/YCR17/Ayana
-After=network-online.target ayana.service
-Wants=network-online.target
-
-[Service]
-Type=simple
-User=ayana
-Group=ayana
-Environment=NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 PORT=$DASHBOARD_PORT HOSTNAME=$DASHBOARD_BIND
-WorkingDirectory=$DIR/dashboard
-ExecStart=$NODE_BIN $DIR/dashboard/apps/dashboard/server.js
-Restart=on-failure
-RestartSec=3
-NoNewPrivileges=true
-ProtectSystem=full
-ProtectHome=true
-PrivateTmp=true
-
-[Install]
-WantedBy=multi-user.target
-EOF
-		put_file "$f" /etc/systemd/system/ayana-dashboard.service 0644
-		if [ "$PUT_CHANGED" = 1 ]; then UNITS_CHANGED=1 DASHBOARD_CHANGED=1; fi
-	fi
-	ok "systemd units in /etc/systemd/system"
+	# `sudo ayana-update` runs this installer again with whatever options follow it.
+	f=$TMP_DIR/ayana-update
+	{
+		printf '%s\n' '#!/bin/sh' \
+			"# Updates Ayana: runs the installer again, which keeps your settings. Written by the" \
+			"# installer. Try:  ayana-update --check   (only says whether there is something newer)" \
+			"exec sh -c 'curl -fsSL \"\$0\" | sh -s -- \"\$@\"' $(shell_quote "$INSTALL_URL") \"\$@\""
+	} >"$f"
+	put_file "$f" /usr/local/bin/ayana-update 0755
+	ok "Update command: ayana-update"
 }
 
 show_journal() {
@@ -1005,41 +1102,114 @@ local_url_host() {
 	esac
 }
 
+# The database before an update, so a version that migrates it can be undone. The three newest
+# copies are kept. The engine is stopped when this runs, so the file is whole.
+backup_database() {
+	if ! as_root test -f "$DATA_DIR/ayana.db"; then
+		return 0
+	fi
+	dest=$DATA_DIR/backups
+	stamp=$(date +%Y%m%d-%H%M%S)
+	as_root mkdir -p "$dest"
+	as_root cp -p "$DATA_DIR/ayana.db" "$dest/ayana-$stamp.db"
+	as_root chown -R ayana:ayana "$dest"
+	as_root chmod 0700 "$dest"
+	# shellcheck disable=SC2016
+	as_root sh -c 'ls -1t "$1"/ayana-*.db 2>/dev/null | tail -n +4 | while read -r old; do rm -f "$old"; done' sh "$dest"
+	DB_COPY=$dest/ayana-$stamp.db
+	ok "Copied the database to $DB_COPY"
+}
+
+install_binary() {
+	as_root install -m 0755 "$NEW_DIR/$1" "/usr/local/bin/$1.new"
+	as_root mv -f "/usr/local/bin/$1.new" "/usr/local/bin/$1"
+}
+
 start_native() {
 	if [ "$UNITS_CHANGED" = 1 ]; then
 		as_root systemctl daemon-reload
 	fi
 	as_root systemctl enable -q ayana.service
-	if [ "$ENGINE_CHANGED" = 1 ] || [ "$ENGINE_CONFIG_CHANGED" = 1 ] || ! as_root systemctl is-active --quiet ayana; then
-		info "Starting the engine (ayana.service) ..."
+
+	SWAPPED=0 DB_COPY=''
+	if [ "$HAVE_NEW" = 1 ]; then
+		HAD_BINARY=0
+		if as_root test -x /usr/local/bin/ayana; then HAD_BINARY=1; fi
+		if [ "$HAD_BINARY" = 1 ]; then
+			info "Stopping Ayana to switch versions (visitors wait a few seconds) ..."
+			as_root systemctl stop ayana.service 2>/dev/null || true
+			backup_database
+			as_root cp -p /usr/local/bin/ayana "$DIR/build/ayana.prev"
+			as_root cp -p /usr/local/bin/ayana-cli "$DIR/build/ayana-cli.prev" 2>/dev/null || true
+		fi
+		install_binary ayana
+		install_binary ayana-cli
+		as_root rm -rf "$NEW_DIR"
+		SWAPPED=$HAD_BINARY
+		ok "Installed /usr/local/bin/ayana ($NEW_VERSION)"
+	fi
+
+	if [ "$HAVE_NEW" = 1 ] || [ "$ENGINE_CONFIG_CHANGED" = 1 ] || ! as_root systemctl is-active --quiet ayana; then
+		info "Starting Ayana (ayana.service) ..."
 		as_root systemctl restart ayana.service
 	fi
-	if ! wait_http "http://127.0.0.1:$API_PORT/v1/auth/status" 40; then
-		show_journal ayana
-		die "The engine did not come up (its API on 127.0.0.1:$API_PORT does not answer)." \
-			"Its log is above. Check it later with:  sudo journalctl -u ayana -e"
+	health_url=http://$(local_url_host "$ADMIN_BIND"):$ADMIN_PORT/v1/auth/status
+	if wait_http "$health_url" 40; then
+		ok "Ayana is running (ayana.service)"
+		return 0
 	fi
-	ok "The engine is running (ayana.service)"
 
-	if [ "$DASHBOARD" = yes ]; then
-		as_root systemctl enable -q ayana-dashboard.service
-		if [ "$DASHBOARD_CHANGED" = 1 ] || ! as_root systemctl is-active --quiet ayana-dashboard; then
-			info "Starting the dashboard (ayana-dashboard.service) ..."
-			as_root systemctl restart ayana-dashboard.service
+	show_journal ayana
+	if [ "$SWAPPED" = 1 ] && as_root test -x "$DIR/build/ayana.prev"; then
+		warn "$NEW_VERSION did not start. Putting ${CURRENT_VERSION:-the previous version} back ..."
+		as_root cp -p "$DIR/build/ayana.prev" /usr/local/bin/ayana.new
+		as_root mv -f /usr/local/bin/ayana.new /usr/local/bin/ayana
+		if as_root test -x "$DIR/build/ayana-cli.prev"; then
+			as_root cp -p "$DIR/build/ayana-cli.prev" /usr/local/bin/ayana-cli.new
+			as_root mv -f /usr/local/bin/ayana-cli.new /usr/local/bin/ayana-cli
 		fi
-		if ! wait_http "http://$(local_url_host "$DASHBOARD_BIND"):$DASHBOARD_PORT/login" 60; then
-			show_journal ayana-dashboard
-			die "The dashboard did not come up on port $DASHBOARD_PORT." \
-				"Its log is above. Check it later with:  sudo journalctl -u ayana-dashboard -e"
+		as_root systemctl restart ayana.service
+		if wait_http "$health_url" 40; then
+			die "The update to $NEW_VERSION failed; ${CURRENT_VERSION:-the previous version} is running again." \
+				"The log of the new version is above. Nothing was lost${DB_COPY:+; the database was copied to $DB_COPY first}." \
+				"Tell us what it says: https://github.com/YCR17/Ayana/issues"
 		fi
-		ok "The dashboard is running (ayana-dashboard.service)"
-	elif as_root test -f /etc/systemd/system/ayana-dashboard.service; then
-		as_root systemctl disable -q --now ayana-dashboard.service 2>/dev/null || true
-		as_root rm -f /etc/systemd/system/ayana-dashboard.service
-		as_root rm -rf "$DIR/dashboard"
-		as_root systemctl daemon-reload
-		ok "Removed the dashboard (--no-dashboard)"
+		die "The update to $NEW_VERSION failed, and the previous version did not start either." \
+			"Its log:  sudo journalctl -u ayana -e" \
+			"${DB_COPY:+The database was copied to $DB_COPY before the update; copy it back over $DATA_DIR/ayana.db to undo a migration.}"
 	fi
+	die "Ayana did not come up (its dashboard and API on $health_url do not answer)." \
+		"Its log is above. Check it later with:  sudo journalctl -u ayana -e"
+}
+
+# Get the program (a release or a build from source) into $NEW_DIR, unless it is already here.
+get_program() {
+	CURRENT_VERSION=$(current_version)
+	HAVE_NEW=0
+	if [ "$SOURCE_KIND" = release ]; then
+		NEW_VERSION=$TAG
+		if [ "$REBUILD" = 0 ] && [ "$CURRENT_VERSION" = "$NEW_VERSION" ]; then
+			ok "Already at $NEW_VERSION (--rebuild installs it again)"
+			return 0
+		fi
+		fetch_release
+		HAVE_NEW=1
+		return 0
+	fi
+
+	check_resources
+	ensure_commands git
+	get_source
+	if [ "$REBUILD" = 0 ] && [ "$CURRENT_VERSION" = "$NEW_VERSION" ]; then
+		ok "Already at $NEW_VERSION (--rebuild builds it again)"
+		return 0
+	fi
+	ensure_go
+	NODE_BIN=''
+	ensure_node
+	build_dashboard
+	build_engine
+	HAVE_NEW=1
 }
 
 install_native() {
@@ -1048,7 +1218,6 @@ install_native() {
 			"Use the Docker mode instead:" \
 			"  curl -fsSL $INSTALL_URL | sh -s -- --mode docker"
 	fi
-	check_resources
 	check_ports
 	if [ -n "${SAVED_DATA_DIR-}" ] && [ "$SAVED_DATA_DIR" != "$DATA_DIR" ] &&
 		as_root test -f "$SAVED_DATA_DIR/ayana.db" && ! as_root test -f "$DATA_DIR/ayana.db"; then
@@ -1063,31 +1232,30 @@ install_native() {
 	save_conf
 
 	step "Installing system packages"
-	ensure_commands curl git tar gzip sha256sum
+	ensure_commands curl tar gzip sha256sum
 
-	step "Getting the source"
-	get_source
-
-	step "Preparing Go and Node.js"
-	ensure_go
-	NODE_BIN=''
-	if [ "$DASHBOARD" = yes ]; then ensure_node; fi
-
-	ENGINE_CHANGED=0 DASHBOARD_CHANGED=0 ENGINE_CONFIG_CHANGED=0 UNITS_CHANGED=0
-	step "Building the engine"
-	build_engine
-
-	if [ "$DASHBOARD" = yes ]; then
-		step "Building the dashboard"
-		build_dashboard
+	step "Choosing the version"
+	choose_source
+	ENGINE_CONFIG_CHANGED=0 UNITS_CHANGED=0
+	if [ "$SOURCE_KIND" = release ]; then
+		ok "Release $TAG"
+	else
+		ok "Source: ${REF:-main} of $REPO"
 	fi
 
-	step "Setting up the ayana user, folders and services"
+	step "Getting Ayana"
+	as_root mkdir -p "$DIR/build"
+	get_program
+
+	step "Setting up the ayana user, folders and service"
+	remove_old_dashboard
 	write_native_files
 
 	step "Starting Ayana"
 	start_native
 
+	LAST_VERSION=${NEW_VERSION:-$CURRENT_VERSION}
+	save_conf
 	summary
 }
 
@@ -1140,6 +1308,7 @@ write_docker_files() {
 		printf 'AYANA_PUBLIC_IP=%s\n' "$PUBLIC_IP"
 		printf 'AYANA_TRUSTED_PROXIES=%s\n' "$TRUSTED_PROXIES"
 		printf 'AYANA_DEMO=%s\n' "$DEMO"
+		printf 'AYANA_VERSION=%s\n' "$NEW_VERSION"
 		printf '%s\n' "" "# DB-IP Lite CSV files for the country and network filter; inside the container" \
 			"# they are under /geoip (AYANA_GEOIP_COUNTRY=/geoip/... in local.env)."
 		printf 'GEOIP_DIR=%s/geoip\n' "$DIR"
@@ -1148,10 +1317,10 @@ write_docker_files() {
 	put_file "$f" "$DIR/docker.env" 0600
 	ok "Settings $DIR/docker.env"
 
-	if [ "$DASHBOARD_BIND" = 0.0.0.0 ]; then
-		dashboard_publish=$DASHBOARD_PORT:3000
+	if [ "$ADMIN_BIND" = 0.0.0.0 ]; then
+		admin_publish=$ADMIN_PORT:9090
 	else
-		dashboard_publish=$DASHBOARD_BIND:$DASHBOARD_PORT:3000
+		admin_publish=$(listen_addr "$ADMIN_BIND" "$ADMIN_PORT"):9090
 	fi
 	f=$TMP_DIR/docker-compose.override.yml
 	{
@@ -1163,12 +1332,7 @@ write_docker_files() {
 		if [ "$TLS" = on ]; then
 			printf '%s\n' "      - \"$HTTPS_PORT:443\"" "      - \"$HTTPS_PORT:443/udp\""
 		fi
-		printf '%s\n' "      - \"127.0.0.1:$API_PORT:9090\""
-		if [ "$DASHBOARD" = yes ]; then
-			printf '%s\n' "  dashboard:" \
-				"    ports:" \
-				"      - \"$dashboard_publish\""
-		fi
+		printf '%s\n' "      - \"$admin_publish\""
 	} >"$f"
 	put_file "$f" "$DIR/docker-compose.override.yml" 0644
 	ok "Published ports $DIR/docker-compose.override.yml"
@@ -1178,15 +1342,27 @@ write_docker_files() {
 		as_root docker network create dokploy-network >/dev/null
 		ok "Created the Docker network dokploy-network"
 	fi
+
+	f=$TMP_DIR/ayana-update
+	{
+		printf '%s\n' '#!/bin/sh' \
+			"# Updates Ayana: runs the installer again, which keeps your settings. Written by the" \
+			"# installer. Try:  ayana-update --check   (only says whether there is something newer)" \
+			"exec sh -c 'curl -fsSL \"\$0\" | sh -s -- \"\$@\"' $(shell_quote "$INSTALL_URL") \"\$@\""
+	} >"$f"
+	put_file "$f" /usr/local/bin/ayana-update 0755
+	ok "Update command: ayana-update"
 }
 
 install_docker() {
 	step "Checking Docker"
 	check_docker
-	check_resources
 	check_ports
 	if [ "$FROM_DATA_DIR" = new ]; then
 		warn "--data-dir only applies to the native mode; Docker keeps the data in the volume ayana_ayana-data."
+	fi
+	if [ "$FROM" = release ]; then
+		warn "--from release does not apply to Docker: the image is built from the source here."
 	fi
 	save_conf
 
@@ -1194,37 +1370,34 @@ install_docker() {
 	ensure_commands curl git
 
 	step "Getting the source"
+	CURRENT_VERSION=$(current_version)
+	check_resources
+	# Without a --version, the newest release when there is one (the image is built from its
+	# source), else the main branch.
+	if [ -z "$REF" ] && [ "$FROM" != source ]; then
+		SRC_REF=$(latest_tag || true)
+	fi
 	get_source
 
 	step "Writing the settings"
 	write_docker_files
 
-	step "Building and starting the containers"
+	step "Building and starting the container"
 	info "docker compose up --build (the first build takes several minutes) ..."
-	if [ "$DASHBOARD" = yes ]; then
-		up_ok=0
-		compose up -d --build && up_ok=1
-	else
-		up_ok=0
-		compose up -d --build ayana && up_ok=1
-		compose rm -s -f dashboard >/dev/null 2>&1 || true
-	fi
+	up_ok=0
+	# --remove-orphans takes away the separate dashboard container of an older install.
+	compose up -d --build --remove-orphans && up_ok=1
 	if [ "$up_ok" != 1 ]; then
 		die "docker compose could not build or start Ayana." "Its message is above. Logs:  sudo docker compose -p ayana logs"
 	fi
-	if ! wait_http "http://127.0.0.1:$API_PORT/v1/auth/status" 90; then
+	if ! wait_http "http://$(local_url_host "$ADMIN_BIND"):$ADMIN_PORT/v1/auth/status" 90; then
 		compose logs --tail 40 ayana >&2 || true
-		die "The engine did not come up (127.0.0.1:$API_PORT does not answer)." "Its log is above."
+		die "Ayana did not come up ($ADMIN_BIND:$ADMIN_PORT does not answer)." "Its log is above."
 	fi
-	ok "The engine is running (container ayana-ayana-1)"
-	if [ "$DASHBOARD" = yes ]; then
-		if ! wait_http "http://$(local_url_host "$DASHBOARD_BIND"):$DASHBOARD_PORT/login" 90; then
-			compose logs --tail 40 dashboard >&2 || true
-			die "The dashboard did not come up on port $DASHBOARD_PORT." "Its log is above."
-		fi
-		ok "The dashboard is running (container ayana-dashboard-1)"
-	fi
+	ok "Ayana is running (container ayana-ayana-1)"
 
+	LAST_VERSION=$NEW_VERSION
+	save_conf
 	summary
 }
 
@@ -1235,10 +1408,10 @@ install_docker() {
 summary() {
 	CURRENT_STEP=summary
 	host=$(url_host "$(server_address)")
-	if [ "$DASHBOARD_BIND" = 0.0.0.0 ] || [ "$DASHBOARD_BIND" = :: ]; then
-		dashboard_url=http://$host:$DASHBOARD_PORT
+	if [ "$ADMIN_BIND" = 0.0.0.0 ] || [ "$ADMIN_BIND" = :: ]; then
+		dashboard_url=http://$host:$ADMIN_PORT
 	else
-		dashboard_url=http://$(url_host "$DASHBOARD_BIND"):$DASHBOARD_PORT
+		dashboard_url=http://$(url_host "$ADMIN_BIND"):$ADMIN_PORT
 	fi
 	visitors=http://$host
 	if [ "$HTTP_PORT" != 80 ]; then visitors=$visitors:$HTTP_PORT; fi
@@ -1247,18 +1420,20 @@ summary() {
 		if [ "$HTTPS_PORT" != 443 ]; then visitors=$visitors:$HTTPS_PORT; fi
 	fi
 	setup_needed=0
-	if curl -fsS --max-time 5 "http://127.0.0.1:$API_PORT/v1/auth/status" 2>/dev/null | grep -q '"setup_needed":true'; then
+	if curl -fsS --max-time 5 "http://$(local_url_host "$ADMIN_BIND"):$ADMIN_PORT/v1/auth/status" 2>/dev/null | grep -q '"setup_needed":true'; then
 		setup_needed=1
 	fi
 	if [ "$WAS_RUNNING" = 1 ]; then done_word=updated; else done_word=installed; fi
+	if [ "$WAS_RUNNING" = 1 ] && [ "$HAVE_NEW" = 0 ] && [ "$MODE" = native ]; then done_word="up to date"; fi
 
 	printf '\n%sAyana is %s and running.%s\n\n' "$GREEN$BOLD" "$done_word" "$RESET"
-	if [ "$DASHBOARD" = yes ]; then
-		printf '  %-11s %s\n' Dashboard "$dashboard_url"
-	fi
+	printf '  %-11s %s\n' Dashboard "$dashboard_url"
 	printf '  %-11s %s\n' Visitors "$visitors"
-	printf '  %-11s %s\n' API "http://127.0.0.1:$API_PORT (this server only)"
-	printf '  %-11s %s\n' Version "$REF at $SHORT_COMMIT ($MODE mode)"
+	if [ "$WAS_RUNNING" = 1 ] && [ -n "${CURRENT_VERSION-}" ] && [ "$CURRENT_VERSION" != "${NEW_VERSION-$CURRENT_VERSION}" ]; then
+		printf '  %-11s %s (was %s)\n' Version "${NEW_VERSION:-$LAST_VERSION} ($MODE mode)" "$CURRENT_VERSION"
+	else
+		printf '  %-11s %s\n' Version "${NEW_VERSION:-$LAST_VERSION} ($MODE mode)"
+	fi
 	if [ "$MODE" = native ]; then
 		printf '  %-11s %s\n' Data "$DATA_DIR"
 		printf '  %-11s %s\n' Settings "$CONF_DIR/ayana.env (yours: $CONF_DIR/local.env)"
@@ -1266,20 +1441,31 @@ summary() {
 		printf '  %-11s %s\n' Data "Docker volume ayana_ayana-data"
 		printf '  %-11s %s\n' Settings "$DIR/docker.env (yours: $DIR/local.env)"
 	fi
+	if [ -n "${DB_COPY-}" ]; then
+		printf '  %-11s %s\n' "DB copy" "$DB_COPY"
+	fi
+	if [ "$MIGRATING" = 1 ]; then
+		printf '\n  %sThe dashboard and the API are one address now: %s.%s\n' "$BOLD" "$dashboard_url" "$RESET"
+		printf '  The separate dashboard service is gone. If something calls the old API address\n'
+		printf '  (127.0.0.1:%s), point it at the new one.\n' "${SAVED_API_PORT-9090}"
+	fi
+	if [ -n "$OLD_OPTION_NOTES" ]; then
+		printf '\n  Old options still work, but changed:%s\n' "$OLD_OPTION_NOTES"
+	fi
 
 	printf '\n%sNext steps%s\n' "$BOLD" "$RESET"
 	n=1
-	if [ "$DASHBOARD" = yes ] && [ "$setup_needed" = 1 ]; then
+	if [ "$setup_needed" = 1 ]; then
 		printf '  %s. Open %s and create the first account.\n' "$n" "$dashboard_url"
 		printf '     Do it now: until then, whoever opens the dashboard first can create it.\n'
 		n=$((n + 1))
-	elif [ "$DASHBOARD" = yes ]; then
+	else
 		printf '  %s. Open %s and sign in.\n' "$n" "$dashboard_url"
 		n=$((n + 1))
 	fi
-	if [ "$DASHBOARD" = yes ] && { [ "$DASHBOARD_BIND" = 127.0.0.1 ] || [ "$DASHBOARD_BIND" = ::1 ]; }; then
-		printf '     From your own computer:  ssh -L %s:%s:%s you@%s\n' "$DASHBOARD_PORT" "$DASHBOARD_BIND" "$DASHBOARD_PORT" "$host"
-		printf '     then open http://127.0.0.1:%s\n' "$DASHBOARD_PORT"
+	if [ "$ADMIN_BIND" = 127.0.0.1 ] || [ "$ADMIN_BIND" = ::1 ]; then
+		printf '     From your own computer:  ssh -L %s:%s:%s you@%s\n' "$ADMIN_PORT" "$ADMIN_BIND" "$ADMIN_PORT" "$host"
+		printf '     then open http://127.0.0.1:%s\n' "$ADMIN_PORT"
 	fi
 	printf '  %s. Point your domains (DNS A/AAAA records) at %s and add them as sites.\n' "$n" "$host"
 	n=$((n + 1))
@@ -1290,7 +1476,7 @@ summary() {
 	fi
 	firewall_ports="$HTTP_PORT/tcp"
 	if [ "$TLS" = on ]; then firewall_ports="$firewall_ports $HTTPS_PORT/tcp $HTTPS_PORT/udp"; fi
-	if [ "$DASHBOARD" = yes ] && [ "$DASHBOARD_BIND" != 127.0.0.1 ]; then firewall_ports="$firewall_ports $DASHBOARD_PORT/tcp"; fi
+	if [ "$ADMIN_BIND" != 127.0.0.1 ]; then firewall_ports="$firewall_ports $ADMIN_PORT/tcp"; fi
 	if have_root ufw && as_root ufw status 2>/dev/null | grep -q '^Status: active'; then
 		printf '  %s. ufw is on; open the ports:\n' "$n"
 		for p in $firewall_ports; do printf '       sudo ufw allow %s\n' "$p"; done
@@ -1302,13 +1488,15 @@ summary() {
 
 	printf '\n%sUseful commands%s\n' "$BOLD" "$RESET"
 	if [ "$MODE" = native ]; then
-		printf '  %-11s %s\n' Status "sudo systemctl status ayana ayana-dashboard"
+		printf '  %-11s %s\n' Status "sudo systemctl status ayana"
 		printf '  %-11s %s\n' Logs "sudo journalctl -u ayana -f"
+		printf '  %-11s %s\n' Version "ayana version"
 	else
 		printf '  %-11s %s\n' Status "sudo docker ps --filter label=com.docker.compose.project=ayana"
 		printf '  %-11s %s\n' Logs "sudo docker logs -f ayana-ayana-1"
 	fi
-	printf '  %-11s %s\n' Update "curl -fsSL $INSTALL_URL | sh"
+	printf '  %-11s %s\n' "Is there new?" "sudo ayana-update --check"
+	printf '  %-11s %s\n' Update "sudo ayana-update"
 	printf '  %-11s %s\n' Uninstall "curl -fsSL $INSTALL_URL | sh -s -- --uninstall"
 	printf '\n'
 }
@@ -1335,7 +1523,7 @@ uninstall() {
 	fi
 
 	if [ "$MODE" = native ]; then
-		step "Stopping and removing the services"
+		step "Stopping and removing the service"
 		for unit in ayana-dashboard ayana; do
 			if as_root test -f "/etc/systemd/system/$unit.service"; then
 				as_root systemctl disable -q --now "$unit.service" 2>/dev/null || true
@@ -1344,8 +1532,8 @@ uninstall() {
 			fi
 		done
 		as_root systemctl daemon-reload 2>/dev/null || true
-		as_root rm -f /usr/local/bin/ayana /usr/local/bin/ayana-cli
-		ok "Removed /usr/local/bin/ayana and ayana-cli"
+		as_root rm -f /usr/local/bin/ayana /usr/local/bin/ayana-cli /usr/local/bin/ayana-update
+		ok "Removed /usr/local/bin/ayana, ayana-cli and ayana-update"
 	else
 		step "Stopping and removing the containers"
 		down_flags=''
@@ -1353,15 +1541,16 @@ uninstall() {
 		if have docker; then
 			# shellcheck disable=SC2086
 			if as_root test -f "$SRC/docker-compose.yml" && as_root test -f "$DIR/docker-compose.override.yml" && as_root test -f "$DIR/docker.env"; then
-				compose down $down_flags || warn "docker compose down failed; check with: sudo docker ps"
+				compose down --remove-orphans $down_flags || warn "docker compose down failed; check with: sudo docker ps"
 			else
-				as_root docker compose -p ayana down $down_flags || warn "docker compose down failed; check with: sudo docker ps"
+				as_root docker compose -p ayana down --remove-orphans $down_flags || warn "docker compose down failed; check with: sudo docker ps"
 			fi
 			as_root docker image rm ayana:latest ayana-dashboard:latest >/dev/null 2>&1 || true
 			ok "Removed the containers and images"
 		else
 			warn "Docker is not installed, so there are no containers to remove."
 		fi
+		as_root rm -f /usr/local/bin/ayana-update
 	fi
 
 	step "Removing files"
@@ -1413,6 +1602,7 @@ main() {
 	NODE_MIN=22.14.0
 	PNPM_FALLBACK=11.0.9
 	STEP_N=0 CURRENT_STEP=starting DIED=0 TMP_DIR='' IS_ROOT=0
+	NEW_VERSION='' CURRENT_VERSION='' HAVE_NEW=0 DB_COPY='' SRC_REF='' LAST_VERSION=''
 
 	setup_colors
 	trap on_exit EXIT
@@ -1430,6 +1620,14 @@ main() {
 	if [ "$ACTION" = uninstall ]; then
 		uninstall
 		exit 0
+	fi
+	if [ "$ACTION" = check ]; then
+		check_for_update
+		exit 0
+	fi
+	if [ "$ACTION" = update ] && [ "$INSTALLED_BEFORE" = 0 ]; then
+		die "Ayana is not installed here, so there is nothing to update." \
+			"Install it with:  curl -fsSL $INSTALL_URL | sh"
 	fi
 
 	if [ -n "${SAVED_MODE-}" ] && [ "$SAVED_MODE" != "$MODE" ]; then

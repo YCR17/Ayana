@@ -1,0 +1,612 @@
+@import "tailwindcss";
+
+/*
+  Ayana dashboard — one system.
+  Palette white-link-blue: white sheet, near-black ink, one blue for live traffic and
+  actions; green / amber / red only for state. Type: Mona Sans (width axis: wide for
+  figures and headings, normal for UI) + Martian Mono for hosts, IPs and ray IDs.
+  No boxes around content: structure comes from space and single hairlines.
+*/
+
+:root {
+  /* The two faces main.tsx loads (@fontsource-variable): Mona Sans and Martian Mono, both with the width axis. */
+  --font-mona: "Mona Sans Variable";
+  --font-martian: "Martian Mono Variable";
+
+  --bg: #ffffff;
+  --surface: #f5f5f3;
+  --surface-2: #ececea;
+  --ink: #111111;
+  --ink-2: #3a3a3a;
+  --muted: #6a6a6a;
+  --faint: #a3a3a0;
+  --line: #ebebe9;
+  --line-strong: #d6d6d3;
+
+  --accent: #1a4be0;
+  --accent-hover: #163fbd;
+  --accent-soft: #edf1fd;
+
+  --ok: #0d7a4c;
+  --ok-soft: #e7f4ed;
+  --warn: #a35f00;
+  --warn-soft: #fcf2e2;
+  --err: #c92a17;
+  --err-soft: #fcebe8;
+
+  --r-sm: 4px;
+  --r-md: 6px;
+  --r-lg: 8px;
+
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --m-in: 150ms;
+  --m-out: 120ms;
+  --m-press: 90ms;
+
+  --sidebar: 84px;
+  --topbar: 52px;
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-muted: var(--muted);
+  --color-faint: var(--faint);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-soft: var(--accent-soft);
+  --color-ok: var(--ok);
+  --color-ok-soft: var(--ok-soft);
+  --color-warn: var(--warn);
+  --color-warn-soft: var(--warn-soft);
+  --color-err: var(--err);
+  --color-err-soft: var(--err-soft);
+
+  --font-sans: var(--font-mona), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-martian), ui-monospace, monospace;
+
+  --radius-sm: var(--r-sm);
+  --radius-md: var(--r-md);
+  --radius-lg: var(--r-lg);
+
+  --text-label: 13px;
+  --text-label--line-height: 1.4;
+  --text-body: 14px;
+  --text-body--line-height: 1.55;
+  --text-h3: 15px;
+  --text-h3--line-height: 1.4;
+  --text-h1: clamp(24px, 1.2vw + 16px, 30px);
+  --text-h1--line-height: 1.1;
+  --text-stat: 40px;
+  --text-stat--line-height: 1;
+}
+
+/* Everything below sits in the components layer so Tailwind utilities can override it. */
+@layer components {
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+}
+
+/* The app's mount point adds no box of its own: the shell lays out against <body> as it always did. */
+#root {
+  display: contents;
+}
+
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3 {
+  font-weight: 500;
+  margin: 0;
+}
+
+/* Wide cut for headings and figures: the face's own character. */
+.display,
+h1 {
+  font-stretch: 118%;
+  font-weight: 500;
+  letter-spacing: -0.035em;
+}
+
+.figure {
+  font-stretch: 112%;
+  font-weight: 450;
+  letter-spacing: -0.04em;
+  font-variant-numeric: tabular-nums;
+}
+
+h2,
+h3 {
+  letter-spacing: -0.01em;
+}
+
+/* Section label: small, plain, sentence case. */
+.label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+::selection {
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+.font-mono,
+.mono {
+  font-stretch: 75%;
+  letter-spacing: -0.02em;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+}
+
+/* ---------- Buttons: one primary, one secondary, one quiet ---------- */
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: var(--r-sm);
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition:
+    background-color var(--m-out) var(--ease),
+    border-color var(--m-out) var(--ease),
+    color var(--m-out) var(--ease),
+    transform var(--m-out) var(--ease);
+}
+
+.btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.btn--sm {
+  height: 30px;
+  padding: 0 10px;
+  font-size: 13px;
+}
+
+.btn--primary {
+  background: var(--ink);
+  color: #fff;
+}
+
+.btn--accent {
+  background: var(--accent);
+  color: #fff;
+}
+
+.btn--secondary {
+  background: var(--bg);
+  color: var(--ink);
+  border-color: var(--line-strong);
+}
+
+.btn--quiet {
+  background: transparent;
+  color: var(--ink-2);
+}
+
+.btn--danger {
+  background: var(--bg);
+  color: var(--err);
+  border-color: color-mix(in srgb, var(--err) 35%, var(--line));
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .btn:not(:disabled):hover {
+    transform: translateY(-1px);
+    transition-duration: var(--m-in);
+  }
+  .btn--primary:not(:disabled):hover {
+    background: #2b2b2b;
+  }
+  .btn--accent:not(:disabled):hover {
+    background: var(--accent-hover);
+  }
+  .btn--secondary:not(:disabled):hover {
+    background: var(--surface);
+    border-color: #b9b9b5;
+  }
+  .btn--quiet:not(:disabled):hover {
+    background: var(--surface);
+    color: var(--ink);
+  }
+  .btn--danger:not(:disabled):hover {
+    background: var(--err-soft);
+  }
+}
+
+.btn:not(:disabled):active {
+  transform: translateY(1px) scale(0.985);
+  transition-duration: var(--m-press);
+}
+
+/* ---------- Links: underline draws on hover ---------- */
+
+.link {
+  color: inherit;
+  text-decoration: none;
+  background-image: linear-gradient(currentColor, currentColor);
+  background-size: 0% 1px;
+  background-position: 0 100%;
+  background-repeat: no-repeat;
+  transition: background-size var(--m-in) var(--ease);
+}
+
+.link:hover {
+  background-size: 100% 1px;
+}
+
+/* ---------- Sections: open, separated by one hairline ---------- */
+
+.panel {
+  min-width: 0;
+}
+
+.panel-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 0 12px;
+  border-bottom: 1px solid var(--line-strong);
+}
+
+.panel-head h2 {
+  font-size: 15px;
+}
+
+.card-link {
+  transition:
+    transform 120ms var(--ease),
+    border-color 120ms var(--ease);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .card-link:hover {
+    transform: translateY(-2px);
+    border-color: var(--line-strong);
+    transition-duration: 180ms;
+  }
+}
+
+/* ---------- Tables: open rows ---------- */
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+
+.table th {
+  text-align: left;
+  font-weight: 500;
+  font-size: 13px;
+  color: var(--muted);
+  padding: 12px 12px 10px;
+  border-bottom: 1px solid var(--line-strong);
+  white-space: nowrap;
+}
+
+.table th:first-child,
+.table td:first-child {
+  padding-left: 0;
+}
+
+.table th:last-child,
+.table td:last-child {
+  padding-right: 0;
+}
+
+.table td {
+  padding: 11px 12px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: middle;
+}
+
+.table tbody tr.row-link {
+  cursor: pointer;
+  transition: background-color var(--m-out) var(--ease);
+}
+
+.table tbody tr.row-link:hover {
+  background: var(--surface);
+}
+
+.table tbody tr[aria-selected="true"] {
+  background: var(--accent-soft);
+}
+
+/* ---------- Form fields ---------- */
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.field > label,
+.field-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+.input {
+  height: 36px;
+  width: 100%;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-sm);
+  background: var(--bg);
+  color: var(--ink);
+  font: inherit;
+  transition:
+    border-color 140ms var(--ease),
+    box-shadow 140ms var(--ease);
+}
+
+.input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+select.input {
+  appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%236a6a6a' stroke-width='2'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  padding-right: 30px;
+}
+
+input[type="range"].range {
+  width: 100%;
+  accent-color: var(--accent);
+}
+
+/* ---------- Segmented control: text with an underline, no box ---------- */
+
+.seg {
+  display: inline-flex;
+  gap: 16px;
+}
+
+.seg button {
+  position: relative;
+  height: 28px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+  transition: color var(--m-out) var(--ease);
+}
+
+.seg button::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 2px;
+  height: 1.5px;
+  background: var(--ink);
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 200ms var(--ease);
+}
+
+.seg button:hover {
+  color: var(--ink);
+}
+
+.seg button[aria-pressed="true"] {
+  color: var(--ink);
+}
+
+.seg button[aria-pressed="true"]::after {
+  transform: scaleX(1);
+}
+
+/* ---------- Code ---------- */
+
+/* Code reads as text set in mono, marked by one rule on the left — never a grey box. */
+.code {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-stretch: 75%;
+  font-size: 12.5px;
+  line-height: 1.75;
+  border-left: 2px solid var(--line-strong);
+  padding: 2px 0 2px 14px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--ink-2);
+}
+
+.code--ok {
+  border-left-color: var(--ok);
+}
+
+.code--err {
+  border-left-color: var(--err);
+}
+
+/* A soft, filled surface for one chart or figure: depth without outlines. */
+.tile {
+  background: var(--surface);
+  border-radius: 18px;
+  padding: 20px 22px;
+}
+
+/* Page frame shared by every list page. */
+.page {
+  width: 100%;
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 32px 20px 80px;
+}
+
+@media (min-width: 768px) {
+  .page {
+    padding: 48px 40px 96px;
+  }
+}
+
+/* Traffic particles running along a path: the only looping motion, always pausable. */
+@keyframes flow {
+  to {
+    stroke-dashoffset: -24;
+  }
+}
+
+/* Dash pattern comes from each path's own attribute and always totals 24, one keyframe step. */
+.edge-flow {
+  animation: flow 1s linear infinite;
+}
+
+.edge-flow--paused,
+.paused .edge-flow {
+  animation-play-state: paused;
+}
+
+/* Hover reveal: names and numbers appear on demand instead of being printed everywhere. */
+.tip {
+  position: relative;
+}
+
+.tip > .tip__body {
+  position: absolute;
+  z-index: 30;
+  left: 50%;
+  bottom: calc(100% + 8px);
+  transform: translate(-50%, 4px);
+  opacity: 0;
+  pointer-events: none;
+  white-space: nowrap;
+  background: var(--ink);
+  color: #fff;
+  font-size: 12.5px;
+  line-height: 1.4;
+  padding: 6px 9px;
+  border-radius: var(--r-sm);
+  transition:
+    opacity 120ms var(--ease),
+    transform 120ms var(--ease);
+}
+
+.tip:hover > .tip__body,
+.tip:focus-visible > .tip__body {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+/* Near an edge, open inward, so the tip stays on screen (and never widens the page). */
+.tip--start > .tip__body {
+  left: 0;
+  transform: translate(0, 4px);
+}
+.tip--end > .tip__body {
+  left: auto;
+  right: 0;
+  transform: translate(0, 4px);
+}
+.tip--start:hover > .tip__body,
+.tip--start:focus-visible > .tip__body,
+.tip--end:hover > .tip__body,
+.tip--end:focus-visible > .tip__body {
+  transform: translate(0, 0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+} /* @layer components */
+
+/* ---------- React Flow: unlayered, to win over @xyflow/react/dist/base.css ---------- */
+
+.react-flow {
+  --xy-background-color: var(--bg);
+  --xy-edge-stroke: #b8b8b4;
+  --xy-edge-stroke-selected: var(--accent);
+  --xy-handle-background-color: var(--bg);
+  --xy-handle-border-color: var(--line-strong);
+  --xy-connectionline-stroke: var(--accent);
+  --xy-controls-button-background-color: var(--bg);
+  --xy-controls-button-background-color-hover: var(--surface);
+  --xy-controls-button-border-color: var(--line);
+}
+
+.react-flow__handle {
+  width: 9px;
+  height: 9px;
+  border-width: 1.5px;
+}
+
+.react-flow__handle:hover,
+.react-flow__handle.connectingfrom,
+.react-flow__handle.valid {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.react-flow__controls {
+  box-shadow: none;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  overflow: hidden;
+}
+
+.react-flow__controls-button {
+  width: 30px;
+  height: 30px;
+}
+
+.react-flow__node.selected > .node-card {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}

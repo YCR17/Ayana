@@ -1,0 +1,75 @@
+# Pushing a tag such as v1.2.3 builds Ayana (the dashboard goes inside the binary) for each
+# system, with a checksum file, and publishes it as a GitHub release. install.sh downloads
+# these files, so `curl ... install.sh | sh` installs and updates without compiling anything.
+#
+#   git tag v1.2.3 && git push origin v1.2.3
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build the dashboard
+        run: |
+          pnpm install --frozen-lockfile --filter 'dashboard...'
+          pnpm --filter dashboard build
+
+      - name: Test
+        run: |
+          go vet ./...
+          go test ./internal/... ./pkg/...
+          node --test "tests/dashboard/*.test.mts"
+
+      - name: Build every system
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          set -eu
+          mkdir -p dist
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
+            os=${target%/*}
+            arch=${target#*/}
+            ext=''
+            if [ "$os" = windows ]; then ext=.exe; fi
+            stage=$(mktemp -d)
+            CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -buildvcs=false \
+              -ldflags="-s -w -X main.version=$VERSION" -o "$stage/ayana$ext" ./cmd/ayana
+            CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -buildvcs=false \
+              -ldflags="-s -w" -o "$stage/ayana-cli$ext" ./cmd/ayana-cli
+            if [ "$os" = windows ]; then
+              (cd "$stage" && zip -q "$GITHUB_WORKSPACE/dist/ayana_${os}_${arch}.zip" "ayana$ext" "ayana-cli$ext")
+            else
+              tar -C "$stage" -czf "dist/ayana_${os}_${arch}.tar.gz" ayana ayana-cli
+            fi
+          done
+          (cd dist && sha256sum ayana_* > SHA256SUMS && cat SHA256SUMS)
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          flags=''
+          case "$GITHUB_REF_NAME" in *-*) flags=--prerelease ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes $flags

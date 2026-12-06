@@ -6,7 +6,7 @@
 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-1f2328)](LICENSE)
 ![Go 1.26](https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white)
-![Next.js 16](https://img.shields.io/badge/Next.js-16-000000?logo=nextdotjs&logoColor=white)
+![Vite 7](https://img.shields.io/badge/Vite-7-646CFF?logo=vite&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-compose-2496ED?logo=docker&logoColor=white)
 
 <img src="docs/images/topology.jpg" alt="The Topology map: visitors on the left, sites in the middle, services on the right, live traffic on every cable" width="900">
@@ -97,10 +97,12 @@ The folder layout is in [`docs/STRUCTURE.md`](docs/STRUCTURE.md).
 curl -fsSL https://raw.githubusercontent.com/YCR17/Ayana/main/install.sh | sh
 ```
 
-On a 64-bit server (amd64 or arm64) with systemd, this builds Ayana from source and runs the
-engine and the dashboard as services under their own `ayana` user, with the data in
-`/var/lib/ayana`. At the end it prints the dashboard's address: open it and create the first
-account. Options go after `sh -s --`:
+On a 64-bit server (amd64 or arm64) with systemd, this downloads the newest release (checked
+against its SHA-256 sum; while there is no release yet it builds Ayana from source instead) and
+runs it as a service under its own `ayana` user, with the data in `/var/lib/ayana`. Ayana is one
+program: the proxy, the firewall, HTTPS, the API and the dashboard, which is on port 9090. At the
+end the installer prints the dashboard's address: open it and create the first account. Options
+go after `sh -s --`:
 
 ```bash
 # HTTPS with automatic certificates (ports 80 and 443 must reach this server)
@@ -109,27 +111,47 @@ curl -fsSL https://raw.githubusercontent.com/YCR17/Ayana/main/install.sh | sh -s
 curl -fsSL https://raw.githubusercontent.com/YCR17/Ayana/main/install.sh | sh -s -- --mode docker
 ```
 
-Run it again to update; it keeps your settings. `--uninstall` removes Ayana and keeps the data,
-and `--help` lists every option (branch, folders, ports, the dashboard, and more).
+**Updating.** The installer leaves a command behind:
+
+```bash
+sudo ayana-update --check    # says whether a newer version exists, changes nothing
+sudo ayana-update            # updates, keeping your settings
+```
+
+An update copies the database first (the three newest copies stay in `/var/lib/ayana/backups`)
+and puts the previous version back if the new one does not start. Running the installer's
+`curl … | sh` again does the same. `--version v1.2.3` picks a release, `--uninstall` removes
+Ayana and keeps the data, and `--help` lists every option (ports, folders, where it comes from,
+and more). `ayana version` shows what is installed.
+
+An install from before the dashboard moved into the program keeps its dashboard address; the
+installer removes the old separate dashboard service on the way.
 
 ## Quick start
 
 You need Go 1.26+, Node.js 22+ and pnpm.
 
 ```bash
-# The engine: a demo with two sample backends and sample sites
-# (add -demo-traffic for a steady stream of made-up requests that fills the charts)
-go build -o bin/ayana ./cmd/ayana
-./bin/ayana -demo
-
-# The dashboard, in another terminal
-cp apps/dashboard/.env.example apps/dashboard/.env.local
+# Build the dashboard (into internal/webui/dist) and the engine, which carries it inside
 pnpm install
-pnpm dev                       # http://localhost:3000
+pnpm build
+go build -o bin/ayana ./cmd/ayana
+
+# A demo with two sample backends and sample sites
+# (add -demo-traffic for a steady stream of made-up requests that fills the charts)
+./bin/ayana -demo              # the dashboard and API: http://127.0.0.1:9090
 ```
 
 The first time you open the dashboard it asks you to create an account. After that, every API
-call needs a signed-in user or a personal API token.
+call needs a signed-in user or a personal API token. Without `pnpm build`, `go build` still
+works; the program then has the API but no dashboard.
+
+To work on the dashboard with hot reload, run it next to the engine:
+
+```bash
+cp apps/dashboard/.env.example apps/dashboard/.env.local   # VITE_API_URL points at the engine
+pnpm dev                                                    # http://localhost:3000
+```
 
 Try the demo sites:
 
@@ -138,7 +160,7 @@ curl -H "Host: app.localhost" http://127.0.0.1:8080/api/products
 curl -H "Host: app.localhost" -H "X-Dev-Route: budi" http://127.0.0.1:8080/
 ```
 
-Leave `NEXT_PUBLIC_API_URL` empty in `.env.local` to run the dashboard on built-in sample data,
+Leave `VITE_API_URL` empty in `.env.local` to run the dashboard on built-in sample data,
 with no engine at all.
 
 ## Running on Docker
@@ -154,39 +176,40 @@ flowchart LR
     U([Visitors and you]) -->|HTTPS| P[Traefik · cloudflared<br/>or another proxy]
     U -.->|or straight in: HTTPS by Ayana,<br/>or plain HTTP, once ports are published| A
     subgraph net [dokploy-network]
-      P -->|HTTP: your sites| A[ayana:80<br/>engine]
-      P -->|HTTP: the dashboard's domain| D[ayana-dashboard:3000<br/>dashboard]
-      D -->|/edge-api to port 9090| A
+      P -->|HTTP: your sites| A[ayana:80<br/>visitors]
+      P -->|HTTP: the dashboard's domain| D[ayana:9090<br/>dashboard and API]
       A --> S[(your services<br/>by container name)]
     end
 ```
 
-Two containers, `ayana` (the engine) and `dashboard`, on the existing `dokploy-network`. The
-compose file is set up for the common case on a Dokploy server, a proxy in front, so nothing is
-published on the host: Dokploy's Traefik or cloudflared reach the containers by name. Ayana can
-just as well take visitors itself (see the end of this section). The database, certificates and
-the local CA live in the `ayana-data` volume.
+One container, `ayana`, on the existing `dokploy-network`: the engine and the dashboard are one
+program. The compose file is set up for the common case on a Dokploy server, a proxy in front,
+so nothing is published on the host: Dokploy's Traefik or cloudflared reach the container by
+name. Ayana can just as well take visitors itself (see the end of this section). The database,
+certificates and the local CA live in the `ayana-data` volume.
 
 | Inside dokploy-network | What | Give it a domain like |
 | :--- | :--- | :--- |
 | `ayana:80` | Visitors, for every site you add | `shop.example.com`, … |
-| `ayana-dashboard:3000` | The dashboard | `ayana.example.com` |
+| `ayana:9090` | The dashboard and its API | `ayana.example.com` |
 
-The API (`ayana:9090`) needs no domain: browsers call `/edge-api` on the dashboard, and the
-dashboard passes those calls, live updates included, to the engine. So only the dashboard faces
-the internet, and there is no CORS to set up. Then set in `.env`:
+The dashboard and the API share one address, so there is no CORS to set up. Give the proxy
+WebSocket support on that domain (Traefik does by default): the live views use it. Then set in
+`.env`:
 
 - `AYANA_TRUSTED_PROXIES`: the subnet of `dokploy-network` (`docker network inspect
-  dokploy-network`), so real visitor IPs from Traefik, Cloudflare and the dashboard are believed.
+  dokploy-network`), so real visitor IPs from Traefik and Cloudflare are believed.
 - `AYANA_PUBLIC_IP`: the server's public address, for the DNS records the dashboard shows.
 
-Open the dashboard and create the first account; if it can't reach the engine, the sign-in page
+Open the dashboard and create the first account; if the sign-in page can't reach the engine, it
 says so and why. `AYANA_HTTPS` stays empty, because the proxy in front does HTTPS.
 
-Other containers reach Ayana as `ayana` and the dashboard as `ayana-dashboard` (`AYANA_ALIAS`,
-`DASHBOARD_ALIAS`).
+Other containers reach Ayana as `ayana` (`AYANA_ALIAS`). **Coming from the two-container setup
+(`ayana` and `ayana-dashboard`)?** Point the dashboard's domain at `ayana:9090` instead of
+`ayana-dashboard:3000`, rebuild, and delete the old `ayana-dashboard` container; your data stays
+in the volume.
 
-**No proxy in front?** Uncomment the `ports` blocks in `docker-compose.yml` so the host's ports
+**No proxy in front?** Uncomment the `ports` block in `docker-compose.yml` so the host's ports
 80 and 443 lead to Ayana, then either set `AYANA_HTTPS=:443` and `AYANA_ACME_EMAIL` for HTTPS with
 automatic certificates, or leave `AYANA_HTTPS` empty for plain HTTP. To reach services on the
 Docker host itself, uncomment `extra_hosts` and use `http://host.docker.internal:PORT`.
@@ -203,10 +226,10 @@ Docker host itself, uncomment `extra_hosts` and use `http://host.docker.internal
 | `-https` | empty | Where visitors connect over HTTPS and HTTP/3, e.g. `:443`. Empty means plain HTTP only |
 | `-acme-email` | empty | Email for the Let's Encrypt / ZeroSSL account; also turns on ZeroSSL as a second CA |
 | `-data` | `ayana-data` next to `-db` | Certificates, ACME accounts and the local CA. Keep it private |
-| `-admin` | `127.0.0.1:9090` | The dashboard API. Keep it private |
+| `-admin` | `127.0.0.1:9090` | The dashboard and its API. Keep it private, or put HTTPS in front |
 | `-db` | `ayana.db` | SQLite database (WAL) |
 | `-buffer` | `10000` | Requests kept in memory for the Requests view |
-| `-origins` | `http://localhost:3000,http://127.0.0.1:3000` | Dashboard origins allowed to call the API directly |
+| `-origins` | `http://localhost:3000,http://127.0.0.1:3000` | Other addresses allowed to call the API from a browser (the dashboard from `pnpm dev`; the built-in one needs nothing) |
 | `-trusted-proxies` | `127.0.0.0/8,::1` | Proxies whose `X-Forwarded-*` and `CF-*` headers are believed |
 | `-geoip-country` | empty | A [DB-IP Lite](https://db-ip.com/db/lite.php) country CSV (`.csv` or `.csv.gz`) for the country filter |
 | `-geoip-asn` | empty | A DB-IP Lite ASN CSV for blocking networks such as data centres |
@@ -291,6 +314,15 @@ pnpm --filter dashboard lint                  # dashboard lint
 cd apps/dashboard && npx tsc --noEmit         # dashboard types
 ```
 
+**Releases.** Pushing a tag builds and publishes them
+([`.github/workflows/release.yml`](.github/workflows/release.yml)): the dashboard is built into
+the binary for Linux, macOS and Windows, with a `SHA256SUMS` file, and `install.sh` downloads
+those.
+
+```bash
+git tag v1.2.3 && git push origin v1.2.3
+```
+
 Tests live in `tests/`: `tests/e2e` (the engine from the outside, with real traffic) and
 `tests/dashboard` (the map's logic). Unit tests that need a package's insides stay beside it, as
 Go requires.
@@ -320,6 +352,15 @@ map shows, and the values the API must refuse.
 Working today: everything above. Settings show what the running edge uses; the start-up options
 change it. Not built yet: cluster mode (PostgreSQL, Redis and ClickHouse), Docker service
 discovery (its screens exist but are hidden), alert delivery, and preview URLs.
+
+**Dashboard migrated from Next.js to Vite.** The dashboard is now a Vite single-page app (React
+Router) instead of a Next.js app. The screens and URLs are the same. It builds to plain static
+files, which the engine carries inside its binary: there is no separate dashboard server any
+more, and the dashboard and the API share one address (port 9090 by default). If you run the
+dashboard from source, its environment variables are now `VITE_API_URL` and `VITE_API_TOKEN`
+(they were `NEXT_PUBLIC_API_URL` and `NEXT_PUBLIC_API_TOKEN`). The installer and the Docker
+setup were changed to match; see [Install on Linux](#install-on-linux) and
+[Running on Docker](#running-on-docker) for moving an existing install.
 
 ## Contributing
 

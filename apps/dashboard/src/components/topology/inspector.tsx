@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import { Link } from "@/lib/nav";
 import { ArrowLeft, Trash2, X } from "lucide-react";
 import { cn } from "@/lib/format";
 import { healthTone, toneText } from "@/components/ui/badge";

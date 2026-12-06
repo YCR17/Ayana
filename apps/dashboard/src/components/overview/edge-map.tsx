@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter } from "@/lib/nav";
 import type { Domain } from "@/lib/types";
 import { fmtInt, fmtPct, fmtRps } from "@/lib/format";
 import { MotionToggle } from "@/components/ui/motion-toggle";

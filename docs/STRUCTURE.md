@@ -23,6 +23,7 @@ Ayana/
 │   ├── controlplane/
 │   │   ├── api/               REST + WebSocket API for the dashboard, sign-in, users, replay
 │   │   └── validate/          Checks a site or service before it is stored
+│   ├── webui/                 The built dashboard (dist/), carried inside the binary with go:embed
 │   ├── store/                 SQLite (WAL): sites, services, history, edge timeline, users
 │   │   └── migrations/        Numbered SQL migrations
 │   ├── telemetry/             Ring buffer of requests, per-site and per-cable stats, WAF events
@@ -31,10 +32,12 @@ Ayana/
 │
 ├── pkg/config/                The configuration types, shared by every package
 │
-├── apps/dashboard/            Next.js + React Flow control plane UI
+├── apps/dashboard/            Vite + React Router + React Flow control plane UI (pnpm build
+│                              writes it to internal/webui/dist)
 │   └── src/
-│       ├── app/               Pages: overview, topology, sites/[id], services, tunnels,
-│       │                      settings/*, profile, login
+│       ├── routes.tsx         Every URL and the page it opens
+│       ├── pages/             Pages: overview, topology, sites, site (one site's tabs), services,
+│       │                      tunnels, settings/*, profile, login
 │       ├── components/
 │       │   ├── edge-topology/ The Topology map: model, nodes, popups, timeline
 │       │   ├── topology/      Check forms and the per-site route editor
@@ -49,7 +52,9 @@ Ayana/
 │
 ├── api/openapi.yaml           The API, endpoint by endpoint
 ├── configs/                   An example site configuration
-├── deploy/docker/             Dockerfiles for the engine and the dashboard
-├── docker-compose.yml         Both, on Docker; settings in .env (.env.example lists them)
+├── deploy/docker/             The Dockerfile: builds the dashboard, then the engine with it inside
+├── docker-compose.yml         Ayana on Docker; settings in .env (.env.example lists them)
+├── install.sh                 Linux installer: install, update (--check), remove
+├── .github/workflows/         release.yml: builds and publishes a release when a tag is pushed
 └── docs/                      This file
 ```

@@ -1,8 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { Link, useSearchParams } from "@/lib/nav";
 import { Background, BackgroundVariant, MiniMap, ReactFlow, ReactFlowProvider, useNodesInitialized, useReactFlow, type Connection, type Edge, type NodeChange } from "@xyflow/react";
 import {
   ArrowUpRight,
@@ -19,7 +18,6 @@ import {
   Group,
   History,
   Laptop,
-  LayoutGrid,
   Lock,
   Map as MapIcon,
   Maximize,
@@ -39,6 +37,7 @@ import {
   TriangleAlert,
   Undo2,
   Unplug,
+  WandSparkles,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -254,7 +253,7 @@ function useLiveEdgeStats(siteIds: string[], on: boolean): EdgeStatsMap {
 function Inner() {
   const { state: edgeState, loaded } = useEdgeState();
   const params = useSearchParams();
-  const { fitView, getNode, getNodes, getEdges, getViewport, screenToFlowPosition } = useReactFlow<TopoNode, TopoEdge>();
+  const { fitView, getNode, getNodes, getViewport, screenToFlowPosition } = useReactFlow<TopoNode, TopoEdge>();
   const live = useTopoMotion((s) => s.live);
   const toggleLive = useTopoMotion((s) => s.toggle);
 
@@ -828,10 +827,16 @@ function Inner() {
 
   const exportMap = async (kind: "svg" | "png") => {
     setExportOpen(false);
-    const svg = mapSvg(getNodes(), getEdges());
-    const name = `ayana-topology-${new Date().toISOString().slice(0, 10)}`;
-    if (kind === "svg") downloadSvg(svg, `${name}.svg`);
-    else await downloadPng(svg, `${name}.png`).catch((e: Error) => flash(e.message));
+    const viewport = canvas.current?.querySelector<HTMLElement>(".react-flow__viewport");
+    if (!viewport) return;
+    try {
+      const svg = await mapSvg(viewport, getNodes());
+      const name = `ayana-topology-${new Date().toISOString().slice(0, 10)}`;
+      if (kind === "svg") downloadSvg(svg, `${name}.svg`);
+      else await downloadPng(svg, `${name}.png`);
+    } catch (e) {
+      flash((e as Error).message);
+    }
   };
 
   const link = (siteId: string, key: string) => {
@@ -2211,8 +2216,8 @@ function Inner() {
           <button type="button" className={cn("btn size-9 px-0 max-sm:hidden", miniMap ? "btn--secondary" : "btn--quiet")} title="Mini-map" aria-label="Mini-map" aria-pressed={miniMap} onClick={() => setMiniMap((v) => !v)}>
             <MapIcon size={15} />
           </button>
-          <button type="button" className="btn btn--quiet size-9 px-0" title="Tidy the layout" aria-label="Tidy the layout" onClick={() => (remember(), setPositions({}), (fitted.current = ""))}>
-            <LayoutGrid size={15} />
+          <button type="button" className="btn btn--quiet size-9 px-0" title="Tidy up: arrange everything automatically" aria-label="Tidy up the map" onClick={() => (remember(), setPositions({}), (fitted.current = ""))}>
+            <WandSparkles size={15} />
           </button>
           <button type="button" className="btn btn--quiet size-9 px-0" title="Fit to screen" aria-label="Fit to screen" onClick={() => fitView({ padding: 0.15, maxZoom: 1, duration: 300 })}>
             <Maximize2 size={15} />
@@ -2413,7 +2418,7 @@ function Inner() {
             }}
             onCheck={(siteId, slot) => useTopoActions.getState().openCheck(siteId, slot)}
             onFit={() => fitView({ padding: 0.15, maxZoom: 1, duration: 300 })}
-            onTidy={() => (setPositions({}), (fitted.current = ""))}
+            onTidy={() => (remember(), setPositions({}), (fitted.current = ""))}
             onFullscreen={toggleFull}
             full={full}
           />
@@ -3014,7 +3019,7 @@ function ContextMenu({
           <MenuItem icon={Server} label="Add a service" href="/services/new" />
           <div className="my-1.5 h-px bg-line" />
           <MenuItem icon={Maximize2} label="Fit to screen" onClick={run(onFit)} />
-          <MenuItem icon={LayoutGrid} label="Tidy the layout" onClick={run(onTidy)} />
+          <MenuItem icon={WandSparkles} label="Tidy up the map" onClick={run(onTidy)} />
           <MenuItem icon={full ? Minimize : Maximize} label={full ? "Leave fullscreen" : "Fullscreen"} onClick={run(onFullscreen)} />
         </>
       )}

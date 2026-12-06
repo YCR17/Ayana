@@ -33,7 +33,7 @@ export type SystemInfo = {
   limits: { connect_s: number; first_byte_s: number; idle_s: number; shutdown_s: number; tunnel_request_s: number };
 };
 
-/** Shown only when the dashboard runs without an engine (NEXT_PUBLIC_API_URL unset). */
+/** Shown only when the dashboard runs without an engine (VITE_API_URL unset). */
 export const sampleSystem: SystemInfo = {
   version: "sample",
   commit: "",

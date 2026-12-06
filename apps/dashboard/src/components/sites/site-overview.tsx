@@ -1,7 +1,7 @@
 "use client";
 
 import { useContext, useEffect, useMemo, useState } from "react";
-import Link from "next/link";
+import { Link } from "@/lib/nav";
 import { ArrowRight, Check, Cloud, Database, EyeOff, Gauge, Globe, KeyRound, Lock, Network, Server, ShieldCheck, Users, Waypoints, type LucideIcon } from "lucide-react";
 import type { Domain, PipelineSlotId } from "@/lib/types";
 import { api, apiEnabled, type ApiError } from "@/lib/api";

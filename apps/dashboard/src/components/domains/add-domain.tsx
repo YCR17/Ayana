@@ -1,4 +1,4 @@
-import Link from "next/link";
+import { Link } from "@/lib/nav";
 import { Plus } from "lucide-react";
 
 export function AddDomainButton() {

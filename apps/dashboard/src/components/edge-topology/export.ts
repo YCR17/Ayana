@@ -1,16 +1,19 @@
-import type { TopoEdge, TopoNode } from "./model";
-import { SITE_W, stepLabel } from "./model";
+import type { TopoNode } from "./model";
+import { SITE_W } from "./model";
 
 /*
-  The map as a picture, drawn from what is on it (no screenshot library): an SVG of every
-  site, step, destination, group, note and cable, and a PNG made from that SVG.
+  The map as a picture. It is a copy of what the map draws on screen (every site, step,
+  destination, group, note and cable, with the computed colours, sizes and icons), wrapped in an
+  SVG that carries the two fonts, and a PNG made from that SVG. Because it is the map itself that
+  is copied, a change to how the map looks changes the picture too; nothing here draws a box.
 */
 
-const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-const SITE_CABLE_Y = 68; // views.tsx: where a site's cables meet its card
+const PAD = 60;
+const FONTS = ["Mona Sans Variable", "Martian Mono Variable"];
 
 type Box = { x: number; y: number; w: number; h: number };
 
+/** Where a node sits on the map, in map coordinates (what React Flow measured, else a guess). */
 function boxOf(n: TopoNode): Box {
   const w = n.measured?.width ?? (n.type === "site" ? SITE_W : n.type === "target" ? 236 : n.type === "visitors" ? 80 : n.type === "note" ? 220 : 170);
   const h = n.measured?.height ?? (n.type === "site" ? 118 : n.type === "target" ? 50 : n.type === "visitors" ? 100 : n.type === "note" ? 90 : 34);
@@ -19,107 +22,149 @@ function boxOf(n: TopoNode): Box {
   return { x: n.position.x, y: n.position.y, w: sw, h: sh };
 }
 
-export function mapSvg(nodes: TopoNode[], edges: TopoEdge[]): string {
-  const shown = nodes.filter((n) => n.type !== "popup" && !n.hidden);
-  if (!shown.length) return `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200"></svg>`;
-  const boxes = new Map(shown.map((n) => [n.id, boxOf(n)]));
-  const xs = [...boxes.values()];
-  const pad = 40;
-  const minX = Math.min(...xs.map((b) => b.x)) - pad;
-  const minY = Math.min(...xs.map((b) => b.y)) - pad;
-  const W = Math.max(...xs.map((b) => b.x + b.w)) + pad - minX;
-  const H = Math.max(...xs.map((b) => b.y + b.h)) + pad - minY;
-  const out: string[] = [];
-  out.push(
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${Math.round(W)}" height="${Math.round(H)}" viewBox="${minX} ${minY} ${W} ${H}" font-family="Mona Sans, Segoe UI, Helvetica, Arial, sans-serif">`,
-    `<rect x="${minX}" y="${minY}" width="${W}" height="${H}" fill="#ffffff"/>`,
-  );
+/* ---- Styles: what the browser worked out for each element, copied onto its clone ------------- */
 
-  // Frames first, behind everything.
-  for (const n of shown.filter((x) => x.type === "frame")) {
-    const b = boxes.get(n.id)!;
-    out.push(
-      `<rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="24" fill="#f4f4f2" fill-opacity="0.5" stroke="${n.data.groupId ? "#2f5bea" : "#c9c9c4"}" stroke-opacity="${n.data.groupId ? 0.4 : 1}" stroke-dasharray="5 5"/>`,
-      `<text x="${b.x + 20}" y="${b.y + 4}" font-size="12" font-weight="600" fill="${n.data.groupId ? "#2f5bea" : "#55554f"}">${esc(n.data.label ?? "")}</text>`,
-    );
-  }
+/*
+  Every property is copied as the browser computed it, with no guess about what is "the default":
+  the page resets a lot (Tailwind gives every element a solid border of width 0, headings the size
+  of their parent), and the copy has no such reset. Elements that end up with the same set share
+  one class, so the file stays small.
+*/
+const PROPS = [
+  "display", "position", "top", "left", "right", "bottom", "width", "height", "min-width", "min-height", "max-width", "max-height", "box-sizing",
+  "margin-top", "margin-right", "margin-bottom", "margin-left",
+  "padding-top", "padding-right", "padding-bottom", "padding-left",
+  "border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
+  "border-top-style", "border-right-style", "border-bottom-style", "border-left-style",
+  "border-top-color", "border-right-color", "border-bottom-color", "border-left-color",
+  "border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius",
+  "background-color", "background-image", "background-size", "background-position", "background-repeat",
+  "opacity", "box-shadow", "transform", "transform-origin", "z-index", "overflow-x", "overflow-y", "filter", "backdrop-filter", "clip-path", "mix-blend-mode", "appearance",
+  "flex-direction", "flex-wrap", "flex-grow", "flex-shrink", "flex-basis", "align-items", "align-self", "align-content", "justify-content", "justify-items", "justify-self",
+  "row-gap", "column-gap", "order", "grid-template-columns", "grid-template-rows", "grid-auto-flow", "grid-column-start", "grid-column-end", "grid-row-start", "grid-row-end",
+  "color", "font-family", "font-size", "font-weight", "font-stretch", "font-style", "font-variation-settings", "font-feature-settings", "line-height", "letter-spacing",
+  "text-align", "text-transform", "text-indent", "text-overflow", "text-decoration-line", "white-space", "word-break", "overflow-wrap", "vertical-align", "visibility",
+  "-webkit-line-clamp", "-webkit-box-orient",
+  "fill", "fill-opacity", "fill-rule", "stroke", "stroke-width", "stroke-opacity", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit", "stroke-dasharray", "stroke-dashoffset",
+];
 
-  // Cables: from the right side of one box to the left side of the next, as on screen.
-  for (const e of edges) {
-    const s = boxes.get(e.source);
-    const t = boxes.get(e.target);
-    if (!s || !t) continue;
-    const srcNode = shown.find((n) => n.id === e.source);
-    const dstNode = shown.find((n) => n.id === e.target);
-    const sx = s.x + s.w;
-    const sy = srcNode?.type === "site" ? s.y + SITE_CABLE_Y : srcNode?.type === "visitors" ? s.y + 28 : s.y + s.h / 2;
-    const tx = t.x;
-    const ty = dstNode?.type === "site" ? t.y + SITE_CABLE_Y : t.y + t.h / 2;
-    const dx = Math.max(40, Math.abs(tx - sx) / 2);
-    const d = e.data;
-    const stroke = d?.trail || d?.hot ? "#2f5bea" : d?.status === "down" ? "#d23a2f" : d?.status === "degraded" ? "#d9902f" : d?.idle ? "#dcdcd8" : "#9c9c96";
-    const width = d?.idle ? 1.5 : 1.5 + Math.min(4, Math.sqrt(d?.rps ?? 0) / 5);
-    const dash = d?.shadow || d?.status === "down" || d?.status === "offline" ? ` stroke-dasharray="4 5"` : "";
-    out.push(`<path d="M${sx},${sy} C${sx + dx},${sy} ${tx - dx},${ty} ${tx},${ty}" fill="none" stroke="${stroke}" stroke-width="${width}"${dash} opacity="${d?.dim ? 0.15 : 1}"/>`);
-    if (d?.label && !d.dim) {
-      const mx = (sx + tx) / 2;
-      const my = (sy + ty) / 2;
-      out.push(`<rect x="${mx - d.label.length * 3.2 - 5}" y="${my - 9}" width="${d.label.length * 6.4 + 10}" height="18" rx="9" fill="#ffffff"/>`, `<text x="${mx}" y="${my + 4}" font-size="11" text-anchor="middle" fill="#3a3a36">${esc(d.label)}</text>`);
-    }
-  }
+/** Dropped from the copy: handles and selection boxes (tools, not part of the map), and the popup. */
+const SKIP = ".react-flow__handle, .react-flow__nodesselection, .react-flow__selection, .react-flow__edge-interaction, .react-flow__resize-control, .react-flow__node[data-id='popup']";
 
-  // Boxes.
-  for (const n of shown) {
-    const b = boxes.get(n.id)!;
-    const o = n.data.dim ? ` opacity="0.25"` : "";
-    if (n.type === "site") {
-      const s = n.data.site!;
-      out.push(
-        `<g${o}><rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="16" fill="#ffffff" stroke="#d8d8d3"/>`,
-        `<rect x="${b.x + 14}" y="${b.y + 12}" width="32" height="32" rx="8" fill="#141414"/>`,
-        `<text x="${b.x + 56}" y="${b.y + 26}" font-size="14" font-weight="600" fill="#141414">${esc(s.host)}</text>`,
-        `<text x="${b.x + 56}" y="${b.y + 41}" font-size="11.5" fill="#76766f">${esc(s.access ?? "direct")}</text>`,
-        `<line x1="${b.x}" y1="${b.y + SITE_CABLE_Y}" x2="${b.x + b.w}" y2="${b.y + SITE_CABLE_Y}" stroke="#c9c9c4" stroke-width="2"/>`,
-      );
-      const keys = ["tls", "rate_limit", "geo_ip", "waf", "auth", "cache", "sanitizer"] as const;
-      keys.forEach((k, i) => {
-        const on = k === "tls" ? s.cert?.mode !== "none" : !!s.pipeline?.[k]?.enabled;
-        const cx = b.x + 26 + i * ((b.w - 52) / (keys.length - 1));
-        out.push(on ? `<circle cx="${cx}" cy="${b.y + SITE_CABLE_Y}" r="11" fill="#141414"/>` : `<circle cx="${cx}" cy="${b.y + SITE_CABLE_Y}" r="10" fill="#ffffff" stroke="#c9c9c4" stroke-dasharray="3 2"/>`);
-      });
-      out.push(`<text x="${b.x + 14}" y="${b.y + b.h - 12}" font-size="12" fill="#3a3a36">${(s.stats?.rps ?? 0).toFixed(1)}/s · ${(s.stats?.error_pct ?? 0).toFixed(1)}% errors</text></g>`);
-    } else if (n.type === "target") {
-      const t = n.data.target!;
-      const down = t.health === "down";
-      out.push(
-        `<g${o}><rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="${b.h / 2}" fill="#ffffff" stroke="${down ? "#d23a2f" : "#d8d8d3"}"/>`,
-        `<circle cx="${b.x + 24}" cy="${b.y + b.h / 2}" r="18" fill="${down ? "#d23a2f" : t.kind === "service" ? "#141414" : "#f0f0ee"}"/>`,
-        `<text x="${b.x + 52}" y="${b.y + b.h / 2 - 2}" font-size="13.5" font-weight="600" fill="${down ? "#d23a2f" : "#141414"}">${esc(t.label)}</text>`,
-        `<text x="${b.x + 52}" y="${b.y + b.h / 2 + 13}" font-size="11.5" fill="#76766f">${esc(t.sub)}</text></g>`,
-      );
-    } else if (n.type === "inner") {
-      out.push(
-        `<g${o}><rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="${b.h / 2}" fill="#ffffff" stroke="#d8d8d3"${n.data.draft ? ` stroke-dasharray="4 4"` : ""}/>`,
-        `<text x="${b.x + 14}" y="${b.y + b.h / 2 + 4}" font-size="12.5" font-weight="600" fill="#141414">${esc(innerWord(n))}</text></g>`,
-      );
-    } else if (n.type === "visitors") {
-      out.push(
-        `<g${o}><rect x="${b.x + 12}" y="${b.y}" width="56" height="56" rx="16" fill="#141414"/>`,
-        `<text x="${b.x + 40}" y="${b.y + 80}" font-size="18" text-anchor="middle" fill="#141414">${(n.data.rps ?? 0).toFixed(0)}</text>`,
-        `<text x="${b.x + 40}" y="${b.y + 96}" font-size="11" text-anchor="middle" fill="#76766f">visitors / s</text></g>`,
-      );
-    } else if (n.type === "note") {
-      const lines = (n.data.label ?? "").split("\n").slice(0, 8);
-      out.push(`<rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="12" fill="#fff6d6"/>`);
-      lines.forEach((l, i) => out.push(`<text x="${b.x + 12}" y="${b.y + 26 + i * 17}" font-size="13" fill="#141414">${esc(l)}</text>`));
-    }
+function copyStyles(src: Element, dst: Element, classes: Map<string, string>) {
+  const cs = getComputedStyle(src);
+  let css = "animation:none;transition:none;";
+  for (const p of PROPS) {
+    const v = cs.getPropertyValue(p);
+    if (v) css += `${p}:${v};`;
   }
-  out.push("</svg>");
-  return out.join("\n");
+  let name = classes.get(css);
+  if (!name) {
+    name = `s${classes.size}`;
+    classes.set(css, name);
+  }
+  dst.removeAttribute("style");
+  for (const a of Array.from(dst.attributes)) {
+    if (a.name === "tabindex" || a.name === "role" || a.name.startsWith("data-") || a.name.startsWith("aria-")) dst.removeAttribute(a.name);
+  }
+  dst.setAttribute("class", name);
+  const sk = src.children;
+  const dk = dst.children;
+  for (let i = 0; i < sk.length; i++) copyStyles(sk[i], dk[i], classes);
 }
 
-function innerWord(n: TopoNode): string {
-  return n.data.inner ? stepLabel(n.data.inner) : "";
+/* ---- Fonts: embedded, so the picture looks the same wherever it is opened --------------------- */
+
+const toBase64 = (buf: ArrayBuffer) => {
+  const bytes = new Uint8Array(buf);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+};
+
+/** Does a unicode-range (the browser writes it as "U+0-FF, U+131, ...") include the letter A? */
+function coversLatin(range: string): boolean {
+  for (const m of range.matchAll(/U\+([0-9A-F]+)(?:-([0-9A-F]+))?/gi)) {
+    const from = parseInt(m[1], 16);
+    const to = m[2] ? parseInt(m[2], 16) : from;
+    if (from <= 0x41 && 0x41 <= to) return true;
+  }
+  return false;
+}
+
+let fontCache: Promise<string> | null = null;
+
+/** The latin part of Mona Sans and Martian Mono, as @font-face rules with the files inside. */
+function fontCss(): Promise<string> {
+  fontCache ??= (async () => {
+    const out: string[] = [];
+    for (const sheet of Array.from(document.styleSheets)) {
+      let rules: CSSRuleList;
+      try {
+        rules = sheet.cssRules;
+      } catch {
+        continue;
+      }
+      for (const rule of Array.from(rules)) {
+        if (!(rule instanceof CSSFontFaceRule)) continue;
+        const family = rule.style.getPropertyValue("font-family").replace(/["']/g, "").trim();
+        const range = rule.style.getPropertyValue("unicode-range");
+        if (!FONTS.includes(family) || (range && !coversLatin(range))) continue;
+        const url = /url\(["']?([^"')]+\.woff2)["']?\)/.exec(rule.style.getPropertyValue("src"))?.[1];
+        if (!url) continue;
+        const res = await fetch(new URL(url, sheet.href ?? location.href));
+        if (!res.ok) continue;
+        const weight = rule.style.getPropertyValue("font-weight") || "400";
+        const stretch = rule.style.getPropertyValue("font-stretch") || "100%";
+        out.push(`@font-face{font-family:"${family}";font-weight:${weight};font-stretch:${stretch};font-style:normal;src:url(data:font/woff2;base64,${toBase64(await res.arrayBuffer())}) format("woff2");}`);
+      }
+    }
+    return out.join("\n");
+  })().catch(() => {
+    fontCache = null;
+    return "";
+  });
+  return fontCache;
+}
+
+/* ---- The picture ------------------------------------------------------------------------------ */
+
+/**
+ * `viewport` is the map's own `.react-flow__viewport` element (every node and cable is in it,
+ * whether or not it is on screen); `nodes` say how far the map reaches.
+ */
+export async function mapSvg(viewport: HTMLElement, nodes: TopoNode[]): Promise<string> {
+  const shown = nodes.filter((n) => n.id !== "popup" && n.type !== "popup" && !n.hidden);
+  if (!shown.length) return `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200"></svg>`;
+  const boxes = shown.map(boxOf);
+  const minX = Math.min(...boxes.map((b) => b.x)) - PAD;
+  const minY = Math.min(...boxes.map((b) => b.y)) - PAD;
+  const W = Math.ceil(Math.max(...boxes.map((b) => b.x + b.w)) + PAD - minX);
+  const H = Math.ceil(Math.max(...boxes.map((b) => b.y + b.h)) + PAD - minY);
+
+  const clone = viewport.cloneNode(true) as HTMLElement;
+  // The clone has the same shape as the original, so the two are walked together.
+  const classes = new Map<string, string>();
+  copyStyles(viewport, clone, classes);
+  const all = Array.from(viewport.querySelectorAll("*"));
+  const cloned = Array.from(clone.querySelectorAll("*"));
+  const gone = new Set(Array.from(viewport.querySelectorAll(SKIP)));
+  all.forEach((el, i) => gone.has(el) && cloned[i].remove());
+  // Whole map, at its own size: no pan, no zoom.
+  clone.setAttribute("style", `position:absolute;left:0;top:0;width:0;height:0;transform:translate(${-minX}px,${-minY}px);transform-origin:0 0;`);
+
+  const holder = document.createElementNS("http://www.w3.org/1999/xhtml", "div");
+  holder.setAttribute("style", `position:relative;overflow:hidden;width:${W}px;height:${H}px;background:#ffffff;`);
+  holder.appendChild(clone);
+  const body = new XMLSerializer().serializeToString(holder);
+  const css = [...classes].map(([style, name]) => `.${name}{${style}}`).join("\n");
+  const fonts = await fontCss();
+  return [
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">`,
+    `<style>${fonts}\n${css}</style>`,
+    `<foreignObject x="0" y="0" width="${W}" height="${H}">${body}</foreignObject>`,
+    `</svg>`,
+  ].join("\n");
 }
 
 function save(blob: Blob, name: string) {
@@ -136,23 +181,22 @@ export function downloadSvg(svg: string, name: string) {
 
 /** The SVG drawn onto a canvas at twice its size, saved as PNG. */
 export async function downloadPng(svg: string, name: string) {
-  const url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
-  try {
-    const img = new Image();
-    await new Promise<void>((res, rej) => {
-      img.onload = () => res();
-      img.onerror = () => rej(new Error("The map could not be drawn"));
-      img.src = url;
-    });
-    const canvas = document.createElement("canvas");
-    canvas.width = img.width * 2;
-    canvas.height = img.height * 2;
-    const ctx = canvas.getContext("2d")!;
-    ctx.scale(2, 2);
-    ctx.drawImage(img, 0, 0);
-    const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, "image/png"));
-    if (blob) save(blob, name);
-  } finally {
-    URL.revokeObjectURL(url);
-  }
+  const img = new Image();
+  await new Promise<void>((res, rej) => {
+    img.onload = () => res();
+    img.onerror = () => rej(new Error("The map could not be drawn"));
+    // A data URL, not a blob one: a picture with HTML inside only stays clean to the canvas this way.
+    img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+  });
+  // Very large maps are drawn smaller, so the canvas stays within what browsers allow.
+  const scale = Math.min(2, 12000 / Math.max(img.width, img.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(img.width * scale);
+  canvas.height = Math.round(img.height * scale);
+  const ctx = canvas.getContext("2d")!;
+  ctx.scale(scale, scale);
+  ctx.drawImage(img, 0, 0);
+  const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, "image/png"));
+  if (!blob) throw new Error("The picture could not be saved");
+  save(blob, name);
 }

@@ -2,29 +2,35 @@
   "name": "dashboard",
   "version": "0.1.0",
   "private": true,
+  "type": "module",
   "scripts": {
-    "dev": "next dev",
-    "build": "next build",
-    "start": "next start",
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
     "lint": "eslint"
   },
   "dependencies": {
+    "@fontsource-variable/martian-mono": "^5.2.0",
+    "@fontsource-variable/mona-sans": "^5.2.0",
     "@xyflow/react": "^12.8.0",
     "lucide-react": "latest",
-    "zustand": "^5.0.0",
-    "next": "16.5.0",
     "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "react-dom": "19.3.1",
+    "react-router-dom": "^7.0.0",
+    "zustand": "^5.0.0"
   },
   "devDependencies": {
-    "@tailwindcss/turbopack": "4.3.3",
+    "@tailwindcss/vite": "4.3.3",
     "@types/node": "^20",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "@vitejs/plugin-react": "^5.0.0",
     "eslint": "^10",
-    "eslint-config-next": "16.5.0",
+    "eslint-plugin-react-hooks": "latest",
     "tailwindcss": "4.3.3",
-    "typescript": "^5"
-  },
-  "packageManager": "pnpm@11.0.9"
+    "typescript": "^5",
+    "typescript-eslint": "latest",
+    "vite": "^7.0.0"
+  }
 }

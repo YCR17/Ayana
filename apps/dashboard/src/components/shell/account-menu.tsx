@@ -1,8 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { Link, useRouter } from "@/lib/nav";
 import { LogOut, Settings, UserRound, Users } from "lucide-react";
 import { initials, useSession } from "@/lib/session";
 

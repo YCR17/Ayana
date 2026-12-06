@@ -28,6 +28,7 @@ import (
 	"ayana/internal/store"
 	"ayana/internal/telemetry"
 	"ayana/internal/tunnel"
+	"ayana/internal/webui"
 	"ayana/pkg/config"
 )
 
@@ -183,7 +184,17 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("POST /v1/dns/check", s.dnsCheck)
 
 	m.HandleFunc("GET /v1/ws", s.stream)
-	return s.cors(s.auth(m))
+	api := s.cors(s.auth(m))
+	// Everything outside /v1 is the dashboard, built into the binary. It is plain files, and it
+	// signs people in itself, so it needs no account to load.
+	ui := webui.Handler()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1" || strings.HasPrefix(r.URL.Path, "/v1/") {
+			api.ServeHTTP(w, r)
+			return
+		}
+		ui.ServeHTTP(w, r)
+	})
 }
 
 // StartTimeline records the edge as it is at start-up when the timeline is still empty, so

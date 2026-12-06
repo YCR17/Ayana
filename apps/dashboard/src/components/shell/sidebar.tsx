@@ -1,7 +1,6 @@
 "use client";
 
-import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { Link, usePathname } from "@/lib/nav";
 import { Boxes, Globe, Laptop, LayoutGrid, Server, Settings, Waypoints, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/format";
 import { features } from "@/lib/features";

@@ -1,7 +1,7 @@
 "use client";
 
 import { useContext, useEffect, useState } from "react";
-import Link from "next/link";
+import { Link } from "@/lib/nav";
 import { Check, Copy, KeyRound, Plus, RotateCw, Trash2, X } from "lucide-react";
 import type { PipelineConfig, PipelineSlotId } from "@/lib/types";
 import { cn } from "@/lib/format";

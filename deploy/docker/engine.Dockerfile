@@ -1,17 +1,35 @@
 # syntax=docker/dockerfile:1
-# The Ayana engine: proxy, firewall, HTTPS and the dashboard API in one binary.
+# Ayana in one image: proxy, firewall, HTTPS, the API and the dashboard, in one binary.
 # Built from the repository root:  docker build -f deploy/docker/engine.Dockerfile .
 
+ARG NODE_VERSION=22
+
+# The dashboard: built to plain files, which the Go build below puts inside the binary.
+FROM node:${NODE_VERSION}-alpine AS web
+ARG PNPM_VERSION=11.0.9
+ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+RUN corepack enable && corepack prepare pnpm@${PNPM_VERSION} --activate
+WORKDIR /repo
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY apps/dashboard/package.json apps/dashboard/
+RUN --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
+    pnpm install --frozen-lockfile --filter dashboard...
+COPY apps/dashboard apps/dashboard
+# The build writes to internal/webui/dist (see apps/dashboard/vite.config.ts).
+RUN mkdir -p internal/webui && pnpm --filter dashboard build
+
 FROM golang:1.26-alpine AS build
+ARG VERSION=dev
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY cmd ./cmd
 COPY internal ./internal
 COPY pkg ./pkg
+COPY --from=web /repo/internal/webui/dist ./internal/webui/dist
 # Pure Go (SQLite is modernc.org/sqlite), so a static binary with no C toolchain.
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w" -o /out/ayana ./cmd/ayana && \
+    CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w -X main.version=${VERSION}" -o /out/ayana ./cmd/ayana && \
     CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w" -o /out/ayana-cli ./cmd/ayana-cli
 
 FROM alpine:3.22
@@ -29,6 +47,7 @@ ENV AYANA_PROXY=":80" \
 
 # The database, certificates, ACME accounts and the local CA's key live here.
 VOLUME /data
+# 9090 is the dashboard and its API.
 EXPOSE 80 443 443/udp 9090
 
 HEALTHCHECK --interval=15s --timeout=3s --start-period=20s --retries=3 \

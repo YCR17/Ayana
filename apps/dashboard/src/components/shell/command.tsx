@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter } from "@/lib/nav";
 import { Boxes, CornerDownLeft, Globe, Laptop, LayoutGrid, Plus, Search, Server, Settings, UserRound, Users, Waypoints } from "lucide-react";
 import { containers, tunnels } from "@/lib/mock";
 import { cn } from "@/lib/format";

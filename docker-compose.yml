@@ -1,4 +1,4 @@
-# Ayana on Docker: the engine (proxy, firewall, HTTPS, API) and the dashboard.
+# Ayana on Docker: one container with the proxy, firewall, HTTPS, the API and the dashboard.
 #
 #   cp .env.example .env      # then edit it
 #   docker network create dokploy-network   # once, outside Dokploy (see networks below)
@@ -7,10 +7,9 @@
 # Every setting is in .env; see .env.example for what each one does.
 #
 # By default nothing is published on the host: Dokploy's Traefik or cloudflared reach the
-# containers over dokploy-network (ayana:80 for visitors, ayana:9090 for the API,
-# ayana-dashboard:3000 for the dashboard), and host ports 80, 443 and 3000 stay free for
-# Dokploy itself. To take visitors straight on this host instead, uncomment the `ports`
-# blocks below and set AYANA_HTTPS=:443 in .env.
+# container over dokploy-network (ayana:80 for visitors, ayana:9090 for the dashboard), and
+# host ports 80 and 443 stay free for Dokploy itself. To take visitors straight on this host
+# instead, uncomment the `ports` block below and set AYANA_HTTPS=:443 in .env.
 
 name: ayana
 
@@ -19,6 +18,8 @@ services:
     build:
       context: .
       dockerfile: deploy/docker/engine.Dockerfile
+      args:
+        VERSION: ${AYANA_VERSION:-dev}
     image: ${AYANA_IMAGE:-ayana:latest}
     restart: unless-stopped
     environment:
@@ -32,7 +33,6 @@ services:
       AYANA_DATA: /data/ayana-data
       AYANA_ACME_EMAIL: ${AYANA_ACME_EMAIL:-}
       AYANA_PUBLIC_IP: ${AYANA_PUBLIC_IP:-}
-      AYANA_ORIGINS: ${AYANA_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
       AYANA_TRUSTED_PROXIES: ${AYANA_TRUSTED_PROXIES:-127.0.0.0/8,::1}
       AYANA_BUFFER: ${AYANA_BUFFER:-10000}
       AYANA_GEOIP_COUNTRY: ${AYANA_GEOIP_COUNTRY:-}
@@ -48,8 +48,8 @@ services:
     #   - "${HTTP_BIND:-0.0.0.0}:${HTTP_PORT:-80}:80"
     #   - "${HTTPS_BIND:-0.0.0.0}:${HTTPS_PORT:-443}:443"
     #   - "${HTTPS_BIND:-0.0.0.0}:${HTTPS_PORT:-443}:443/udp" # HTTP/3
-    #   # The dashboard API: this machine only, unless API_BIND says otherwise.
-    #   - "${API_BIND:-127.0.0.1}:${API_PORT:-9090}:9090"
+    #   # The dashboard and its API: this machine only, unless ADMIN_BIND says otherwise.
+    #   - "${ADMIN_BIND:-127.0.0.1}:${ADMIN_PORT:-9090}:9090"
     volumes:
       - ayana-data:/data
       # DB-IP Lite CSV files, if you use the country or network filter.
@@ -60,7 +60,7 @@ services:
       timeout: 3s
       start_period: 20s
       retries: 3
-    # The name other containers on dokploy-network reach the engine by.
+    # The name other containers on dokploy-network reach Ayana by.
     networks:
       default:
         aliases:
@@ -69,33 +69,6 @@ services:
     # host itself, as http://host.docker.internal:PORT.
     # extra_hosts:
     #   - "host.docker.internal:host-gateway"
-
-  dashboard:
-    build:
-      context: .
-      dockerfile: deploy/docker/dashboard.Dockerfile
-      args:
-        # Browsers call /edge-api on the dashboard, which passes it to the engine over this
-        # network: nothing for browsers to reach but the dashboard. Built in: after changing
-        # either, rebuild the dashboard.
-        NEXT_PUBLIC_API_URL: ${DASHBOARD_API_URL:-/edge-api}
-        AYANA_API_INTERNAL: http://${AYANA_ALIAS:-ayana}:9090
-    image: ${DASHBOARD_IMAGE:-ayana-dashboard:latest}
-    restart: unless-stopped
-    environment:
-      TZ: ${TZ:-UTC}
-    # Off by default: on Dokploy, give it a domain pointing at port 3000 instead. Host port
-    # 3000 is Dokploy's own UI, so pick another (DASHBOARD_PORT) when you publish it.
-    # ports:
-    #   - "${DASHBOARD_BIND:-127.0.0.1}:${DASHBOARD_PORT:-3000}:3000"
-    # The name other containers on dokploy-network (Ayana itself, too) reach the dashboard by.
-    networks:
-      default:
-        aliases:
-          - ${DASHBOARD_ALIAS:-ayana-dashboard}
-    depends_on:
-      ayana:
-        condition: service_healthy
 
 volumes:
   ayana-data:

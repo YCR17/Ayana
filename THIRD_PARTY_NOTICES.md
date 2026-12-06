@@ -31,18 +31,19 @@ run `go list -m all` and `pnpm licenses list` for the complete, current list.
 
 | Project | Version | License | Used for |
 | :--- | :--- | :--- | :--- |
-| [Next.js](https://github.com/vercel/next.js) | 16.5.0 | MIT | The dashboard framework |
+| [Vite](https://github.com/vitejs/vite) | 7.x | MIT | Building and serving the dashboard |
 | [React](https://github.com/facebook/react) and React DOM | 19.3.1 | MIT | UI |
+| [React Router](https://github.com/remix-run/react-router) (`react-router-dom`) | 7.x | MIT | Pages and links |
 | [React Flow](https://github.com/xyflow/xyflow) (`@xyflow/react`) | 12.x | MIT | The Topology map |
 | [Zustand](https://github.com/pmndrs/zustand) | 5.x | MIT | State |
 | [Lucide](https://github.com/lucide-icons/lucide) (`lucide-react`) | latest | ISC | Icons |
 | [Tailwind CSS](https://github.com/tailwindlabs/tailwindcss) | 4.3.3 | MIT | Styling |
 | [TypeScript](https://github.com/microsoft/TypeScript) | 5.x | Apache-2.0 | Development only |
-| [ESLint](https://github.com/eslint/eslint) and `eslint-config-next` | 10.x / 16.5.0 | MIT | Development only |
+| [ESLint](https://github.com/eslint/eslint), `typescript-eslint` and `eslint-plugin-react-hooks` | 10.x / latest | MIT | Development only |
 
 ## Fonts
 
-Loaded through `next/font` from Google Fonts and served with the dashboard.
+Packaged with Fontsource (`@fontsource-variable/mona-sans`, `@fontsource-variable/martian-mono`) and served with the dashboard.
 
 | Font | License | By |
 | :--- | :--- | :--- |

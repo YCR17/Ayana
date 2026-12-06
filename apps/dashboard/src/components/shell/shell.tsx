@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname, useRouter } from "@/lib/nav";
 import { cn } from "@/lib/format";
 import { useServices } from "@/lib/services-store";
 import { useAddedDomains } from "@/lib/added-domains";
