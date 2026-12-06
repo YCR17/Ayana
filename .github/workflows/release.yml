@@ -1,32 +1,43 @@
 # Pushing a tag such as v1.2.3 builds Ayana (the dashboard goes inside the binary) for each
-# system, with a checksum file, and publishes it as a GitHub release. install.sh downloads
-# these files, so `curl ... install.sh | sh` installs and updates without compiling anything.
+# system, with a checksum file for all of them and one per file, and publishes it as a GitHub
+# release. install.sh downloads these files, so `curl ... install.sh | sh` installs and updates
+# without compiling anything.
 #
 #   git tag v1.2.3 && git push origin v1.2.3
+#
+# "Run workflow" on the Actions page builds and tests everything the same way but publishes
+# nothing; the files are kept as a download of the run, to check the workflow itself.
+#
+# Running it again for a tag whose release exists replaces that release's files.
 
 name: Release
 
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
-permissions:
-  contents: write
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   release:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
 
@@ -43,7 +54,8 @@ jobs:
 
       - name: Build every system
         env:
-          VERSION: ${{ github.ref_name }}
+          # A tag is the version; a test run has none, so it says which commit it is.
+          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || format('dev-{0}', github.sha) }}
         run: |
           set -eu
           mkdir -p dist
@@ -63,13 +75,36 @@ jobs:
               tar -C "$stage" -czf "dist/ayana_${os}_${arch}.tar.gz" ayana ayana-cli
             fi
           done
-          (cd dist && sha256sum ayana_* > SHA256SUMS && cat SHA256SUMS)
+          # One list of every file (install.sh reads it), and one checksum file per file, so a
+          # single download can be checked on its own: sha256sum -c ayana_linux_amd64.tar.gz.sha256
+          cd dist
+          sha256sum ayana_* > SHA256SUMS
+          for f in ayana_*; do
+            sha256sum "$f" > "$f.sha256"
+          done
+          cat SHA256SUMS
+
+      # A test run publishes nothing: the files stay with the run for a week.
+      - name: Keep the files of a test run
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v7
+        with:
+          name: ayana-test-build
+          path: dist/*
+          retention-days: 7
 
       - name: Publish
+        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          flags=''
-          case "$GITHUB_REF_NAME" in *-*) flags=--prerelease ;; esac
-          gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes $flags
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            # Running again for a tag that already has its release: replace the files.
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          else
+            flags=''
+            case "$GITHUB_REF_NAME" in *-*) flags=--prerelease ;; esac
+            gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" \
+              --notes-file .github/release-notes.md --generate-notes $flags
+          fi
