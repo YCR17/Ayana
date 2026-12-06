@@ -99,7 +99,9 @@ export const useTopoActions = create<{
   editRule: (owner: string, condId: string, op: { add: true } | { remove: string } | { move: string; to: number } | { toggle: string }) => void;
   /** a group block: fold or open it, name it, pull it bigger, or take it away (its steps stay) */
   editBlock: (id: string, op: BlockOp) => void;
-}>()(() => ({ openCheck: () => {}, openSteps: () => {}, editNote: () => {}, switchStep: () => {}, openStep: () => {}, moveInside: () => {}, addInside: () => {}, editRule: () => {}, editBlock: () => {} }));
+  /** a group frame: give it another name */
+  editGroup: (id: string, op: { rename: string }) => void;
+}>()(() => ({ openCheck: () => {}, openSteps: () => {}, editNote: () => {}, switchStep: () => {}, openStep: () => {}, moveInside: () => {}, addInside: () => {}, editRule: () => {}, editBlock: () => {}, editGroup: () => {} }));
 
 /** What a rule can check, for its "+ check" menu. */
 const checkChoices: { choice: StepChoice; icon: LucideIcon; word: string }[] = [
@@ -937,21 +939,66 @@ export function TopoCable({ id, sourceX, sourceY, targetX, targetY, sourcePositi
  * it) or, in the infrastructure view, the machine a set of services runs on.
  */
 export const FrameNode = memo(function FrameNode({ data }: NodeProps<TopoNode>) {
+  // Where these run (the infrastructure view): a frame to look at.
+  if (!data.groupId) {
+    return (
+      <div className={cn("size-full rounded-3xl border border-dashed border-line-strong bg-surface/70", data.dim && "opacity-30")}>
+        <span className="absolute -top-3 left-4 flex max-w-[80%] items-center gap-1.5 truncate rounded-full border border-line bg-bg px-2.5 py-0.5 text-[12px] font-semibold text-ink-2 shadow-[0_2px_6px_rgba(17,17,17,0.06)]" title="Where these run">
+          <Server size={12} strokeWidth={2} />
+          {data.label}
+        </span>
+      </div>
+    );
+  }
+  return <GroupFrame groupId={data.groupId} label={data.label ?? ""} dim={!!data.dim} readOnly={!!data.readOnly} />;
+});
+
+/**
+ * A group you made, drawn around its members. It is taken by its name, by the strip along its top,
+ * or by its edges: dragging moves everything in it. Its inside is open, so the map under it still
+ * pans, selects and answers a right-click. Double-click the name to rename it; right-click for
+ * rename and ungroup in a menu.
+ */
+function GroupFrame({ groupId, label, dim, readOnly }: { groupId: string; label: string; dim: boolean; readOnly: boolean }) {
+  const edit = useTopoActions((a) => a.editGroup);
+  const [editing, setEditing] = useState(false);
+  const grip = "frame-drag pointer-events-auto absolute cursor-grab active:cursor-grabbing";
+  const done = (value: string) => {
+    setEditing(false);
+    if (value.trim() && value.trim() !== label) edit(groupId, { rename: value.trim() });
+  };
   return (
-    <div className={cn("size-full rounded-3xl border border-dashed", data.groupId ? "border-accent/40 bg-accent-soft/40" : "border-line-strong bg-surface/70", data.dim && "opacity-30")}>
-      <span
-        className={cn(
-          "absolute -top-3 left-4 flex max-w-[80%] items-center gap-1.5 truncate rounded-full border bg-bg px-2.5 py-0.5 text-[12px] font-semibold shadow-[0_2px_6px_rgba(17,17,17,0.06)]",
-          data.groupId ? "frame-drag cursor-grab border-accent/30 text-accent active:cursor-grabbing" : "border-line text-ink-2",
-        )}
-        title={data.groupId ? "Drag to move the group; right-click to rename or ungroup" : "Where these run"}
-      >
-        {!data.groupId && <Server size={12} strokeWidth={2} />}
-        {data.label}
-      </span>
+    <div className={cn("pointer-events-none relative size-full rounded-3xl border border-dashed border-accent/40 bg-accent-soft/40", dim && "opacity-30")}>
+      <span aria-hidden className={cn(grip, "inset-x-0 top-0 h-10 rounded-t-3xl")} />
+      <span aria-hidden className={cn(grip, "inset-y-0 left-0 w-3.5")} />
+      <span aria-hidden className={cn(grip, "inset-y-0 right-0 w-3.5")} />
+      <span aria-hidden className={cn(grip, "inset-x-0 bottom-0 h-3.5")} />
+      {editing ? (
+        <input
+          autoFocus
+          defaultValue={label}
+          aria-label="Group name"
+          onFocus={(e) => e.currentTarget.select()}
+          onBlur={(e) => done(e.currentTarget.value)}
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (e.key === "Enter") done(e.currentTarget.value);
+            else if (e.key === "Escape") setEditing(false);
+          }}
+          className="nodrag nopan pointer-events-auto absolute -top-3.5 left-4 h-7 w-44 rounded-full border border-accent bg-bg px-3 text-[12px] font-semibold text-accent outline-none"
+        />
+      ) : (
+        <span
+          className={cn(grip, "-top-3 left-4 flex max-w-[80%] items-center gap-1.5 truncate rounded-full border border-accent/30 bg-bg px-2.5 py-0.5 text-[12px] font-semibold text-accent shadow-[0_2px_6px_rgba(17,17,17,0.06)]")}
+          title={readOnly ? label : "Drag to move the group · double-click to rename · right-click for more"}
+          onDoubleClick={() => !readOnly && setEditing(true)}
+        >
+          {label}
+        </span>
+      )}
     </div>
   );
-});
+}
 
 /** A group block's name, typed in place: saved when you leave the field or press Enter. */
 function BlockName({ id, name, readOnly, className }: { id: string; name: string; readOnly?: boolean; className?: string }) {

@@ -538,9 +538,10 @@ function Inner() {
         selectable: false,
         // under group blocks: a block inside a frame keeps its fold button and corners
         zIndex: -2,
-        style: { width: w, height: h },
+        // Its inside lets the map through: only its top strip, its edges and its name take the pointer.
+        style: { width: w, height: h, pointerEvents: "none" },
         measured: { width: w, height: h },
-        data: { role: "frame", label: g.name, groupId: g.id, dim: !!trail },
+        data: { role: "frame", label: g.name, groupId: g.id, dim: !!trail, readOnly },
       });
     }
     // Group blocks: open, a box behind its steps (the steps stay where they are, wired as
@@ -1310,6 +1311,7 @@ function Inner() {
       switchStep: (site, node, st, passTo) => switchRef.current?.(site, node, st, passTo),
       editRule: (owner, cond, op) => insideRef.current?.rule(owner, cond, op),
       editBlock: (id, op) => blockRef.current(id, op),
+      editGroup: (id, op) => groupRef.current(id, op.rename),
       openStep: (owner, node, at) => {
         setHistory(false);
         setMenu(null);
@@ -1657,8 +1659,10 @@ function Inner() {
     );
   };
   const blockRef = useRef(editBlock);
+  const groupRef = useRef(renameGroup);
   useEffect(() => {
     blockRef.current = editBlock;
+    groupRef.current = renameGroup;
   });
 
   /** Put many in one group, out of any they were in. */
