@@ -134,6 +134,12 @@ An update copies the database first (the three newest copies stay in `/var/lib/a
 and puts the previous version back if the new one does not start. With `--mode docker` the same
 commands work; the log is `sudo docker logs -f ayana-ayana-1` instead.
 
+**Downloading a release yourself.** Every file on the [releases page](https://github.com/YCR17/Ayana/releases)
+(`ayana_linux_amd64.tar.gz`, `ayana_windows_amd64.zip`, ...) has a checksum file next to it
+(`ayana_linux_amd64.tar.gz.sha256`), and `SHA256SUMS` lists them all. With both in one folder:
+`sha256sum -c ayana_linux_amd64.tar.gz.sha256` (macOS: `shasum -a 256 -c ...`). The installer
+does this check itself.
+
 An install from before the dashboard moved into the program keeps its dashboard address; the
 installer removes the old separate dashboard service on the way.
 
