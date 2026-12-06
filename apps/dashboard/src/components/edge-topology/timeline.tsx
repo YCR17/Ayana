@@ -260,7 +260,7 @@ export function Timeline({
           <ChangeList changes={restoring.changes} restoreWords />
           <p className="text-[12.5px] text-muted">The edge as it is now is kept on this timeline, so you can come back to it. Logins that exist only in the file need new passwords.</p>
           <div className="flex gap-2">
-            <button type="button" className="btn btn--primary btn--sm" disabled={busy || restoring.changes.length === 0} onClick={() => void doRestore()}>
+            <button type="button" className="btn btn--primary btn--sm" disabled={busy || restoring.changes.length === 0} aria-busy={busy} onClick={() => void doRestore()}>
               {busy ? "Restoring…" : "Restore"}
             </button>
             <button type="button" className="btn btn--quiet btn--sm" onClick={() => setRestoring(null)}>
@@ -299,7 +299,7 @@ export function Timeline({
                   {i > 0 &&
                     (confirming ? (
                       <div className="flex flex-wrap items-center gap-2">
-                        <button type="button" className="btn btn--accent btn--sm" disabled={busy || !!blocked} onClick={() => void rollback()}>
+                        <button type="button" className="btn btn--accent btn--sm" disabled={busy || !!blocked} aria-busy={busy} onClick={() => void rollback()}>
                           {busy ? "Rolling back…" : "Yes, roll back"}
                         </button>
                         <button type="button" className="btn btn--quiet btn--sm" onClick={() => setConfirming(false)}>

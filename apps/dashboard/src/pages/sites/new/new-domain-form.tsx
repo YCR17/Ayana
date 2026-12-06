@@ -713,7 +713,7 @@ export function NewSiteForm({ onAdded }: { onAdded?: () => void } = {}) {
               </div>
             ))}
           </dl>
-          <button type="submit" disabled={busy} className="btn h-11 bg-white text-ink hover:bg-white/90">
+          <button type="submit" disabled={busy} aria-busy={busy} className="btn h-11 bg-white text-ink hover:bg-white/90">
             {busy ? "Adding…" : "Add site"}
           </button>
           <Link href="/sites" className="text-center text-[13.5px] text-white/60 transition-colors hover:text-white">

@@ -59,7 +59,7 @@ export function ProfilePassword() {
           <Check size={14} /> Password changed
         </p>
       )}
-      <button type="submit" className="btn btn--primary self-start" disabled={busy || !current || !next}>
+      <button type="submit" className="btn btn--primary self-start" disabled={busy || !current || !next} aria-busy={busy}>
         {busy ? "Changing…" : "Change password"}
       </button>
     </form>

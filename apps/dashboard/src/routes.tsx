@@ -11,7 +11,11 @@ export const router = createBrowserRouter([
   {
     Component: Root,
     // Shown for the moment before the first page is ready.
-    HydrateFallback: () => <div aria-busy="true" className="min-h-screen" />,
+    HydrateFallback: () => (
+      <div aria-busy="true" className="grid min-h-screen place-items-center">
+        <span className="spinner" role="status" aria-label="Loading" />
+      </div>
+    ),
     children: [
       { index: true, ...page(() => import("./pages/overview")) },
       { path: "topology", ...page(() => import("./pages/topology/page")) },

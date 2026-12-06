@@ -38,7 +38,12 @@ export function Shell({ children }: { children: React.ReactNode }) {
   }, [status, path, router]);
 
   if (open(path)) return <main id="main">{children}</main>;
-  if (status !== "signed-in") return <div aria-busy="true" className="grid min-h-screen place-items-center" />;
+  if (status !== "signed-in")
+    return (
+      <div aria-busy="true" className="grid min-h-screen place-items-center">
+        <span className="spinner" role="status" aria-label="Loading" />
+      </div>
+    );
 
   return (
     <>

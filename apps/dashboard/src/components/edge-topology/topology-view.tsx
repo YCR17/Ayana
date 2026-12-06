@@ -2470,7 +2470,7 @@ function Inner() {
                 <button type="button" onClick={discard} className="text-white/60 transition-colors hover:text-white">
                   Discard
                 </button>
-                <button type="button" disabled={busy} onClick={() => void save()} className="btn btn--accent h-8 rounded-full">
+                <button type="button" disabled={busy} aria-busy={busy} onClick={() => void save()} className="btn btn--accent h-8 rounded-full">
                   {busy ? "Saving…" : "Save"}
                 </button>
                 {toast && <span className="absolute -top-10 left-1/2 -translate-x-1/2 rounded-full bg-ink px-3 py-1.5 text-[12.5px]">{toast}</span>}

@@ -22,8 +22,9 @@ function NewServiceForm({ onAdded }: { onAdded: () => void }) {
   const [d, setD] = useState<ServiceDraft>(emptyService);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitErr, setSubmitErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
-  const set = (p: Partial<ServiceDraft>) => {
+  const set =(p: Partial<ServiceDraft>) => {
     setD((x) => ({ ...x, ...p }));
     setErrors((er) => Object.fromEntries(Object.entries(er).filter(([k]) => !(k in p))));
   };
@@ -36,12 +37,15 @@ function NewServiceForm({ onAdded }: { onAdded: () => void }) {
       className="page max-w-[1320px]"
       onSubmit={(e) => {
         e.preventDefault();
+        if (busy) return;
         const errs = validateService(d, items.map((s) => s.name));
         setErrors(errs);
         if (Object.keys(errs).length) {
           document.querySelector<HTMLElement>("[aria-invalid='true']")?.focus();
           return;
         }
+        setBusy(true);
+        setSubmitErr(null);
         add({ ...d, url: normalizeUrl(d.url), host_header: d.host_header || undefined })
           .then(() => {
             router.push("/services");
@@ -50,7 +54,8 @@ function NewServiceForm({ onAdded }: { onAdded: () => void }) {
           .catch((err: ApiError) => {
             setErrors(Object.fromEntries((err.problems ?? []).map((p) => [p.path, p.message])));
             setSubmitErr(err.message);
-          });
+          })
+          .finally(() => setBusy(false));
       }}
     >
       {submitErr && <p className="mb-4 rounded-xl bg-err-soft px-4 py-3 text-[13.5px] text-err">{submitErr}</p>}
@@ -89,6 +94,7 @@ function NewServiceForm({ onAdded }: { onAdded: () => void }) {
             ["Tags", d.tags.length ? d.tags.map((t) => `#${t}`).join(" ") : "None"],
           ]}
           submit="Add service"
+          busy={busy}
           cancelHref="/services"
         />
       </div>

@@ -15,6 +15,7 @@ export function ProfileTokens() {
   const [fresh, setFresh] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
   const load = useCallback(() => {
     if (!apiEnabled) return;
@@ -27,7 +28,9 @@ export function ProfileTokens() {
 
   const create = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     setErr(null);
+    setBusy(true);
     try {
       if (apiEnabled) {
         const r = await api.post<{ token: string; item: Token }>("/v1/me/tokens", { label: label.trim() });
@@ -42,6 +45,8 @@ export function ProfileTokens() {
       setLabel("");
     } catch (e) {
       setErr((e as ApiError).message);
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -95,7 +100,7 @@ export function ProfileTokens() {
           What is it for?
         </label>
         <input id="token-label" className="input min-w-0 flex-1 bg-bg" placeholder="What is it for? e.g. GitHub Actions" value={label} onChange={(e) => setLabel(e.target.value)} />
-        <button type="submit" className="btn btn--primary">
+        <button type="submit" className="btn btn--primary" disabled={busy} aria-busy={busy}>
           Create token
         </button>
       </form>

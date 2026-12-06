@@ -19,7 +19,7 @@ export function FormSection({ n, icon: Icon, title, hint, children }: { n: numbe
 }
 
 /** The dark, sticky summary beside a long form, with its submit button. */
-export function FormSummary({ heading, title, rows, submit, cancelHref }: { heading: string; title: string; rows: [string, React.ReactNode][]; submit: string; cancelHref: string }) {
+export function FormSummary({ heading, title, rows, submit, cancelHref, busy }: { heading: string; title: string; rows: [string, React.ReactNode][]; submit: string; cancelHref: string; busy?: boolean }) {
   return (
     <aside className="tile sticky top-[calc(var(--topbar)+24px)] flex flex-col gap-5 bg-ink text-white">
       <h2 className="text-[15px] font-medium text-white/70">{heading}</h2>
@@ -32,7 +32,7 @@ export function FormSummary({ heading, title, rows, submit, cancelHref }: { head
           </div>
         ))}
       </dl>
-      <button type="submit" className="btn h-11 bg-white text-ink hover:bg-white/90">
+      <button type="submit" disabled={busy} aria-busy={busy} className="btn h-11 bg-white text-ink hover:bg-white/90">
         {submit}
       </button>
       <a href={cancelHref} className="text-center text-[13.5px] text-white/60 transition-colors hover:text-white">

@@ -124,6 +124,7 @@ function Unreachable() {
         type="button"
         className="btn btn--primary h-11"
         disabled={busy}
+        aria-busy={busy}
         onClick={() => {
           setBusy(true);
           void useSession
@@ -246,7 +247,7 @@ export function LoginView() {
                 {err}
               </p>
             )}
-            <button type="submit" className="btn btn--primary h-11" disabled={busy || status === "unknown"}>
+            <button type="submit" className="btn btn--primary h-11" disabled={busy || status === "unknown"} aria-busy={busy}>
               {busy ? (first ? "Creating…" : "Signing in…") : first ? "Create account and continue" : "Sign in"}
             </button>
             {!apiEnabled && <p className="text-center text-[12.5px] text-muted">Sample data: any username and password works.</p>}

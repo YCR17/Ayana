@@ -1,4 +1,5 @@
 import { Outlet, ScrollRestoration } from "react-router-dom";
+import { NavProgress } from "@/components/shell/nav-progress";
 import { Shell } from "@/components/shell/shell";
 
 /** Every page lives inside this: the skip link, the shell (sidebar, top bar, sign-in gate). */
@@ -11,6 +12,7 @@ export function Root() {
       >
         Skip to content
       </a>
+      <NavProgress />
       <Shell>
         <Outlet />
       </Shell>

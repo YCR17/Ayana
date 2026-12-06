@@ -26,6 +26,7 @@ export function ProfileSessions() {
     apiEnabled ? [] : [{ id: "this", created_at: new Date().toISOString(), last_seen: new Date().toISOString(), expires_at: "", user_agent: typeof navigator === "undefined" ? "" : navigator.userAgent, ip: "127.0.0.1", current: true }],
   );
   const [err, setErr] = useState<string | null>(null);
+  const [ending, setEnding] = useState(false);
 
   const load = useCallback(() => {
     if (!apiEnabled) return;
@@ -41,10 +42,13 @@ export function ProfileSessions() {
       .then(() => (apiEnabled ? load() : setList((l) => l.filter((x) => x.id !== id))))
       .catch((e: ApiError) => setErr(e.message));
 
-  const endOthers = () =>
-    (apiEnabled ? api.post("/v1/me/sessions/end-others") : Promise.resolve())
+  const endOthers = () => {
+    setEnding(true);
+    return (apiEnabled ? api.post("/v1/me/sessions/end-others") : Promise.resolve())
       .then(() => (apiEnabled ? load() : setList((l) => l.filter((x) => x.current))))
-      .catch((e: ApiError) => setErr(e.message));
+      .catch((e: ApiError) => setErr(e.message))
+      .finally(() => setEnding(false));
+  };
 
   const others = list.filter((s) => !s.current).length;
 
@@ -58,8 +62,8 @@ export function ProfileSessions() {
           <p className="mt-1 text-[13.5px] text-muted">A sign-in lasts 14 days after it was last used.</p>
         </div>
         {others > 0 && (
-          <button type="button" className="btn btn--secondary btn--sm" onClick={() => void endOthers()}>
-            <LogOut size={14} /> Sign out the other {others}
+          <button type="button" className="btn btn--secondary btn--sm" disabled={ending} aria-busy={ending} onClick={() => void endOthers()}>
+            {ending ? null : <LogOut size={14} />} Sign out the other {others}
           </button>
         )}
       </div>

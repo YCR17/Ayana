@@ -171,7 +171,7 @@ export default function UsersSettingsPage() {
         sub="They sign in with this username or email and password."
         footer={
           <div className="flex flex-col gap-2">
-            <button type="button" className="btn btn--primary self-start" disabled={busy} onClick={create}>
+            <button type="button" className="btn btn--primary self-start" disabled={busy} aria-busy={busy} onClick={create}>
               {busy ? "Adding…" : "Add user"}
             </button>
             {err && <p className="text-[13px] text-err">{err}</p>}
@@ -188,7 +188,7 @@ export default function UsersSettingsPage() {
         sub={editing ? `@${editing.username}` : undefined}
         footer={
           <div className="flex flex-col gap-2">
-            <button type="button" className="btn btn--primary self-start" disabled={busy} onClick={save}>
+            <button type="button" className="btn btn--primary self-start" disabled={busy} aria-busy={busy} onClick={save}>
               {busy ? "Saving…" : "Save"}
             </button>
             {err && <p className="text-[13px] text-err">{err}</p>}
@@ -205,7 +205,7 @@ export default function UsersSettingsPage() {
         sub="They are signed out everywhere and their personal API tokens stop working. Their changes stay on the timeline."
         footer={
           <div className="flex flex-col gap-2">
-            <button type="button" className="btn btn--danger self-start" disabled={busy} onClick={remove}>
+            <button type="button" className="btn btn--danger self-start" disabled={busy} aria-busy={busy} onClick={remove}>
               {busy ? "Removing…" : "Remove user"}
             </button>
             {err && <p className="text-[13px] text-err">{err}</p>}

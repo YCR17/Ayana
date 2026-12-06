@@ -225,7 +225,7 @@ export function SanitizerEditor({ domain }: { domain: Domain }) {
           </div>
 
           <div className="flex items-center gap-2">
-            <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void save()}>
+            <button type="button" className="btn btn--primary" disabled={busy} aria-busy={busy} onClick={() => void save()}>
               {busy ? "Saving…" : "Save"}
             </button>
             {saveErr && <span className="text-[13.5px] text-err">{saveErr}</span>}

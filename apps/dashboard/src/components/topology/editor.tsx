@@ -356,7 +356,7 @@ function ApplyBar() {
             <button type="button" onClick={discard} className="text-white/60 transition-colors hover:text-white">
               Discard
             </button>
-            <button type="button" disabled={busy} onClick={() => void applyNow()} className="btn btn--accent h-8 rounded-full">
+            <button type="button" disabled={busy} aria-busy={busy} onClick={() => void applyNow()} className="btn btn--accent h-8 rounded-full">
               {busy ? "Applying…" : "Apply"}
             </button>
             {problems.length > 0 && (

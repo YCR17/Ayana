@@ -130,7 +130,7 @@ function ReplayPanel({ r }: { r: RequestRecord }) {
           ))}
           <option value="__addr">Another address…</option>
         </select>
-        <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void go()}>
+        <button type="button" className="btn btn--primary" disabled={busy} aria-busy={busy} onClick={() => void go()}>
           {busy ? "Sending…" : "Replay"}
         </button>
       </div>

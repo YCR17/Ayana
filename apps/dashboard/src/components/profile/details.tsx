@@ -66,7 +66,7 @@ export function ProfileDetails({ me }: { me: Me }) {
         </div>
       )}
       {err && <p className="text-[13px] text-err">{err}</p>}
-      <button type="submit" className="btn btn--primary self-start" disabled={!dirty || busy}>
+      <button type="submit" className="btn btn--primary self-start" disabled={!dirty || busy} aria-busy={busy}>
         {saved ? <Check size={14} /> : null} {busy ? "Saving…" : saved ? "Saved" : "Save"}
       </button>
     </form>

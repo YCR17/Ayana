@@ -33,15 +33,19 @@ function Editor({ s, onClose }: { s: Service; onClose: () => void }) {
   const [saved, setSaved] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [apiErr, setApiErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState<"save" | "remove" | null>(null);
   const users = usedBy(s);
-  const run = async (f: () => Promise<void>) => {
+  const run = async (what: "save" | "remove", f: () => Promise<void>) => {
     setApiErr(null);
+    setBusy(what);
     try {
       await f();
     } catch (e) {
       const err = e as ApiError;
       setApiErr(err.problems?.length ? err.problems.map((p) => `${p.path}: ${p.message}`).join(" · ") : err.message);
       throw e;
+    } finally {
+      setBusy(null);
     }
   };
 
@@ -56,11 +60,13 @@ function Editor({ s, onClose }: { s: Service; onClose: () => void }) {
           <button
             type="button"
             className="btn btn--primary"
+            disabled={busy !== null}
+            aria-busy={busy === "save"}
             onClick={() => {
               const errs = validateService(d, items.filter((x) => x.id !== s.id).map((x) => x.name));
               setErrors(errs);
               if (Object.keys(errs).length) return;
-              run(() => update(s.id, { ...d, url: normalizeUrl(d.url), host_header: d.host_header || undefined }))
+              run("save", () => update(s.id, { ...d, url: normalizeUrl(d.url), host_header: d.host_header || undefined }))
                 .then(() => setSaved(true))
                 .catch(() => {});
             }}
@@ -73,8 +79,10 @@ function Editor({ s, onClose }: { s: Service; onClose: () => void }) {
                 <button
                   type="button"
                   className="btn btn--danger"
+                  disabled={busy !== null}
+                  aria-busy={busy === "remove"}
                   onClick={() => {
-                    run(() => remove(s.id))
+                    run("remove", () => remove(s.id))
                       .then(onClose)
                       .catch(() => {});
                   }}
