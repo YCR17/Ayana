@@ -26,6 +26,10 @@ export type ApiNodeKind =
   | "firewall"
   | "geo"
   | "clean"
+  | "ban"
+  | "cors"
+  | "body_limit"
+  | "compress"
   | "condition"
   | "port";
 
@@ -106,6 +110,26 @@ export interface ApiNode {
   /** …start with this instead */
   location_to?: string;
   balance?: "round_robin" | "least_conn" | "sticky" | "random";
+  /** split: keep a visitor on the same cable, by address or by a cookie only the edge can write */
+  sticky_by?: "" | "ip" | "cookie";
+  /** ban: paths no real visitor asks for (empty: the built-in list: /.env*, /.git/*, …) */
+  ban_paths?: string[];
+  /** ban: minutes a caught visitor stays off (0: 30) */
+  ban_minutes?: number;
+  /** ban: seconds a caught request is kept waiting before the answer, up to 10 (0: none) */
+  ban_tarpit_sec?: number;
+  /** ban: refused answers (401, 403, 404, firewall) in a minute that also get a ban (0: off) */
+  ban_strikes?: number;
+  /** ban: someone already banned gets the refusal instead of the caught cable */
+  ban_refuse?: boolean;
+  /** cors: origins that may call, e.g. https://app.example.com or https://*.example.com */
+  cors_origins?: string[];
+  cors_methods?: string[];
+  cors_headers?: string[];
+  cors_credentials?: boolean;
+  cors_max_age_s?: number;
+  /** body_limit: biggest request body, in KB */
+  max_body_kb?: number;
   retries?: number;
   timeout_ms?: number;
   limit_rps?: number;

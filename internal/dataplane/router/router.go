@@ -44,6 +44,9 @@ type Router struct {
 	waf      *waf.Engine              // compiled CRS, one per firewall setting, kept across swaps
 	cache    *cache.Store             // GET answers for every site, one 64 MB budget
 	wafErr   map[string]string        // site id → why its firewall could not be built
+	bans     map[string]*banList      // "site/step" → who is banned there, kept across swaps (bans.go)
+
+	stickyKey []byte // signs the cookies of a sticky split: made at start, known to no visitor (sticky.go)
 
 	httpsPort atomic.Pointer[string]           // set when Ayana serves HTTPS itself; "" means 443
 	trusted   atomic.Pointer[edgeguard.IPList] // proxies whose forwarding headers we believe
@@ -125,13 +128,13 @@ type node struct {
 	name string // what the Requests tab shows as "served by"
 
 	// compiled once per swap for the steps that need them (steps.go)
-	ips     edgeguard.IPList   // match on ip, maintenance allow list
-	paths   []string           // match on path
-	methods map[string]bool    // match on method
-	codes   map[string]bool    // match on country
-	loc     *time.Location     // match on schedule
-	from    int                // schedule window, minutes after midnight
-	to      int                //
+	ips     edgeguard.IPList // match on ip, maintenance allow list
+	paths   []string         // match on path
+	methods map[string]bool  // match on method
+	codes   map[string]bool  // match on country
+	loc     *time.Location   // match on schedule
+	from    int              // schedule window, minutes after midnight
+	to      int              //
 	days    map[time.Weekday]bool
 	limiter *edgeguard.Limiter // limit
 	fw      coraza.WAF         // firewall: nil when it could not be built (FirewallErrors says why)
@@ -142,6 +145,8 @@ type node struct {
 	rules   []bodyRule // body rewrite (body.go)
 	types   []string   //
 	maxBody int        //
+	bans    *banList   // ban: who is kept off (bans.go)
+	cors    *corsRules // cors (extras.go)
 
 	rows       []*rule // condition: its rules, in order
 	exitOf     *node   // the last step of a condition's rule: the condition, …
@@ -163,7 +168,7 @@ type link struct {
 }
 
 func New(pool *upstream.Pool, hub *telemetry.Hub) *Router {
-	r := &Router{pool: pool, hub: hub, limiters: map[string]*limiterEntry{}, misrouted: map[string]int64{}, waf: waf.NewEngine(), wafErr: map[string]string{}, cache: cache.New(64 << 20), loopToken: newLoopToken()}
+	r := &Router{pool: pool, hub: hub, limiters: map[string]*limiterEntry{}, misrouted: map[string]int64{}, waf: waf.NewEngine(), wafErr: map[string]string{}, cache: cache.New(64 << 20), loopToken: newLoopToken(), stickyKey: newStickyKey()}
 	r.table.Store(&table{hosts: map[string]*site{}, wildcards: map[string]*site{}})
 	r.SetTrusted([]string{"127.0.0.0/8", "::1"})
 	return r
@@ -190,6 +195,7 @@ func (rt *Router) Swap(domains []config.Domain, services []config.Service) {
 	wafKeys := map[string]bool{}
 	wafErr := map[string]string{}
 	cached := map[string]bool{}
+	usedBans := map[string]bool{}
 
 	for _, d := range domains {
 		// A site stored before its checks became steps gets them now, the same as on save.
@@ -200,6 +206,11 @@ func (rt *Router) Swap(domains []config.Domain, services []config.Service) {
 		s.root = compile(d.Routes, svc, specs, prep{
 			limiter: func(nodeID string, rps, burst int) *edgeguard.Limiter {
 				return rt.limiterFor(d.ID+"/"+nodeID, rps, burst)
+			},
+			// Who is banned stays when the routes change, as long as the step is there.
+			bans: func(nodeID string) *banList {
+				usedBans[d.ID+"/"+nodeID] = true
+				return rt.banListFor(d.ID + "/" + nodeID)
 			},
 			// The CRS is compiled once per setting and reused: changing routes never rebuilds it.
 			firewall: func(w config.WAF) coraza.WAF {
@@ -240,6 +251,7 @@ func (rt *Router) Swap(domains []config.Domain, services []config.Service) {
 	rt.table.Store(t)
 	rt.waf.Keep(wafKeys)
 	rt.cache.Keep(cached) // a site with its cache switched off (or removed) frees its answers
+	rt.keepBans(usedBans)
 	rt.mu.Lock()
 	rt.wafErr = wafErr
 	rt.mu.Unlock()
@@ -301,6 +313,7 @@ func rulesOf(owner *node, p prep) []*rule {
 type prep struct {
 	limiter  func(nodeID string, rps, burst int) *edgeguard.Limiter
 	firewall func(config.WAF) coraza.WAF
+	bans     func(nodeID string) *banList
 }
 
 func compile(g config.RouteGraph, svc map[string]config.Service, specs map[string]upstream.Spec, p prep) *node {
@@ -365,8 +378,9 @@ type exchange struct {
 	site   *site
 	start  time.Time
 	origin edgeguard.Origin
-	asn    string // the visitor's network, when the GeoIP data has one
-	hops   int    // passes through this edge before this one (loop.go)
+	asn    string  // the visitor's network, when the GeoIP data has one
+	hops   int     // passes through this edge before this one (loop.go)
+	watch  []*node // ban steps this request passed that count refused answers (bans.go)
 }
 
 func newRay() string {
@@ -382,6 +396,7 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	ray := newRay()
 	w.Header().Set("Ayana-Ray", ray)
+	dropOwnHeaders(r.Header) // what a ban step tells a service is never taken from a visitor
 
 	// Behind cloudflared the connection comes from 127.0.0.1 over plain HTTP; the visitor
 	// is in CF-Connecting-IP and used HTTPS. Read that only from trusted proxies.
@@ -445,6 +460,7 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	x := &exchange{w: sw, r: r, rec: rec, site: s, start: start, origin: o, hops: hops}
 	defer func() {
 		rec.Status, rec.LatencyMs = sw.Status(), ms(start)
+		rt.settle(x, rec.Status)
 		rt.hub.Observe(*rec)
 	}()
 	rt.locate(x) // the visitor's country and network, for matches and country steps
@@ -610,7 +626,8 @@ func (rt *Router) walk(x *exchange, n *node, retryable bool) (failed bool) {
 
 	case config.NodeRewrite, config.NodeHeaders, config.NodeBodyRewrite, config.NodeFailover, config.NodeBalance, config.NodeRetry,
 		config.NodeLimit, config.NodeLogin, config.NodeCache, config.NodeMaintenance, config.NodeWaitroom,
-		config.NodeFirewall, config.NodeGeo, config.NodeClean:
+		config.NodeFirewall, config.NodeGeo, config.NodeClean,
+		config.NodeBan, config.NodeCORS, config.NodeBodyLimit, config.NodeCompress:
 		return rt.step(x, n, retryable) // steps.go
 	}
 	rt.fail(x, http.StatusBadGateway, "no_route")
@@ -636,14 +653,24 @@ func (rt *Router) split(x *exchange, n *node, retryable bool) bool {
 		}
 		return true
 	}
-	pick := mrand.IntN(total)
 	first := 0
-	for i, l := range cands {
-		if pick < l.weight {
-			first = i
-			break
+	if n.cfg.StickyBy != "" {
+		// The same visitor, the same cable; the cookie that says so is signed (sticky.go).
+		chosen := rt.stickyPick(x, n, cands, total)
+		for i, l := range cands {
+			if l == chosen {
+				first = i
+			}
 		}
-		pick -= l.weight
+	} else {
+		pick := mrand.IntN(total)
+		for i, l := range cands {
+			if pick < l.weight {
+				first = i
+				break
+			}
+			pick -= l.weight
+		}
 	}
 	order := append([]*link{cands[first]}, append(append([]*link{}, cands[:first]...), cands[first+1:]...)...)
 	return rt.tryInOrder(x, order, 2, retryable)

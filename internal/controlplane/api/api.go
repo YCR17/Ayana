@@ -154,6 +154,8 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("POST /v1/domains/{id}/waf/exclusions", s.addExclusion)
 	m.HandleFunc("GET /v1/domains/{id}/cache", s.cacheStats)
 	m.HandleFunc("POST /v1/domains/{id}/cache/purge", s.purgeCache)
+	m.HandleFunc("GET /v1/domains/{id}/bans", s.bans)
+	m.HandleFunc("DELETE /v1/domains/{id}/bans/{node}", s.unban)
 	m.HandleFunc("GET /v1/requests/{ray}", s.getRequest)
 	m.HandleFunc("GET /v1/ui/{key}", s.getUI)
 	m.HandleFunc("PUT /v1/ui/{key}", s.putUI)

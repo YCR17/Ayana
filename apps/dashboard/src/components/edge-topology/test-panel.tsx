@@ -5,7 +5,7 @@ import { Check, CircleSlash, Loader2, Play, Send, X } from "lucide-react";
 import type { ApiDomain, ApiNode, ApiService } from "@/lib/api-types";
 import { api, apiEnabled, type ApiError } from "@/lib/api";
 import { cn } from "@/lib/format";
-import { frontOf, oneWay, passWay, rewritePath, ruleName, stepLabel, twoWay, type Trail } from "./model";
+import { BAN_PATHS, frontOf, oneWay, passWay, pathHits, rewritePath, ruleName, stepLabel, twoWay, type Trail } from "./model";
 
 /*
   Send a test request from the map, like a test packet in a network simulator: a real request
@@ -178,6 +178,15 @@ export function dryRun(site: ApiDomain, req: Req, services: ApiService[]): { edg
       case "waitroom":
         steps.push({ word: stepLabel(n), detail: "in, unless it is full", state: "info" });
         return true;
+      case "cors":
+        steps.push({ word: stepLabel(n), detail: "a browser call from a listed origin gets the CORS headers; its preflight is answered here", state: "info" });
+        return true;
+      case "body_limit":
+        steps.push({ word: stepLabel(n), detail: "a bigger request body is turned away: 413", state: "info" });
+        return true;
+      case "compress":
+        steps.push({ word: stepLabel(n), detail: "text answers are gzipped for browsers that accept it", state: "info" });
+        return true;
     }
     return true;
   };
@@ -259,6 +268,24 @@ export function dryRun(site: ApiDomain, req: Req, services: ApiService[]): { edg
         const on = next.find((e) => !e.branch);
         steps.push({ word: stepLabel(n), detail: copy ? `a copy goes to ${stepName(site, copy.to, services)}; its answer is thrown away` : "no copy cable yet", state: "info" });
         if (copy) edges.push(copy.id);
+        if (on) {
+          edges.push(on.id);
+          follow(on.to, depth + 1);
+        } else steps.push({ word: "Nowhere to go on", detail: "the request stops here: 502", state: "stop" });
+        return;
+      }
+      case "ban": {
+        const caught = next.find((e) => e.branch === "caught");
+        const on = next.find((e) => !e.branch);
+        if (pathHits(path, n.ban_paths?.length ? n.ban_paths : BAN_PATHS)) {
+          steps.push({ word: stepLabel(n), detail: caught ? `${path} is a decoy: the visitor is banned and goes to ${stepName(site, caught.to, services)}` : `${path} is a decoy: the visitor is banned and gets a 404`, state: "stop" });
+          if (caught) {
+            edges.push(caught.id);
+            follow(caught.to, depth + 1);
+          }
+          return;
+        }
+        steps.push({ word: stepLabel(n), detail: "not a decoy path: goes on (a banned visitor would be caught here)", state: "info" });
         if (on) {
           edges.push(on.id);
           follow(on.to, depth + 1);

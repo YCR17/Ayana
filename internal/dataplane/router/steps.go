@@ -80,6 +80,10 @@ func prepare(n *node, p prep) {
 		}
 	case config.NodeMaintenance:
 		n.ips = edgeguard.ParseIPList(c.AllowIPs)
+	case config.NodeBan:
+		prepareBan(n, p) // bans.go
+	case config.NodeCORS:
+		prepareCORS(n) // extras.go
 	case config.NodeBodyRewrite:
 		prepareBody(n) // body.go
 	case config.NodeLimit:
@@ -120,6 +124,8 @@ func (rt *Router) passBy(x *exchange, n *node, retryable bool) bool {
 		}
 	case config.NodeCondition:
 		return rt.follow(x, branchOf(n, config.BranchElse), retryable)
+	case config.NodeBan:
+		return rt.follow(x, branchOf(n, ""), retryable) // the caught cable is for nobody now
 	case config.NodeMirror:
 		if l := branchOf(n, ""); l != nil {
 			return rt.follow(x, l, retryable)
@@ -461,6 +467,18 @@ func (rt *Router) step(x *exchange, n *node, retryable bool) bool {
 		x.r = r
 		return rt.next(x, n, retryable)
 
+	case config.NodeBan:
+		return rt.banStep(x, n, retryable) // bans.go
+
+	case config.NodeCORS:
+		return rt.corsStep(x, n, retryable) // extras.go
+
+	case config.NodeBodyLimit:
+		return rt.bodyLimit(x, n, retryable)
+
+	case config.NodeCompress:
+		return rt.compress(x, n, retryable)
+
 	case config.NodeCache:
 		return rt.cacheStep(x, n, retryable)
 
@@ -741,6 +759,7 @@ type editWriter struct {
 	http.ResponseWriter
 	set   map[string]string
 	del   []string
+	vary  string // added to Vary, when the answer depends on it
 	wrote bool
 }
 
@@ -753,6 +772,9 @@ func (e *editWriter) WriteHeader(code int) {
 		}
 		for k, v := range e.set {
 			h.Set(k, v)
+		}
+		if e.vary != "" {
+			h.Add("Vary", e.vary)
 		}
 	}
 	e.ResponseWriter.WriteHeader(code)

@@ -7,7 +7,25 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { analyse, filterMap, firewallOf, layout, routeSteps } from "../../apps/dashboard/src/components/edge-topology/model.ts";
+import {
+  addStep,
+  analyse,
+  BAN_PATHS,
+  filterMap,
+  firewallOf,
+  handleOf,
+  layout,
+  oneWay,
+  pathHits,
+  removeStep,
+  routeSteps,
+  SECURE_HEADERS,
+  stepChoices,
+  stepLabel,
+  swapBranches,
+  twoWay,
+  wire,
+} from "../../apps/dashboard/src/components/edge-topology/model.ts";
 
 type Step = { id: string; kind: string; [k: string]: unknown };
 
@@ -188,4 +206,103 @@ test("a destination behind steps is still a destination, and the firewall is rea
   site.routes.nodes.find((n: any) => n.id === "fw").state = "pass";
   assert.equal(firewallOf(site), "off");
   assert.equal(firewallOf(viaService("b", "svc_web")), null, "no firewall step");
+});
+
+/* ---------------- the ban step and its caught cable, and the newer steps ---------------- */
+
+const withBan = () => {
+  const site: any = viaService("a", "svc_web");
+  const res: any = addStep(site, "ban");
+  assert.ok(!res.error, res.error);
+  const d = res.site;
+  d.routes.nodes.push({ id: "trap", kind: "upstream", service_id: "svc_trap", x: 0, y: 0 });
+  return { d, ban: res.nodeId as string };
+};
+
+test("a ban goes in front of the route with its plain cable, and has two ways out", () => {
+  const { d, ban } = withBan();
+  const node = d.routes.nodes.find((n: any) => n.id === ban);
+  assert.equal(node.kind, "ban");
+  assert.ok(twoWay(d, node), "a ban has two cables, wherever it stands");
+  assert.equal(oneWay("ban"), false, "a ban can't stand in front of the router: the engine refuses it");
+  for (const k of ["cors", "body_limit", "compress"]) assert.ok(oneWay(k), `${k} is one-way`);
+  assert.deepEqual(
+    d.routes.edges.filter((e: any) => e.from === ban).map((e: any) => e.branch),
+    [undefined],
+    "the plain cable only, until a caught one is drawn",
+  );
+});
+
+test("a cable drawn from the caught dot is the caught cable, and the plain one stays", () => {
+  const { d, ban } = withBan();
+  const res: any = wire(d, ban, { nodeId: "trap" }, "caught");
+  assert.ok(!res.error, res.error);
+  const outs = res.site.routes.edges.filter((e: any) => e.from === ban);
+  assert.deepEqual(outs.map((e: any) => e.branch).sort(), [undefined, "caught"].sort());
+  assert.equal(handleOf(res.site.routes.nodes.find((n: any) => n.id === ban), outs.find((e: any) => e.branch === "caught")), "caught");
+
+  // A second one from the same dot takes the first one's place.
+  res.site.routes.nodes.push({ id: "trap2", kind: "upstream", service_id: "svc_trap2", x: 0, y: 0 });
+  const again: any = wire(res.site, ban, { nodeId: "trap2" }, "caught");
+  const caught = again.site.routes.edges.filter((e: any) => e.from === ban && e.branch === "caught");
+  assert.equal(caught.length, 1);
+  assert.equal(caught[0].to, "trap2");
+});
+
+test("where the caught cable goes shows on the map as a destination nobody reaches by chance", () => {
+  const { d, ban } = withBan();
+  const res: any = wire(d, ban, { nodeId: "trap" }, "caught");
+  const { links } = analyse({ sites: [res.site], services: [service("svc_web", []), service("svc_trap", [])] } as any);
+  const trap = links.find((l: any) => l.target === "svc:svc_trap");
+  const app = links.find((l: any) => l.target === "svc:svc_web");
+  assert.ok(trap && app, "both destinations are drawn");
+  assert.equal(trap.share, 0, "no share of the traffic is assumed to be caught");
+  assert.equal(app.share, 1, "everyone else goes on");
+  assert.match(trap.match ?? "", /caught/);
+});
+
+test("taking a ban out joins the route back up and drops its caught cable", () => {
+  const { d, ban } = withBan();
+  const wired: any = wire(d, ban, { nodeId: "trap" }, "caught");
+  const out = removeStep(wired.site, ban);
+  assert.equal(out.routes.nodes.some((n: any) => n.id === ban), false);
+  assert.equal(out.routes.edges.some((e: any) => e.from === ban || e.to === ban), false);
+  const { links } = analyse({ sites: [out], services: [service("svc_web", [])] } as any);
+  assert.equal(links.find((l: any) => l.target === "svc:svc_web")?.share, 1, "the way on still works");
+});
+
+test("swapping a ban's cables turns the plain one into the caught one", () => {
+  const { d, ban } = withBan();
+  const wired: any = wire(d, ban, { nodeId: "trap" }, "caught");
+  const before = wired.site.routes.edges.filter((e: any) => e.from === ban).map((e: any) => `${e.to}:${e.branch ?? ""}`).sort();
+  const swapped: any = swapBranches(wired.site, ban);
+  const after = swapped.site.routes.edges.filter((e: any) => e.from === ban).map((e: any) => `${e.to}:${e.branch ?? ""}`).sort();
+  assert.notDeepEqual(before, after);
+  assert.ok(after.includes("trap:") && after.some((x: string) => x.endsWith(":caught")));
+});
+
+test("secure headers is a headers step with the usual protective headers filled in", () => {
+  const { kind, props } = stepChoices.secure_headers;
+  assert.equal(kind, "headers");
+  assert.equal(props.set_response_headers, SECURE_HEADERS);
+  assert.equal(SECURE_HEADERS["X-Content-Type-Options"], "nosniff");
+  assert.ok(props.remove_response_headers?.includes("X-Powered-By"));
+  const res: any = addStep(viaService("a", "svc_web"), "secure_headers");
+  assert.ok(!res.error);
+  const n = res.site.routes.nodes.find((x: any) => x.id === res.nodeId);
+  assert.equal(n.kind, "headers");
+  assert.equal(stepLabel(n), `Headers · ${Object.keys(SECURE_HEADERS).length + 2}`);
+});
+
+test("the labels of the newer steps", () => {
+  assert.equal(stepLabel({ id: "x", kind: "ban", ban_minutes: 60, x: 0, y: 0 } as any), "Ban · 60 min");
+  assert.equal(stepLabel({ id: "x", kind: "cors", cors_origins: ["https://a.dev"], x: 0, y: 0 } as any), "CORS · 1 origin");
+  assert.equal(stepLabel({ id: "x", kind: "body_limit", max_body_kb: 2048, x: 0, y: 0 } as any), "Body ≤ 2 MB");
+  assert.equal(stepLabel({ id: "x", kind: "compress", x: 0, y: 0 } as any), "Compress");
+});
+
+test("a decoy path is read the way the edge reads it", () => {
+  for (const p of ["/.env", "/.env.local", "/.git/config", "/phpmyadmin/index.php", "/server-status"]) assert.ok(pathHits(p, BAN_PATHS), `${p} is a decoy`);
+  for (const p of ["/", "/shop", "/environment", "/.well-known/acme-challenge/x"]) assert.ok(!pathHits(p, BAN_PATHS), `${p} is not`);
+  assert.ok(pathHits("/api/v1", ["/api"]) && !pathHits("/apis", ["/api"]), "a path covers what is under it, not what only starts the same");
 });

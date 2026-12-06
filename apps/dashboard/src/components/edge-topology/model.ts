@@ -158,7 +158,9 @@ export function analyse(state: ApiEdgeState, tunnels?: TunnelInfo): { targets: M
       }
       const mid = twoWay(site, n); // a copy or a match further along: two cables
       kids.forEach((e, i) => {
-        if (n.kind === "splitter") walk(e.to, share * ((e.weight ?? 0) / 100), shadow, match, e.weight);
+        // A ban: the way on carries what came in; the caught cable is for the few it catches.
+        if (n.kind === "ban") walk(e.to, e.branch === "caught" ? 0 : share, shadow, e.branch === "caught" ? "caught by the ban" : match, undefined);
+        else if (n.kind === "splitter") walk(e.to, share * ((e.weight ?? 0) / 100), shadow, match, e.weight);
         else if (n.kind === "mirror" && (!mid || e.branch === "copy")) walk(e.to, share * ((n.sample_rate_pct ?? 0) / 100), true, match, undefined);
         else if (n.kind === "mirror") walk(e.to, share, shadow, match, undefined);
         else if (n.kind === "match" && mid && (e.branch === "else" || kids.length === 1)) walk(e.to, share, shadow, match, undefined);
@@ -360,7 +362,7 @@ export type TopoNodeData = {
   /** a step in front of the router: every request of its site passes it */
   front?: boolean;
   /** a copy or a match further along: its two ways out, each with its own handle */
-  ways?: "copy" | "match";
+  ways?: "copy" | "match" | "ban";
   /** how this step can be switched off, and what its being off means (offWays, offWord) */
   off?: { ways: ApiStepState[]; cables?: { id: string; label: string }[]; word?: string };
   /** visitors: requests a second across every site on screen */
@@ -668,7 +670,7 @@ function layoutInner(state: ApiEdgeState, opts: Parameters<typeof layout>[1]): {
               readOnly: opts.readOnly,
               warn: stepWarning(s, n),
               front: frontIds.has(nid),
-              ways: twoWay(s, n) ? (n.kind === "mirror" ? "copy" : "match") : undefined,
+              ways: twoWay(s, n) ? (n.kind === "mirror" ? "copy" : n.kind === "ban" ? "ban" : "match") : undefined,
               off: {
                 ways: offWays(s, n),
                 // a split or a balancer off: which cable everything takes
@@ -853,7 +855,9 @@ function layoutInner(state: ApiEdgeState, opts: Parameters<typeof layout>[1]): {
                 : "if matches"
               : src?.kind === "mirror" && twoWay(s, src) && e.branch === "copy"
                 ? "copy"
-                : "";
+                : src?.kind === "ban" && e.branch === "caught"
+                  ? "caught"
+                  : "";
         const parts = [
           src?.kind === "splitter" ? `${e.weight ?? 0}%` : order === 0 ? "main" : order > 0 ? `backup ${order}` : branchWord,
           r > 0 ? `${guess ? "≈ " : ""}${fmtRate(r)}` : "",
@@ -1063,6 +1067,7 @@ function stepWarning(site: ApiDomain, n: ApiNode): string | undefined {
     if (n.kind === "mirror" && !other) return "add the copy cable";
     if (n.kind === "match" && !plain) return "add where matches go";
     if (n.kind === "match" && !other) return "everything goes this way: add one for the rest";
+    if (n.kind === "ban" && !plain) return "everyone else stops here: add the way on";
   }
   if (forwards(n.kind) && n.kind !== "router" && outs.length === 0) return n.kind === "mirror" ? "copies to nothing" : "sends nowhere";
   if (n.kind === "failover" && outs.length === 1) return "add a backup cable";
@@ -1254,7 +1259,7 @@ function shareMap(site: ApiDomain, down?: Set<string>): Map<string, number> {
       // along a route, a match's else cable and a copy's way on carry what came in.
       const intoMatchOffRouter = nodes.get(e.to)?.kind === "match" && n.kind === "router";
       const next =
-        intoMatchOffRouter || n.kind === "maintenance"
+        intoMatchOffRouter || n.kind === "maintenance" || (n.kind === "ban" && e.branch === "caught")
           ? 0
           : n.kind === "match"
             ? mid && (e.branch === "else" || outs.length === 1)
@@ -1403,9 +1408,17 @@ export type StepKind =
   | "firewall"
   | "geo"
   | "clean"
+  | "ban"
+  | "cors"
+  | "body_limit"
+  | "compress"
   | "condition";
 
 export const stepDefaults: Record<StepKind, Partial<ApiNode>> = {
+  ban: { ban_minutes: 30, ban_strikes: 0, ban_tarpit_sec: 0 },
+  cors: { cors_origins: ["https://app.example.com"], cors_credentials: false },
+  body_limit: { max_body_kb: 1024 },
+  compress: {},
   condition: { rules: [{ id: "r1", match: [], steps: [] }] },
   firewall: { waf: { mode: "prevention", ruleset: "owasp-crs-v4", paranoia: 1, anomaly_threshold: 5, exclusions: [] } },
   geo: { geo: { mode: "block", block_countries: [], block_asn: [], allow_ips: [] } },
@@ -1452,6 +1465,10 @@ export const stepWord: Record<StepKind, string> = {
   firewall: "a firewall",
   geo: "a countries step",
   clean: "a clean-errors step",
+  ban: "a ban",
+  cors: "a CORS step",
+  body_limit: "a size limit",
+  compress: "a compression step",
   condition: "a condition",
 };
 
@@ -1486,9 +1503,28 @@ export type StepChoice =
   | "firewall"
   | "geo"
   | "clean"
+  | "ban"
+  | "cors"
+  | "body_limit"
+  | "compress"
+  | "secure_headers"
   | "condition";
 
+/** The headers a site usually wants on every answer: a headers step with them filled in. */
+export const SECURE_HEADERS: Record<string, string> = {
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "SAMEORIGIN",
+  "Referrer-Policy": "strict-origin-when-cross-origin",
+  "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+  "Cross-Origin-Opener-Policy": "same-origin",
+};
+
 export const stepChoices: Record<StepChoice, { kind: StepKind; props: Partial<ApiNode> }> = {
+  secure_headers: { kind: "headers", props: { set_response_headers: SECURE_HEADERS, remove_response_headers: ["Server", "X-Powered-By"] } },
+  ban: { kind: "ban", props: {} },
+  cors: { kind: "cors", props: {} },
+  body_limit: { kind: "body_limit", props: {} },
+  compress: { kind: "compress", props: {} },
   condition: { kind: "condition", props: {} },
   firewall: { kind: "firewall", props: {} },
   geo: { kind: "geo", props: {} },
@@ -1548,6 +1584,21 @@ export function matchLabel(n: ApiNode): string {
   }
 }
 
+/** The decoy paths a ban step watches when it names none (pkg/config BanDefaultPaths). */
+export const BAN_PATHS = ["/.env*", "/.git/*", "/.svn/*", "/.aws/*", "/.ssh/*", "/.DS_Store", "/phpmyadmin*", "/pma/*", "/cgi-bin/*", "/actuator/*", "/server-status"];
+
+/** Whether a path is one of the patterns, as the edge reads them: "/api" covers /api and below, "/a*" any start, "/" everything. */
+export function pathHits(path: string, patterns: string[]): boolean {
+  return patterns.some((p) => {
+    if (p === "/") return true;
+    if (p.endsWith("*")) return path.startsWith(p.slice(0, -1));
+    const base = p.replace(/\/$/, "");
+    return path === base || path.startsWith(`${base}/`);
+  });
+}
+
+const sizeText = (kb: number) => (kb >= 1024 * 1024 && kb % (1024 * 1024) === 0 ? `${kb / 1024 / 1024} GB` : kb >= 1024 && kb % 1024 === 0 ? `${kb / 1024} MB` : `${kb} KB`);
+
 const ttlText = (s: number) => (s >= 3600 && s % 3600 === 0 ? `${s / 3600} h` : s >= 60 && s % 60 === 0 ? `${s / 60} min` : `${s} s`);
 
 /** A route step's name on the map and in lists. */
@@ -1605,6 +1656,16 @@ export function stepLabel(n: ApiNode): string {
     }
     case "clean":
       return "Clean errors";
+    case "ban":
+      return `Ban · ${n.ban_minutes ? `${n.ban_minutes} min` : "30 min"}`;
+    case "cors": {
+      const k = n.cors_origins?.length ?? 0;
+      return `CORS · ${k} ${k === 1 ? "origin" : "origins"}`;
+    }
+    case "body_limit":
+      return `Body ≤ ${sizeText(n.max_body_kb ?? 0)}`;
+    case "compress":
+      return "Compress";
     case "port":
       return "Group port";
     case "condition": {
@@ -1647,7 +1708,12 @@ export function stepFamily(kind: ApiNode["kind"]): StepFamily {
     case "firewall":
     case "geo":
     case "clean":
+    case "ban":
+    case "body_limit":
       return "guard";
+    case "cors":
+    case "compress":
+      return "change";
     case "chaos":
       return "fault";
     default:
@@ -1656,13 +1722,13 @@ export function stepFamily(kind: ApiNode["kind"]): StepFamily {
 }
 
 /** Steps put in front of the everyday route when added (they pass traffic on). */
-const inFront: StepKind[] = ["splitter", "chaos", "rewrite", "headers", "body_rewrite", "failover", "balance", "retry", "limit", "login", "cache", "maintenance", "waitroom", "firewall", "geo", "clean", "condition"];
+const inFront: StepKind[] = ["splitter", "chaos", "rewrite", "headers", "body_rewrite", "failover", "balance", "retry", "limit", "login", "cache", "maintenance", "waitroom", "firewall", "geo", "clean", "ban", "cors", "body_limit", "compress", "condition"];
 /** Steps added from a site's menu in front of the router, for every request of the site. */
-const siteWide: StepKind[] = ["limit", "login", "cache", "firewall", "geo", "clean"];
+const siteWide: StepKind[] = ["limit", "login", "cache", "firewall", "geo", "clean", "cors", "body_limit", "compress"];
 export const isSiteWide = (k: StepKind) => siteWide.includes(k);
 /** One-way steps: one cable out; only these may stand in front of the router (validate.go oneWay). */
 export const oneWay = (k: ApiNode["kind"]) =>
-  ["chaos", "rewrite", "headers", "body_rewrite", "retry", "limit", "login", "cache", "maintenance", "waitroom", "firewall", "geo", "clean", "port"].includes(k);
+  ["chaos", "rewrite", "headers", "body_rewrite", "retry", "limit", "login", "cache", "maintenance", "waitroom", "firewall", "geo", "clean", "port", "cors", "body_limit", "compress"].includes(k);
 
 /** A new port step: a group block's way in or out on the map (it passes requests on untouched). */
 export function addPort(site: ApiDomain): { site: ApiDomain; nodeId: string } {
@@ -2047,18 +2113,22 @@ export function offRouter(d: ApiDomain, id: string): boolean {
   return !!r && d.routes.edges.some((e) => e.from === r.id && e.to === id);
 }
 
-/** A match or a copy further along a route: it has two cables (engine: steps.go, matchStep/mirrorStep). */
+/**
+ * A match or a copy further along a route: it has two cables (engine: steps.go, matchStep/mirrorStep).
+ * A ban has two wherever it stands: the way on, and where the visitors it caught go (bans.go).
+ */
 export function twoWay(d: ApiDomain, n: ApiNode): boolean {
-  return (n.kind === "match" || n.kind === "mirror") && !offRouter(d, n.id);
+  return n.kind === "ban" || ((n.kind === "match" || n.kind === "mirror") && !offRouter(d, n.id));
 }
 
-/** Where a cable of a copy or a match further along leaves it: a copy's "copy" or "on", a match's "yes" or "else". */
-export type WayHandle = "copy" | "on" | "yes" | "else";
+/** Where a cable of a copy, a match or a ban leaves it: a copy's "copy" or "on", a match's "yes" or "else", a ban's "on" or "caught". */
+export type WayHandle = "copy" | "on" | "yes" | "else" | "caught";
 export function handleOf(n: ApiNode, e: ApiEdge): WayHandle {
   if (n.kind === "mirror") return e.branch === "copy" ? "copy" : "on";
+  if (n.kind === "ban") return e.branch === "caught" ? "caught" : "on";
   return e.branch === "else" ? "else" : "yes";
 }
-const branchOfHandle = (h: WayHandle): ApiEdge["branch"] => (h === "copy" ? "copy" : h === "else" ? "else" : undefined);
+const branchOfHandle = (h: WayHandle): ApiEdge["branch"] => (h === "copy" ? "copy" : h === "else" ? "else" : h === "caught" ? "caught" : undefined);
 
 /** The cable that carries a shadow copy's copy: its "copy" cable, or its only cable off the router. */
 export function isCopyCable(d: ApiDomain, e: ApiEdge): boolean {
@@ -2097,7 +2167,7 @@ export function removeStep(site: ApiDomain, nodeId: string): ApiDomain {
   const usual = n.kind === "condition"
     ? outs.find((e) => e.branch === "else")
     : twoWay(d, n)
-    ? n.kind === "mirror"
+    ? n.kind === "mirror" || n.kind === "ban"
       ? outs.find((e) => !e.branch)
       : (outs.find((e) => e.branch === "else") ?? (outs.length === 1 ? outs[0] : undefined))
     : outs.length === 1 && !manyOut(n.kind) && n.kind !== "mirror" && n.kind !== "match"
@@ -2209,8 +2279,8 @@ export function wire(site: ApiDomain, fromId: string, to: { nodeId: string } | {
   } else if (twoWay(d, from)) {
     const outs = d.routes.edges.filter((e) => e.from === fromId);
     // Which of its two cables: the handle it was drawn from, or the one it doesn't have yet.
-    const plain = from.kind === "mirror" ? "on" : "yes";
-    const other = from.kind === "mirror" ? "copy" : "else";
+    const plain = from.kind === "mirror" || from.kind === "ban" ? "on" : "yes";
+    const other = from.kind === "mirror" ? "copy" : from.kind === "ban" ? "caught" : "else";
     const h: WayHandle = (handle as WayHandle | null | undefined) ?? (!outs.some((e) => !e.branch) ? plain : other);
     const branch = branchOfHandle(h);
     if (branch === "copy" && !copyable(dest)) return { error: "The copy goes to a service, an address or a local tunnel. Drag from the copy handle to one of those." };
@@ -2278,7 +2348,7 @@ export function swapBranches(site: ApiDomain, nodeId: string): { site: ApiDomain
   const n = d.routes.nodes.find((x) => x.id === nodeId);
   if (!n || !twoWay(d, n)) return { site: d };
   const outs = d.routes.edges.filter((e) => e.from === nodeId);
-  const mark = n.kind === "mirror" ? "copy" : "else";
+  const mark = n.kind === "mirror" ? "copy" : n.kind === "ban" ? "caught" : "else";
   for (const e of outs) {
     if (e.branch) delete e.branch;
     else e.branch = mark;

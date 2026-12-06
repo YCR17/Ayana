@@ -83,6 +83,8 @@ service; a request that comes round to the same edge twice is stopped with `508 
 | **HTTPS** | Embedded [Caddy](https://caddyserver.com): automatic Let's Encrypt and ZeroSSL, a local CA for IPs and LAN names, wildcard certificates over Cloudflare DNS, your own PEM files, HTTP/2 and HTTP/3. |
 | **Firewall** | [Coraza](https://coraza.io) with the [OWASP CRS](https://coreruleset.org) per site, in Watch or Block mode, with paranoia levels and "allow for this endpoint only" exceptions. Each match shows the payload with the matching part highlighted. |
 | **Access** | Rate limits per IP, API key or header; a filter by country and network (ASN); a login wall per site with passwords (bcrypt), API keys, or JWTs checked against the issuer's JWKS. |
+| **Ban** | A step with two cables. Whoever asks for a decoy path no real visitor would (`/.env`, `/.git/*`, `/phpmyadmin*`, or paths you name) or keeps getting refused is kept off for a while. What it catches goes down the *caught* cable to a service, a fixed answer or anything else; with no such cable a decoy gets a 404 and a banned visitor a 403. The service is told why in `X-Ayana-Caught`, and a visitor can't send that header. The dashboard lists who is banned, with a button to let one off. |
+| **Browsers and speed** | CORS (the browser's preflight answered at the edge, named origins only), secure headers (a headers step with safe defaults), a request size limit (413) and gzip for text answers. A split can keep a visitor on the same branch by address or by a signed cookie: the cookie is HMAC-signed with a secret made when the edge starts and hidden from scripts, so one a visitor writes or changes is ignored. |
 | **Error cleaner** | Rewrites, masks or allowlists response bodies on the statuses you choose, and hides card numbers, tokens and personal data. The original stays on the edge under its ray ID. |
 | **Cache** | An edge cache for GET with request coalescing: many identical requests, one call to the service. |
 | **Behind proxies** | Behind cloudflared, Traefik or a load balancer, Ayana reads the real visitor IP, scheme and host, but only from proxies you trust. |
@@ -358,7 +360,8 @@ day), path rewrite, headers, body rewrite (text and regex, gzip, redirects and c
 load balance (in turn, least busy, sticky, random, a service dying), retry (bodies, POST never
 repeated, time limit), a match and a shadow copy further along a route, a condition's rules
 (each with its own cable), the rate limit, login (people, API keys), cache (paths, merged
-requests), firewall, countries, clean errors, maintenance page and waiting room, steps in front
+requests), firewall, countries, clean errors, ban (decoy paths, its caught cable, who is let
+off), a sticky split by cookie, CORS, the size limit, maintenance page and waiting room, steps in front
 of every route, and every kind of step switched off (passing traffic on, or stopping it). Plus:
 1500 requests while the route is changed 15 times (none may fail), the per-cable numbers the
 map shows, and the values the API must refuse.

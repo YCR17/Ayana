@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeftRight,
+  Ban,
   Braces,
   Clock,
   Construction,
@@ -19,9 +20,13 @@ import {
   Hourglass,
   KeyRound,
   LifeBuoy,
+  Link2,
+  Lock,
+  Minimize2,
   Network,
   Replace,
   RotateCw,
+  Ruler,
   Plus,
   Route,
   Scale,
@@ -38,6 +43,7 @@ import {
 import { Link } from "@/lib/nav";
 import type { ApiStepState, ApiAuth, ApiDomain, ApiEdge, ApiNode, ApiPipeline, ApiService, BodyRule, MatchOn } from "@/lib/api-types";
 import { toApiPipeline, toUiDomain } from "@/lib/adapt";
+import { api, apiEnabled } from "@/lib/api";
 import { cn } from "@/lib/format";
 import { Choice, ToggleRow } from "@/components/ui/form-bits";
 import { createEditorStore, EditorContext } from "@/components/topology/store";
@@ -97,8 +103,18 @@ export const stepGroups: { title: string; items: StepItem[] }[] = [
       { choice: "geo", icon: Globe, word: "Countries", hint: "Keep some out, or let only some in" },
       { choice: "cache", icon: Database, word: "Cache", hint: "Keep answers for a while" },
       { choice: "clean", icon: EyeOff, word: "Clean errors", hint: "Hide stack traces and secrets" },
+      { choice: "ban", icon: Ban, word: "Ban", hint: "Decoy paths and repeat offenders, with a cable for the caught" },
+      { choice: "body_limit", icon: Ruler, word: "Size limit", hint: "Turn away too-big request bodies" },
       { choice: "waitroom", icon: Hourglass, word: "Waiting room", hint: "At most N at once" },
       { choice: "maintenance", icon: Construction, word: "Maintenance", hint: "A page, you still get in" },
+    ],
+  },
+  {
+    title: "Browsers and speed",
+    items: [
+      { choice: "cors", icon: Link2, word: "CORS", hint: "Let other sites’ pages call this one" },
+      { choice: "secure_headers", icon: Lock, word: "Secure headers", hint: "Safe defaults on every answer" },
+      { choice: "compress", icon: Minimize2, word: "Compress", hint: "Gzip text and JSON answers" },
     ],
   },
   {
@@ -133,6 +149,10 @@ export const stepIcon: Record<string, LucideIcon> = {
   firewall: ShieldCheck,
   geo: Globe,
   clean: EyeOff,
+  ban: Ban,
+  cors: Link2,
+  body_limit: Ruler,
+  compress: Minimize2,
 };
 /** A family's colours: the icon tile, and its name in the key. */
 export const familyTone: Record<StepFamily, { tile: string; dot: string; word: string }> = {
@@ -221,6 +241,10 @@ const stepTitle: Record<string, string> = {
   firewall: "Firewall",
   geo: "Countries",
   clean: "Clean errors",
+  ban: "Ban",
+  cors: "CORS",
+  body_limit: "Size limit",
+  compress: "Compress",
   condition: "Condition",
 };
 
@@ -376,6 +400,18 @@ export function StepPanel({
             <Slider key={e.id + (e.weight ?? 0)} id={`${f}-${e.id}`} label={nodeName(site, e.to, services)} value={e.weight ?? 0} readOnly={readOnly} onCommit={(w) => onEdgeWeight(e.id, w)} />
           ))}
           {outs.length > 0 && <p className="text-[12.5px] text-muted">The other branches share what is left. Drag from the split to add one.</p>}
+          <Choice
+            label="Keep a visitor on the same branch"
+            value={node.sticky_by ?? ""}
+            onChange={(v) => !readOnly && onChange({ sticky_by: v || undefined }, v === "ip" ? "split sticks by address" : v === "cookie" ? "split sticks by cookie" : "split no longer sticks")}
+            options={[
+              { value: "", label: "No", hint: "Every request by chance" },
+              { value: "ip", label: "By address", hint: "Same address, same branch" },
+              { value: "cookie", label: "By cookie", hint: "Same browser, same branch" },
+            ]}
+          />
+          {node.sticky_by === "cookie" && <p className="text-[12.5px] text-muted">The cookie is signed by the edge and hidden from scripts, so a visitor can’t write or change it to pick a branch: a cookie that doesn’t check out is ignored. The service never sees it.</p>}
+          {node.sticky_by === "ip" && <p className="text-[12.5px] text-muted">Goes by the address the edge works out for the visitor; nothing a visitor sends changes it. Visitors behind one shared address land together.</p>}
         </div>
       )}
 
@@ -766,6 +802,69 @@ function MatchForm({
   );
 }
 
+type Banned = { node: string; ip: string; reason: string; since: string; until: string; hits: number };
+
+const leftText = (until: string) => {
+  const s = Math.max(0, Math.round((new Date(until).getTime() - Date.now()) / 1000));
+  return s >= 3600 ? `${Math.round(s / 3600)} h` : s >= 60 ? `${Math.round(s / 60)} min` : `${s} s`;
+};
+
+/** Who this ban step keeps off right now, with a way to let one off. Quiet when nobody is. */
+function BansList({ siteId, stepId }: { siteId: string; stepId: string }) {
+  const [list, setList] = useState<Banned[] | null>(null);
+  const [busy, setBusy] = useState("");
+  useEffect(() => {
+    if (!apiEnabled) return;
+    let stop = false;
+    const pull = () =>
+      api
+        .get<Banned[]>(`/v1/domains/${siteId}/bans`)
+        .then((l) => !stop && setList(l.filter((b) => b.node === stepId)))
+        .catch(() => {});
+    void pull();
+    const t = setInterval(pull, 5000);
+    return () => {
+      stop = true;
+      clearInterval(t);
+    };
+  }, [siteId, stepId]);
+  if (!list?.length) return <p className="text-[12.5px] text-muted">Nobody is banned right now.</p>;
+  return (
+    <div className="flex flex-col gap-1">
+      <p className="label">Kept off now · {list.length}</p>
+      <ul className="flex flex-col gap-1">
+        {list.slice(0, 20).map((b) => (
+          <li key={b.ip} className="flex items-center gap-2 rounded-xl bg-surface px-3 py-2">
+            <span className="min-w-0 flex-1">
+              <span className="num block truncate text-[13px] font-medium">{b.ip}</span>
+              <span className="block truncate text-[11.5px] text-muted" title={b.reason}>
+                {b.reason} · {b.hits} {b.hits === 1 ? "request" : "requests"} · {leftText(b.until)} left
+              </span>
+            </span>
+            <button
+              type="button"
+              className="btn btn--quiet btn--sm"
+              aria-busy={busy === b.ip}
+              disabled={busy === b.ip}
+              onClick={() => {
+                setBusy(b.ip);
+                api
+                  .del(`/v1/domains/${siteId}/bans/${stepId}?ip=${encodeURIComponent(b.ip)}`)
+                  .then(() => setList((l) => (l ?? []).filter((x) => x.ip !== b.ip)))
+                  .catch(() => {})
+                  .finally(() => setBusy(""));
+              }}
+            >
+              Let off
+            </button>
+          </li>
+        ))}
+      </ul>
+      {list.length > 20 && <p className="text-[12px] text-muted">and {list.length - 20} more</p>}
+    </div>
+  );
+}
+
 const moreForms: Record<string, true> = {
   rewrite: true,
   headers: true,
@@ -781,6 +880,10 @@ const moreForms: Record<string, true> = {
   firewall: true,
   geo: true,
   clean: true,
+  ban: true,
+  cors: true,
+  body_limit: true,
+  compress: true,
 };
 
 const emptyAuth = (kind: ApiAuth["kind"], was?: ApiAuth): ApiAuth => ({
@@ -1080,6 +1183,7 @@ function StepForm({
               ? "Drag more cables from this step to the services that share the load."
               : `Shared between ${outs.map((o) => o.name).join(", ")}. A service that is down is skipped; a failed request gets one more try on another.`,
           )}
+          {node.balance === "sticky" && note("Sticky goes by the visitor’s address as the edge works it out. A header or a cookie a visitor sends does not change which service they get.")}
         </>
       );
     case "retry":
@@ -1269,6 +1373,91 @@ function StepForm({
           {note(outs.length ? <>Everyone else gets a 503 page that says it will be back soon. Listed addresses go on to {next}.</> : "Everyone gets a 503 page that says it will be back soon.")}
         </>
       );
+    case "ban": {
+      const to = (b: string) => {
+        const e = site?.routes.edges.find((x) => x.from === node.id && (b ? x.branch === b : !x.branch));
+        return e ? outs.find((o) => o.id === e.id)?.name : undefined;
+      };
+      const caught = site ? site.routes.edges.some((x) => x.from === node.id && x.branch === "caught") : false;
+      return (
+        <>
+          <LinesField
+            id={`${f}-bp`}
+            label="Decoy paths (empty: the usual ones)"
+            rows={3}
+            value={node.ban_paths ?? []}
+            readOnly={readOnly}
+            placeholder={"/.env*\n/.git/*\n/wp-admin*\n/phpmyadmin*"}
+            onCommit={(v) => onChange({ ban_paths: v.length ? v : undefined }, "ban: decoy paths")}
+          />
+          <div className="grid grid-cols-2 gap-3">
+            <Field id={`${f}-bm`} label="Kept off for" type="number" unit="min" value={node.ban_minutes || 30} readOnly={readOnly} onCommit={(v) => onChange({ ban_minutes: Math.max(1, Math.min(10080, num(v, 30))) }, `ban for ${v} min`)} />
+            <Field id={`${f}-bt`} label="Decoy waits" type="number" unit="s" value={node.ban_tarpit_sec ?? 0} readOnly={readOnly} onCommit={(v) => onChange({ ban_tarpit_sec: Math.max(0, Math.min(10, num(v, 0))) }, `ban: decoy waits ${v} s`)} />
+          </div>
+          <Field
+            id={`${f}-bs`}
+            label="Also ban after refused answers in a minute (0: never)"
+            type="number"
+            value={node.ban_strikes ?? 0}
+            readOnly={readOnly}
+            onCommit={(v) => onChange({ ban_strikes: Math.max(0, Math.min(1000, num(v, 0))) || undefined }, `ban after ${v} refused answers`)}
+          />
+          <LinesField id={`${f}-ba`} label="Never ban these addresses" rows={2} value={node.allow_ips ?? []} readOnly={readOnly} placeholder={"203.0.113.7\n10.0.0.0/8"} onCommit={(v) => onChange({ allow_ips: v }, "ban: addresses it never bans")} />
+          <ToggleRow
+            label="Banned visitors get a refusal"
+            hint="Only the first request goes down the caught cable; the rest get 403"
+            checked={!!node.ban_refuse}
+            onChange={(v) => !readOnly && onChange({ ban_refuse: v || undefined }, `ban refuses repeat visits ${v ? "on" : "off"}`)}
+          />
+          {site && (
+            <BranchRows
+              rows={[
+                { word: "Everyone else, on to", name: to(""), hint: "drag from the step’s ON dot to where requests go next" },
+                { word: "Caught, to", name: to("caught"), hint: "drag from the step’s CAUGHT dot to a service, a fixed response or anything else", dashed: true },
+              ]}
+            />
+          )}
+          {note(
+            caught
+              ? "A caught request goes down the caught cable with the headers X-Ayana-Caught (honeypot or banned) and X-Ayana-Ban-Step. If that service is down, the visitor gets a 404."
+              : "With no caught cable, a decoy gets a 404 and a banned visitor a 403. Draw one to send them to a service of your own instead.",
+          )}
+          {site && site.id !== "loose" && <BansList siteId={site.id} stepId={node.id} />}
+        </>
+      );
+    }
+    case "cors":
+      return (
+        <>
+          <LinesField id={`${f}-co`} label="Origins that may call" rows={3} value={node.cors_origins ?? []} readOnly={readOnly} placeholder={"https://app.example.com\nhttps://*.example.com"} onCommit={(v) => onChange({ cors_origins: v }, "cors: origins")} />
+          <LinesField id={`${f}-cm`} label="Methods (empty: the usual ones)" rows={2} value={node.cors_methods ?? []} readOnly={readOnly} placeholder={"GET\nPOST"} onCommit={(v) => onChange({ cors_methods: v.length ? v.map((x) => x.toUpperCase()) : undefined }, "cors: methods")} />
+          <LinesField id={`${f}-ch`} label="Headers (empty: what the browser asks for)" rows={2} value={node.cors_headers ?? []} readOnly={readOnly} placeholder={"Content-Type\nAuthorization"} onCommit={(v) => onChange({ cors_headers: v.length ? v : undefined }, "cors: headers")} />
+          <ToggleRow label="Allow cookies and logins" hint="Needs every origin named, never *" checked={!!node.cors_credentials} onChange={(v) => !readOnly && onChange({ cors_credentials: v || undefined }, `cors cookies ${v ? "on" : "off"}`)} />
+          <Field id={`${f}-cx`} label="Browsers remember the answer for" type="number" unit="s" value={node.cors_max_age_s || 600} readOnly={readOnly} onCommit={(v) => onChange({ cors_max_age_s: Math.max(0, Math.min(86400, num(v, 600))) }, `cors remembered ${v} s`)} />
+          {note(<>The browser’s question before a call is answered here and never reaches {next}. Origins not listed get no CORS headers, so the browser blocks them.</>)}
+        </>
+      );
+    case "body_limit":
+      return (
+        <>
+          <Field id={`${f}-kb`} label="Biggest request body" type="number" unit="KB" value={node.max_body_kb ?? 1024} readOnly={readOnly} onCommit={(v) => onChange({ max_body_kb: Math.max(1, num(v, 1024)) }, `body limit ${v} KB`)} />
+          <div className="-mt-3 flex flex-wrap gap-1.5">
+            {[
+              [128, "128 KB"],
+              [1024, "1 MB"],
+              [10240, "10 MB"],
+              [102400, "100 MB"],
+            ].map(([kb, w]) => (
+              <button key={kb} type="button" disabled={readOnly} onClick={() => onChange({ max_body_kb: kb as number }, `body limit ${w}`)} className={cn("h-7 rounded-full px-2.5 text-[12px] font-medium", node.max_body_kb === kb ? "bg-ink text-white" : "bg-surface text-ink-2 hover:bg-surface-2")}>
+                {w}
+              </button>
+            ))}
+          </div>
+          {note(<>A request with a bigger body gets a 413 and never reaches {next}. Uploads sent in pieces are cut off at the limit.</>)}
+        </>
+      );
+    case "compress":
+      return note(<>Text, JSON, scripts and SVG coming back from {next} are sent gzipped to browsers that ask for it. Small answers, images, streams and answers the service already compressed pass as they are. Put it before a cache, not after.</>);
     case "waitroom":
       return (
         <>

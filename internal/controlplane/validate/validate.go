@@ -225,7 +225,8 @@ func oneWay(k config.NodeKind) bool {
 	switch k {
 	case config.NodeChaos, config.NodeRewrite, config.NodeHeaders, config.NodeBodyRewrite, config.NodeRetry,
 		config.NodeLimit, config.NodeLogin, config.NodeCache, config.NodeMaintenance, config.NodeWaitroom,
-		config.NodeFirewall, config.NodeGeo, config.NodeClean, config.NodePort:
+		config.NodeFirewall, config.NodeGeo, config.NodeClean, config.NodePort,
+		config.NodeCORS, config.NodeBodyLimit, config.NodeCompress:
 		return true
 	}
 	return false
@@ -519,7 +520,58 @@ func routes(g config.RouteGraph, serviceIDs map[string]bool) []Problem {
 				}
 			}
 			addIPs(path+".geo.allow_ips", g.AllowIP)
-		case config.NodeClean:
+		case config.NodeClean, config.NodeCompress:
+		case config.NodeBan:
+			addIPs(path+".allow_ips", n.AllowIPs)
+			for _, p := range n.BanPaths {
+				if !strings.HasPrefix(p, "/") {
+					add(path+".ban_paths", "%q: a path starts with /, like /.env or /admin*", p)
+				}
+			}
+			if n.BanMinutes < 0 || n.BanMinutes > config.BanMaxMinutes {
+				add(path+".ban_minutes", "use 1 minute to 7 days (0 = %d minutes)", config.BanDefaultMinutes)
+			}
+			if n.BanTarpitSec < 0 || n.BanTarpitSec > config.BanMaxTarpitSec {
+				add(path+".ban_tarpit_sec", "use 0 to %d seconds", config.BanMaxTarpitSec)
+			}
+			if n.BanStrikes < 0 || n.BanStrikes > 1000 {
+				add(path+".ban_strikes", "use 0 (off) to 1000 refused answers a minute")
+			}
+		case config.NodeCORS:
+			if len(n.CORSOrigins) == 0 {
+				add(path+".cors_origins", "name the origins that may call, like https://app.example.com")
+			}
+			for _, o := range n.CORSOrigins {
+				o = strings.TrimSpace(o)
+				if o == "*" {
+					if n.CORSCredentials {
+						add(path+".cors_credentials", "cookies can't go to every origin: name them one by one")
+					}
+					continue
+				}
+				u, err := url.Parse(strings.Replace(o, "://*.", "://", 1))
+				bare := err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" && (u.Path == "" || u.Path == "/") && u.RawQuery == "" && u.User == nil
+				if !bare {
+					add(path+".cors_origins", "%q: write an origin like https://app.example.com (or https://*.example.com)", o)
+				}
+			}
+			for _, m := range n.CORSMethods {
+				if !headerName.MatchString(m) {
+					add(path+".cors_methods", "%q is not a method", m)
+				}
+			}
+			for _, h := range n.CORSHeaders {
+				if !headerName.MatchString(h) {
+					add(path+".cors_headers", "%q is not a header name", h)
+				}
+			}
+			if n.CORSMaxAge < 0 || n.CORSMaxAge > 86400 {
+				add(path+".cors_max_age_s", "use 0 to 86400 seconds")
+			}
+		case config.NodeBodyLimit:
+			if n.MaxBodyKB < 1 || n.MaxBodyKB > 10*1024*1024 {
+				add(path+".max_body_kb", "use 1 KB or more (up to 10 GB)")
+			}
 		case config.NodeMaintenance:
 			addIPs(path+".allow_ips", n.AllowIPs)
 		case config.NodeWaitroom:
@@ -554,6 +606,11 @@ func routes(g config.RouteGraph, serviceIDs map[string]bool) []Problem {
 				add(path+".tunnel_id", "use 3 to 64 lowercase letters, digits, dots, dashes or underscores, like tun_budi")
 			}
 		case config.NodeSplitter:
+			switch n.StickyBy {
+			case "", "ip", "cookie":
+			default:
+				add(path+".sticky_by", "use ip or cookie, or leave it empty")
+			}
 		default:
 			add(path+".kind", "unknown kind %q", n.Kind)
 		}
@@ -592,8 +649,9 @@ func routes(g config.RouteGraph, serviceIDs map[string]bool) []Problem {
 		case e.Branch == "":
 		case e.Branch == config.BranchElse && okF && from.Kind == config.NodeMatch:
 		case e.Branch == config.BranchCopy && okF && from.Kind == config.NodeMirror:
+		case e.Branch == config.BranchCaught && okF && from.Kind == config.NodeBan:
 		default:
-			add(path+".branch", "%q: only a match has an else cable, and only a shadow copy a copy cable", e.Branch)
+			add(path+".branch", "%q: only a match has an else cable, a shadow copy a copy cable and a ban a caught cable", e.Branch)
 		}
 		if !okF || !okT {
 			add(path, "connects a step that does not exist")
@@ -632,6 +690,18 @@ func routes(g config.RouteGraph, serviceIDs map[string]bool) []Problem {
 			if len(es) > 0 {
 				add("routes", "%s %q is an end point and can't send traffic on", n.Kind, id)
 			}
+		case config.NodeBan:
+			plain, caught := 0, 0
+			for _, e := range es {
+				if e.Branch == config.BranchCaught {
+					caught++
+				} else {
+					plain++
+				}
+			}
+			if plain > 1 || caught > 1 {
+				add("routes", "ban %q has one plain cable and one caught cable at most", id)
+			}
 		case config.NodeMatch, config.NodeMirror:
 			// Off the router: one cable. Further along: two at most, one plain and one branch.
 			if offRouter[id] {
@@ -658,7 +728,8 @@ func routes(g config.RouteGraph, serviceIDs map[string]bool) []Problem {
 			}
 		case config.NodeChaos, config.NodeRewrite, config.NodeHeaders, config.NodeBodyRewrite, config.NodeRetry,
 			config.NodeLimit, config.NodeLogin, config.NodeCache, config.NodeMaintenance, config.NodeWaitroom,
-			config.NodeFirewall, config.NodeGeo, config.NodeClean, config.NodePort:
+			config.NodeFirewall, config.NodeGeo, config.NodeClean, config.NodePort,
+			config.NodeCORS, config.NodeBodyLimit, config.NodeCompress:
 			if len(es) > 1 {
 				add("routes", "%s %q can send to one step only", n.Kind, id)
 			}

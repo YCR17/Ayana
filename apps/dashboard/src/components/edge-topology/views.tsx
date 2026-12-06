@@ -30,11 +30,13 @@ import {
   Laptop,
   Link2,
   Lock,
+  Minimize2,
   Network,
   Plus,
   Power,
   Replace,
   Route,
+  Ruler,
   Search,
   Server,
   ShieldCheck,
@@ -125,6 +127,10 @@ const doChoices: { choice: StepChoice; icon: LucideIcon; word: string }[] = [
   { choice: "geo", icon: Globe, word: "Countries" },
   { choice: "cache", icon: Database, word: "Cache" },
   { choice: "clean", icon: EyeOff, word: "Clean errors" },
+  { choice: "body_limit", icon: Ruler, word: "Size limit" },
+  { choice: "cors", icon: Link2, word: "CORS" },
+  { choice: "secure_headers", icon: Lock, word: "Secure headers" },
+  { choice: "compress", icon: Minimize2, word: "Compress" },
   { choice: "waitroom", icon: Hourglass, word: "Waiting room" },
   { choice: "maintenance", icon: Construction, word: "Maintenance" },
   { choice: "chaos", icon: Zap, word: "Fault" },
@@ -445,9 +451,10 @@ function StepSwitch({ state, off, onSet, readOnly }: { state: ApiStepState; off:
   );
 }
 
-const wayWords: Record<"copy" | "match", [string, string, WayHandle, WayHandle]> = {
+const wayWords: Record<"copy" | "match" | "ban", [string, string, WayHandle, WayHandle]> = {
   copy: ["on", "copy", "on", "copy"],
   match: ["yes", "else", "yes", "else"],
+  ban: ["on", "caught", "on", "caught"],
 };
 
 /* ---------------- a condition: steps inside a step ---------------- */
@@ -815,7 +822,7 @@ function StepNode({ data }: { data: TopoNode["data"] }) {
             position={Position.Right}
             isConnectable={!data.readOnly}
             title={ways[1]}
-            className={cn("!size-2.5 !border-2", data.ways === "copy" ? "!border-dashed !border-ink !bg-bg" : "!border-bg !bg-ink-2")}
+            className={cn("!size-2.5 !border-2", data.ways === "copy" || data.ways === "ban" ? "!border-dashed !border-ink !bg-bg" : "!border-bg !bg-ink-2")}
             style={{ top: "68%" }}
           />
         </>

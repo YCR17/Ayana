@@ -119,12 +119,12 @@ type GeoIP struct {
 }
 
 type WAF struct {
-	Enabled          bool            `json:"enabled"`
-	Mode             string          `json:"mode"` // detection | prevention
-	Ruleset          string          `json:"ruleset"`
-	Paranoia         int             `json:"paranoia"`
-	AnomalyThreshold int             `json:"anomaly_threshold"`
-	Exclusions       []WAFExclusion  `json:"exclusions"`
+	Enabled          bool           `json:"enabled"`
+	Mode             string         `json:"mode"` // detection | prevention
+	Ruleset          string         `json:"ruleset"`
+	Paranoia         int            `json:"paranoia"`
+	AnomalyThreshold int            `json:"anomaly_threshold"`
+	Exclusions       []WAFExclusion `json:"exclusions"`
 }
 
 type WAFExclusion struct {
@@ -208,6 +208,12 @@ const (
 	NodeFirewall    NodeKind = "firewall"    // OWASP CRS on Coraza
 	NodeGeo         NodeKind = "geo"         // countries and networks: block some, or allow only some
 	NodeClean       NodeKind = "clean"       // clean error answers (the site's rules) and mask what leaks
+
+	// More steps for what comes in and what goes out.
+	NodeBan       NodeKind = "ban"        // decoy paths and repeat offenders: whoever is caught leaves down the "caught" cable
+	NodeCORS      NodeKind = "cors"       // answers a browser's preflight and adds the CORS headers
+	NodeBodyLimit NodeKind = "body_limit" // a request body bigger than this is refused (413)
+	NodeCompress  NodeKind = "compress"   // gzip text answers for visitors that accept it
 
 	// A condition holds rules, tried top to bottom; each has its own cable out (Edge.Branch is
 	// the rule's id). A request takes the first rule whose match steps all match, runs that
@@ -340,6 +346,27 @@ type Node struct {
 	WAF     *WAF     `json:"waf,omitempty"`
 	Geo     *GeoIP   `json:"geo,omitempty"`
 	Masking *Masking `json:"masking,omitempty"` // clean: the site's rules (response_sanitizer), masked
+	// ban: a visitor who asks for one of BanPaths (empty: BanDefaultPaths) is caught and banned
+	// for BanMinutes (0: BanDefaultMinutes). Caught requests leave down the "caught" cable; with
+	// none they get a 404 (a 403 once banned), after BanTarpitSec seconds (0 to 10). BanStrikes:
+	// that many 401, 403, 404 or firewall answers within a minute also ban (0: off). BanRefuse:
+	// a banned visitor gets the 403 even when there is a caught cable. AllowIPs pass unchecked.
+	BanPaths     []string `json:"ban_paths,omitempty"`
+	BanMinutes   int      `json:"ban_minutes,omitempty"`
+	BanTarpitSec int      `json:"ban_tarpit_sec,omitempty"`
+	BanStrikes   int      `json:"ban_strikes,omitempty"`
+	BanRefuse    bool     `json:"ban_refuse,omitempty"`
+	// cors: Origins "*" or a list (empty: none). Methods and Headers empty: the usual methods,
+	// and whatever the browser asks for. MaxAge in seconds (0: 600).
+	CORSOrigins     []string `json:"cors_origins,omitempty"`
+	CORSMethods     []string `json:"cors_methods,omitempty"`
+	CORSHeaders     []string `json:"cors_headers,omitempty"`
+	CORSCredentials bool     `json:"cors_credentials,omitempty"`
+	CORSMaxAge      int      `json:"cors_max_age_s,omitempty"`
+	// body_limit: the biggest request body, in KB
+	MaxBodyKB int `json:"max_body_kb,omitempty"`
+	// splitter: keep a visitor on the branch they first got: "ip" (by address) or "cookie"
+	StickyBy string `json:"sticky_by,omitempty"`
 	// condition: its rules, each with its own cable (and one more, "else", for the rest)
 	Rules []Rule `json:"rules,omitempty"`
 	// split, balance switched off and passing: the cable every request takes (its edge id;
@@ -420,10 +447,22 @@ type Edge struct {
 	Branch string `json:"branch,omitempty"`
 }
 
-// Cable branches (Edge.Branch).
+// Cable branches (Edge.Branch). A ban step's plain cable is the way on for everyone else;
+// "caught" is where the ones it caught go.
 const (
-	BranchElse = "else"
-	BranchCopy = "copy"
+	BranchElse   = "else"
+	BranchCopy   = "copy"
+	BranchCaught = "caught"
+)
+
+// What a ban step uses when it was not told: decoy paths no real visitor asks for (a site that
+// really runs WordPress or phpMyAdmin must list its own), and how long a ban lasts.
+var BanDefaultPaths = []string{"/.env*", "/.git/*", "/.svn/*", "/.aws/*", "/.ssh/*", "/.DS_Store", "/phpmyadmin*", "/pma/*", "/cgi-bin/*", "/actuator/*", "/server-status"}
+
+const (
+	BanDefaultMinutes = 30
+	BanMaxMinutes     = 10080 // a week
+	BanMaxTarpitSec   = 10
 )
 
 /* ---------------- Response sanitizer ---------------- */

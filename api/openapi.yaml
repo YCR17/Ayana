@@ -43,6 +43,10 @@ paths:
     get: { summary: "The site's edge cache: {entries, bytes, hits, misses, coalesced}. Settings live in pipeline.cache {enabled, ttl_s, max_body_kb, paths, coalesce}; answers carry Ayana-Cache: HIT|MISS|COALESCED and requests record cache" }
   /v1/domains/{id}/cache/purge:
     post: { summary: "Drop cached answers whose path starts with {prefix} (\"\" = all). Returns {purged}" }
+  /v1/domains/{id}/bans:
+    get: { summary: "Who the site's ban steps keep off now: [{node, ip, reason, since, until, hits}], the last to end first. Kept in memory: a restart lets everyone off" }
+  /v1/domains/{id}/bans/{node}:
+    delete: { summary: "Let one visitor off a ban step's list (?ip=203.0.113.9); 204, or 404 when that address is not banned there" }
   /v1/ui/{key}:
     get: { summary: "Dashboard state stored on the edge (e.g. key topology: map positions); 404 until something is stored. Keys [a-z0-9-]{1,64}" }
     put: { summary: "Store any JSON up to 512 KB under key; 204. Not configuration: no versions, no timeline point" }
