@@ -10,8 +10,25 @@ import { useAddedDomains } from "@/lib/added-domains";
 import { cn, fmtMs, fmtPct, fmtRps } from "@/lib/format";
 import { Spark } from "@/components/charts/kit";
 import { AddDomainButton } from "@/components/domains/add-domain";
+import { firewallOf } from "@/components/edge-topology/model";
+import type { Domain } from "@/lib/types";
 
 type Sort = "busiest" | "errors" | "name";
+
+/** The card's badge: what the site's firewall step does (the older per-site setting only when there are no routes to read). */
+function firewallBadge(d: Domain): { word: string; strong: boolean } {
+  const mode = d.raw ? firewallOf(d.raw) : d.pipeline.waf.enabled ? (d.pipeline.waf.mode === "prevention" ? "prevention" : "detection") : null;
+  switch (mode) {
+    case "prevention":
+      return { word: "Blocking", strong: true };
+    case "detection":
+      return { word: "Watching", strong: false };
+    case "off":
+      return { word: "Firewall off", strong: false };
+    default:
+      return { word: "No firewall", strong: false };
+  }
+}
 
 /** Built for hundreds of sites: search, sort, and one card per site with its own traffic. */
 export function SitesView() {
@@ -91,15 +108,16 @@ export function SitesView() {
 
         {list.map((d) => {
           const err = d.stats.error_pct >= 2;
-          const split = d.upstreams.length > 1;
+          // The destinations everyday traffic goes to; ones only a rule reaches come after them.
+          const main = d.upstreams.filter((u) => u.weight > 0);
+          const split = main.length > 1;
+          const fw = firewallBadge(d);
           return (
             <li key={d.id}>
               <Link href={`/sites/${d.id}`} className="card-link tile flex min-h-[248px] flex-col overflow-hidden">
                 <div className="flex items-start justify-between gap-3">
                   <span className={cn("min-w-0 truncate text-[16px] font-medium", err && "text-err")}>{d.host}</span>
-                  <span className={cn("shrink-0 rounded-full px-2.5 py-0.5 text-[12px] font-medium", d.pipeline.waf.mode === "prevention" ? "bg-ink text-white" : "bg-surface-2 text-ink-2")}>
-                    {d.pipeline.waf.mode === "prevention" ? "Blocking" : "Watching"}
-                  </span>
+                  <span className={cn("shrink-0 rounded-full px-2.5 py-0.5 text-[12px] font-medium", fw.strong ? "bg-ink text-white" : "bg-surface-2 text-ink-2")}>{fw.word}</span>
                 </div>
 
                 <Spark data={(apiEnabled ? undefined : traffic24h[d.id]) ?? d.stats.series} color={err ? "var(--err)" : "var(--accent)"} height={64} className="-mx-[22px] mt-4 w-[calc(100%+44px)]" />
@@ -119,12 +137,12 @@ export function SitesView() {
 
                 <div className="mt-auto pt-4">
                   <div className="flex h-1.5 gap-[2px] overflow-hidden rounded-full">
-                    {d.upstreams.map((u, i) => (
-                      <span key={u.id} className={cn("h-full", i % 2 ? "bg-accent" : "bg-ink")} style={{ width: `${u.weight}%` }} />
+                    {main.map((u, i) => (
+                      <span key={`${u.id}-${i}`} className={cn("h-full", i % 2 ? "bg-accent" : "bg-ink")} style={{ width: `${u.weight}%` }} />
                     ))}
                   </div>
                   <p className="mt-2 truncate text-[12.5px] text-muted">
-                    {split ? d.upstreams.map((u) => `${u.id} ${u.weight}%`).join(" · ") : (d.upstreams[0]?.id ?? "No route yet: shows the placeholder")}
+                    {split ? main.map((u) => `${u.id} ${u.weight}%`).join(" · ") : (main[0] ?? d.upstreams[0])?.id ?? "No route yet: shows the placeholder"}
                     {d.dev_overrides.length > 0 && ` · ${d.dev_overrides.length} dev`}
                   </p>
                 </div>

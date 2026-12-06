@@ -2,8 +2,7 @@
 
 import type { ApiCertStatus, ApiDomain, ApiPipeline, ApiRecord, ApiService } from "./api-types";
 import { cacheDefaults, type Domain, type PipelineConfig, type RequestRecord, type Service, type Upstream } from "./types";
-
-const hostOf = (url: string) => url.replace(/^https?:\/\//, "").split("/")[0];
+import { analyse } from "@/components/edge-topology/model";
 
 export function toUiService(s: ApiService): Service {
   return {
@@ -77,16 +76,6 @@ export function toUiDomain(d: ApiDomain, services: ApiService[], cert?: ApiCertS
   const svc = new Map(services.map((s) => [s.id, s]));
   const nodes = new Map(d.routes.nodes.map((n) => [n.id, n]));
   const out = (id: string) => d.routes.edges.filter((e) => e.from === id);
-  const label = (id: string) => {
-    const n = nodes.get(id);
-    if (!n) return id;
-    if (n.service_id) return svc.get(n.service_id)?.name ?? n.service_id;
-    if (n.address) return hostOf(n.address);
-    if (n.kind === "tunnel") return `tunnel ${n.tunnel_id ?? ""}`.trim();
-    if (n.kind === "mock") return `fixed ${n.mock_status ?? 200}`;
-    if (n.kind === "redirect") return `redirect ${n.redirect_code ?? 301}`;
-    return n.kind;
-  };
   const target = (id: string) => {
     const n = nodes.get(id);
     if (n?.kind === "tunnel") return `local tunnel · ${n.tunnel_id ?? ""}`;
@@ -94,18 +83,24 @@ export function toUiDomain(d: ApiDomain, services: ApiService[], cert?: ApiCertS
     return n?.service_id ? (svc.get(n.service_id)?.url ?? "") : (n?.address ?? "");
   };
 
+  // Where the traffic ends up, read from the routes however many steps it passes on the way
+  // (the same way the map reads them): not only what is cabled straight to the router.
+  // A destination reached only by a rule (an If step) has no share of everyday traffic: weight 0.
   const upstreams: Upstream[] = [];
+  {
+    const { targets, links } = analyse({ sites: [d], services });
+    for (const l of links) {
+      if (l.shadow) continue;
+      const t = targets.get(l.target);
+      upstreams.push({ id: t?.label ?? l.target, target: t?.sub ?? "", weight: l.match ? 0 : Math.round(l.share * 100) });
+    }
+  }
   const mirrors: Domain["shadow_mirrors"] = [];
   const overrides: Domain["dev_overrides"] = [];
   for (const e of out("router")) {
     const n = nodes.get(e.to);
     if (!n) continue;
-    if (n.kind === "splitter") {
-      for (const s of out(n.id)) upstreams.push({ id: label(s.to), target: target(s.to), weight: s.weight ?? 0 });
-    } else if (n.kind === "upstream" || n.kind === "tunnel" || n.kind === "mock" || n.kind === "redirect") {
-      // Everyday traffic ends here: a service, an address, a local tunnel or a fixed answer.
-      upstreams.push({ id: label(n.id), target: target(n.id), weight: 100 });
-    } else if (n.kind === "mirror") {
+    if (n.kind === "mirror") {
       const to = out(n.id)[0];
       if (to) mirrors.push({ target: target(to.to), sample_rate_pct: n.sample_rate_pct ?? 0 });
     } else if (n.kind === "match") {

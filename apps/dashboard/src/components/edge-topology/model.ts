@@ -461,6 +461,14 @@ export function routeSteps(site: ApiDomain): ApiNode[] {
     .map(({ n }) => n);
 }
 
+/** What a site's firewall step does: blocks, only watches, is switched off, or there is none. */
+export function firewallOf(site: ApiDomain): "prevention" | "detection" | "off" | null {
+  const steps = routeSteps(guardsAsSteps(site)).filter((n) => n.kind === "firewall");
+  if (!steps.length) return null;
+  if (steps.every((n) => n.state)) return "off";
+  return steps.some((n) => !n.state && n.waf?.mode === "prevention") ? "prevention" : "detection";
+}
+
 export function layout(
   state: ApiEdgeState,
   opts: {

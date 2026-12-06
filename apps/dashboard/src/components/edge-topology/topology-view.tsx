@@ -99,6 +99,7 @@ import {
   type Trail,
 } from "./model";
 import { STEP_MIME, topoEdgeTypes, topoNodeTypes, useTopoActions, useTopoMotion, type BlockOp } from "./views";
+import { TagFilter } from "./tag-filter";
 import { Timeline, type Preview } from "./timeline";
 import { TestPanel, ThroughCable } from "./test-panel";
 import { downloadPng, downloadSvg, mapSvg } from "./export";
@@ -265,7 +266,7 @@ function Inner() {
   const [positions, setPositions] = useState<Record<string, { x: number; y: number }>>({});
   const [dims, setDims] = useState<Record<string, { width: number; height: number }>>({});
   const [q, setQ] = useState("");
-  const [tag, setTag] = useState<string | null>(null);
+  const [tagPick, setTag] = useState<string | null>(null);
   const [focus, setFocus] = useState<string | null>(firstSite ? `site:${firstSite}` : null);
   const [selected, setSelected] = useState<Selected>(firstSite ? { kind: "site", id: firstSite, at: `site:${firstSite}` } : null);
   const [history, setHistory] = useState(params.get("history") === "1");
@@ -463,7 +464,14 @@ function Inner() {
   const unplace = (canvasId: string) => setPlaced((p) => (p ?? everything).filter((x) => x !== canvasId));
 
   // Search and tag filter: matching sites show all their cables; matching services show who uses them.
-  const tags = useMemo(() => [...new Set(state.services.flatMap((s) => s.tags ?? []))].sort(), [state.services]);
+  // The tags of the services, the most used first (they lead the row of buttons).
+  const tags = useMemo(() => {
+    const count = new Map<string, number>();
+    for (const s of state.services) for (const t of s.tags ?? []) count.set(t, (count.get(t) ?? 0) + 1);
+    return [...count].map(([name, n]) => ({ name, count: n })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+  }, [state.services]);
+  // A tag nobody has any more (its last service was deleted) is no filter.
+  const tag = tagPick && tags.some((t) => t.name === tagPick) ? tagPick : null;
   const { visibleSites, visibleTargets } = useMemo(() => filterMap(state, targets, links, onMap, q, tag), [state, targets, links, onMap, q, tag]);
 
   // The status strip: traffic and errors across the sites on the map, and how many destinations are up.
@@ -2048,18 +2056,7 @@ function Inner() {
             </button>
           )}
         </label>
-        {tags.length > 0 && (
-          <div className="seg" role="group" aria-label="Filter by service tag">
-            <button type="button" aria-pressed={!tag} onClick={() => setTag(null)}>
-              All
-            </button>
-            {tags.slice(0, 5).map((t) => (
-              <button key={t} type="button" aria-pressed={tag === t} onClick={() => setTag(tag === t ? null : t)}>
-                {t}
-              </button>
-            ))}
-          </div>
-        )}
+        {tags.length > 0 && <TagFilter tags={tags} value={tag} onChange={setTag} />}
         <div className="flex items-center gap-2">
           <Link href="/sites/new" className="btn btn--secondary">
             <Plus size={15} /> Site

@@ -7,7 +7,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { analyse, filterMap, layout } from "../../apps/dashboard/src/components/edge-topology/model.ts";
+import { analyse, filterMap, firewallOf, layout, routeSteps } from "../../apps/dashboard/src/components/edge-topology/model.ts";
 
 type Step = { id: string; kind: string; [k: string]: unknown };
 
@@ -167,4 +167,25 @@ test("a search for a site brings the destinations it names", () => {
   const out = filtered(sites, [service("svc_web", []), service("svc_other", [])], null, "shop");
   assert.deepEqual([...out.visibleSites], ["shop"]);
   assert.deepEqual([...out.visibleTargets], ["svc:svc_web"]);
+});
+
+/* ---------------- what a site's page says about its routes ---------------- */
+
+test("a destination behind steps is still a destination, and the firewall is read from its step", () => {
+  const step = (id: string, kind: string, more: object = {}) => ({ id, kind, x: 0, y: 0, ...more });
+  const site = viaService("a", "svc_web", [step("c", "cache"), step("fw", "firewall", { waf: { mode: "prevention" } })]);
+
+  // The service is not cabled to the router, but is reached through two steps.
+  const { links } = analyse({ sites: [site], services: [service("svc_web", [])] } as any);
+  assert.equal(links.length, 1);
+  assert.deepEqual(
+    routeSteps(site).map((n: any) => n.id),
+    ["c", "fw"],
+    "the steps in the order a request meets them",
+  );
+
+  assert.equal(firewallOf(site), "prevention");
+  site.routes.nodes.find((n: any) => n.id === "fw").state = "pass";
+  assert.equal(firewallOf(site), "off");
+  assert.equal(firewallOf(viaService("b", "svc_web")), null, "no firewall step");
 });
