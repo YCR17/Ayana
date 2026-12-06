@@ -214,7 +214,9 @@ func (h *Hub) Find(rayID string) (Record, bool) {
 	return Record{}, false
 }
 
-// DomainStats returns live stats for every domain seen, over the last 10 seconds.
+// DomainStats returns live stats for every domain seen: the requests per second over the last 10
+// seconds (it is a live number), and the p95 and error rate over the last minute, so a site that
+// sees a request now and then does not read zero in between.
 func (h *Hub) DomainStats() map[string]Stats {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -222,6 +224,9 @@ func (h *Hub) DomainStats() map[string]Stats {
 	out := map[string]Stats{}
 	for id, c := range h.domains {
 		s := c.stats(now, 10, true)
+		if m := c.stats(now, window-1, false); m.RPS > 0 {
+			s.P95Ms, s.ErrorPct = m.P95Ms, m.ErrorPct
+		}
 		s.Checks = h.checksOf(id, now)
 		out[id] = s
 	}

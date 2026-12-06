@@ -544,6 +544,9 @@ function Inner() {
     for (const b of blocks) {
       const id = `block:${b.id}`;
       const members = ns.filter((n) => b.members.includes(n.id));
+      // A block whose steps are all out of view (another tag, another search, a site left off
+      // the map) is out of view too: without them it would be an empty box in the wrong place.
+      if (b.members.length > 0 && members.length === 0) continue;
       const box = (n: TopoNode) => ({ x: n.position.x, y: n.position.y, w: n.measured?.width ?? dims[n.id]?.width ?? 240, h: n.measured?.height ?? dims[n.id]?.height ?? 60 });
       const bs = members.map(box);
       const near = bs.length ? { x: Math.min(...bs.map((r) => r.x)) - 24, y: Math.min(...bs.map((r) => r.y)) - 52 } : (positions[id] ?? { x: 0, y: 0 });

@@ -447,6 +447,20 @@ function depths(site: ApiDomain): Map<string, number> {
   return out;
 }
 
+/**
+ * A site's steps in the order a request meets them: the ones in front of the router first, then
+ * the routes after it, column by column. The router and the destinations at the end are not
+ * steps. For lists (the site's page), not for the map.
+ */
+export function routeSteps(site: ApiDomain): ApiNode[] {
+  const order = depths(site);
+  return site.routes.nodes
+    .map((n, i) => ({ n, i }))
+    .filter(({ n }) => n.kind !== "router" && !isEnd(n.kind) && order.has(n.id))
+    .sort((a, b) => order.get(a.n.id)! - order.get(b.n.id)! || a.i - b.i)
+    .map(({ n }) => n);
+}
+
 export function layout(
   state: ApiEdgeState,
   opts: {

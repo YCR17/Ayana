@@ -2,8 +2,9 @@
 
 import { useContext, useEffect, useMemo, useState } from "react";
 import { Link } from "@/lib/nav";
-import { ArrowRight, Check, Cloud, Database, EyeOff, Gauge, Globe, KeyRound, Lock, Network, Server, ShieldCheck, Users, Waypoints, type LucideIcon } from "lucide-react";
+import { ArrowRight, Check, Cloud, Globe, Lock, Network, Server, Users, Waypoints, type LucideIcon } from "lucide-react";
 import type { Domain, PipelineSlotId } from "@/lib/types";
+import type { ApiNode } from "@/lib/api-types";
 import { api, apiEnabled, type ApiError } from "@/lib/api";
 import { useEdgeData } from "@/lib/edge-data";
 import { toApiPipeline } from "@/lib/adapt";
@@ -13,17 +14,8 @@ import { StatTile } from "@/components/charts/kit";
 import { createEditorStore, EditorContext, useEditor } from "@/components/topology/store";
 import { SlotPanel } from "@/components/topology/slot-panel";
 import { ModalFrame } from "@/components/ui/modal";
-import { analyse } from "@/components/edge-topology/model";
-
-const checks: { id: PipelineSlotId; icon: LucideIcon; word: string }[] = [
-  { id: "tls", icon: Lock, word: "HTTPS" },
-  { id: "rate_limit", icon: Gauge, word: "Rate limit" },
-  { id: "geo_ip", icon: Globe, word: "Countries" },
-  { id: "waf", icon: ShieldCheck, word: "Firewall" },
-  { id: "auth", icon: KeyRound, word: "Login" },
-  { id: "cache", icon: Database, word: "Cache" },
-  { id: "sanitizer", icon: EyeOff, word: "Clean errors" },
-];
+import { analyse, guardsAsSteps, routeSteps, stepFamily, stepLabel } from "@/components/edge-topology/model";
+import { familyTone, stepIcon } from "@/components/edge-topology/panels";
 
 const access: Record<string, { icon: LucideIcon; word: string; hop: string }> = {
   tunnel: { icon: Cloud, word: "Through a tunnel", hop: "Tunnel" },
@@ -31,49 +23,55 @@ const access: Record<string, { icon: LucideIcon; word: string; hop: string }> = 
   local: { icon: Network, word: "On this network", hop: "Network" },
 };
 
-/** One line of what each check is set to, shown under its tile. */
-function useCheckLine(id: PipelineSlotId): { on: boolean; line: string } {
-  const p = useEditor((s) => s.pipeline);
-  switch (id) {
-    case "tls":
-      return { on: true, line: `TLS ${p.tls.min_version}+${p.tls.force_https ? " · forced" : ""}` };
-    case "rate_limit":
-      return { on: p.rate_limit.enabled, line: p.rate_limit.enabled ? `${p.rate_limit.rps}/s per ${p.rate_limit.key === "ip" ? "visitor" : p.rate_limit.key}` : "Off" };
-    case "geo_ip":
-      return { on: p.geo_ip.enabled, line: p.geo_ip.enabled ? `${p.geo_ip.mode === "block" ? "Blocks" : "Allows"} ${p.geo_ip.block_countries.length} countries` : "Off" };
-    case "waf":
-      return { on: p.waf.enabled, line: p.waf.enabled ? (p.waf.mode === "prevention" ? "Blocking" : "Watching") : "Off" };
-    case "auth":
-      return { on: p.auth.enabled, line: p.auth.enabled ? (p.auth.kind === "api_key" ? `${p.auth.api_keys.length} API keys` : p.auth.kind === "jwt" ? "JWT" : `${p.auth.users.length} people`) : "Open to all" };
-    case "cache":
-      return { on: p.cache.enabled, line: p.cache.enabled ? `${p.cache.ttl_s} s${p.cache.coalesce ? " · shared calls" : ""}` : "Off" };
-    case "sanitizer":
-      return { on: p.sanitizer.enabled, line: p.sanitizer.enabled ? `${p.sanitizer.rules} error rules` : "Off" };
-  }
-}
-
-function CheckTile({ id, icon: Icon, word }: { id: PipelineSlotId; icon: LucideIcon; word: string }) {
-  const { on, line } = useCheckLine(id);
+/**
+ * HTTPS is the one check that stays with the site itself; every other check is a step on its
+ * routes (shown next to it, edited in Topology). Click it for its settings.
+ */
+function HttpsTile() {
+  const tls = useEditor((s) => s.pipeline.tls);
   const select = useEditor((s) => s.select);
-  const open = useEditor((s) => s.selection?.type === "slot" && s.selection.id === id);
+  const open = useEditor((s) => s.selection?.type === "slot" && s.selection.id === "tls");
   return (
     <button
       type="button"
-      onClick={() => select({ type: "slot", id })}
+      onClick={() => select({ type: "slot", id: "tls" })}
       aria-expanded={open}
-      className={cn(
-        "group flex min-w-0 flex-col items-start gap-3 rounded-2xl p-4 text-left transition-[background-color,transform] duration-150 hover:-translate-y-0.5 active:translate-y-0",
-        on ? "bg-ink text-white" : "bg-bg text-ink shadow-[inset_0_0_0_1px_var(--line-strong)] hover:shadow-[inset_0_0_0_1px_var(--ink)]",
-      )}
+      className="group flex min-w-0 flex-col items-start gap-3 rounded-2xl bg-ink p-4 text-left text-white transition-transform duration-150 hover:-translate-y-0.5 active:translate-y-0"
     >
-      <span className={cn("grid size-9 place-items-center rounded-xl", on ? "bg-white/12" : "bg-surface text-faint")}>
-        <Icon size={17} strokeWidth={1.7} />
+      <span className="grid size-9 place-items-center rounded-xl bg-white/12">
+        <Lock size={17} strokeWidth={1.7} />
       </span>
       <span className="min-w-0">
-        <span className="block text-[14px] font-medium">{word}</span>
-        <span className={cn("block truncate text-[12.5px]", on ? "text-white/65" : "text-muted")}>{line}</span>
+        <span className="block text-[14px] font-medium">HTTPS</span>
+        <span className="block truncate text-[12.5px] text-white/65">{`TLS ${tls.min_version}+${tls.force_https ? " · forced" : ""}`}</span>
       </span>
     </button>
+  );
+}
+
+/** One step of the site's routes, as it is on the map: its colour, its name, and whether it is switched off. */
+function StepTile({ node, siteId }: { node: ApiNode; siteId: string }) {
+  const tone = familyTone[stepFamily(node.kind)];
+  const Icon = stepIcon[node.kind] ?? stepIcon.splitter;
+  const state = node.state ?? "";
+  const caption = state === "pass" ? "Off · lets traffic through" : state === "block" ? "Off · stops traffic" : tone.word;
+  return (
+    <Link
+      href={`/topology?site=${siteId}`}
+      title={`${stepLabel(node)}: open it in Topology`}
+      className={cn(
+        "group flex min-w-0 flex-col items-start gap-3 rounded-2xl bg-bg p-4 text-left shadow-[inset_0_0_0_1px_var(--line-strong)] transition-[box-shadow,transform] duration-150 hover:-translate-y-0.5 hover:shadow-[inset_0_0_0_1px_var(--ink)] active:translate-y-0",
+        state && "opacity-70",
+      )}
+    >
+      <span className={cn("grid size-9 place-items-center rounded-xl", tone.tile, state && "opacity-60")}>
+        <Icon size={17} strokeWidth={1.7} />
+      </span>
+      <span className="min-w-0 max-w-full">
+        <span className={cn("block truncate text-[14px] font-medium", state === "pass" && "line-through decoration-faint")}>{stepLabel(node)}</span>
+        <span className={cn("block truncate text-[12.5px]", state === "block" ? "text-err" : "text-muted")}>{caption}</span>
+      </span>
+    </Link>
   );
 }
 
@@ -171,9 +169,13 @@ function SaveBar() {
   );
 }
 
-function Destinations({ d }: { d: Domain }) {
+/**
+ * Where this site's traffic ends up, read from its routes (the same way the map does), so what
+ * the page says matches what was cabled in Topology.
+ */
+function useDestinations(d: Domain) {
   const services = useEdgeData((s) => s.services);
-  const rows = useMemo(() => {
+  return useMemo(() => {
     if (d.raw) {
       const { targets, links } = analyse({ sites: [d.raw], services });
       return links.map((l) => {
@@ -183,6 +185,10 @@ function Destinations({ d }: { d: Domain }) {
     }
     return d.upstreams.map((u) => ({ key: u.id, label: u.id, sub: u.target.replace(/^https?:\/\//, ""), share: `${u.weight}%`, pct: u.weight / 100, down: false }));
   }, [d, services]);
+}
+
+function Destinations({ d }: { d: Domain }) {
+  const rows = useDestinations(d);
 
   if (rows.length === 0) return <p className="text-[13.5px] text-muted">No route yet: visitors see the placeholder page.</p>;
   return (
@@ -211,6 +217,9 @@ function Overview({ d }: { d: Domain }) {
   const acc = access[d.raw?.access ?? "direct"] ?? access.direct;
   const kind = addressKind(d.host);
   const err = d.stats.error_pct >= 2;
+  const destinations = useDestinations(d);
+  // The steps in the routes, the checks that used to be fixed cards among them.
+  const steps = useMemo(() => (d.raw ? routeSteps(guardsAsSteps(d.raw)) : []), [d.raw]);
   const facts: [string, React.ReactNode][] = [
     ["Address", kind ? addressWord[kind] : "—"],
     ["Reached", acc.word],
@@ -236,13 +245,22 @@ function Overview({ d }: { d: Domain }) {
           <Wire />
           <Hop icon={Waypoints} word="Ayana" dark />
           <Wire />
-          <Hop icon={Server} word={`${d.upstreams.length || 0} destinations`} />
+          <Hop icon={Server} word={`${destinations.length} ${destinations.length === 1 ? "destination" : "destinations"}`} />
         </div>
-        <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
-          {checks.map((c) => (
-            <CheckTile key={c.id} {...c} />
+        <div className="mt-6 grid grid-cols-[repeat(auto-fill,minmax(168px,1fr))] gap-3">
+          <HttpsTile />
+          {steps.map((n) => (
+            <StepTile key={n.id} node={n} siteId={d.id} />
           ))}
         </div>
+        {steps.length === 0 && (
+          <p className="mt-4 text-[13.5px] text-muted">
+            No steps on its routes yet: every visit goes straight to the destinations.{" "}
+            <Link href={`/topology?site=${d.id}`} className="link text-accent">
+              Add some in Topology
+            </Link>
+          </p>
+        )}
       </section>
 
       <section aria-label="Traffic" className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-3">
@@ -250,6 +268,11 @@ function Overview({ d }: { d: Domain }) {
         <StatTile label="p95" value={fmtMs(d.stats.p95_ms)} color="var(--ink)" />
         <StatTile label="Server errors" value={fmtPct(d.stats.error_pct)} color={err ? "var(--err)" : "var(--ink)"} />
       </section>
+      {apiEnabled && !d.stats.series.some((v) => v > 0) && (
+        <p className="mt-3 text-[13px] text-muted">
+          No requests in the last minute. They show up here as soon as one reaches {d.host} through the edge; if you sent some and nothing appears, check the DNS or tunnel that should lead here.
+        </p>
+      )}
 
       <div className="mt-4 grid gap-4 lg:grid-cols-[1.4fr_1fr]">
         <section className="tile" aria-label="Destinations">

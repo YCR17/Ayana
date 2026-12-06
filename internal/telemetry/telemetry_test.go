@@ -5,6 +5,23 @@ import (
 	"time"
 )
 
+func TestDomainStatsKeepTheLastMinuteForTimeAndErrors(t *testing.T) {
+	h := New(100)
+	base := time.Unix(1_700_000_000, 0)
+	h.now = func() time.Time { return base.Add(40 * time.Second) }
+	// Four requests half a minute ago, none in the last ten seconds.
+	for i, status := range []int{200, 200, 200, 502} {
+		h.Observe(Record{RayID: string(rune('a' + i)), Time: base.Add(time.Duration(10+i) * time.Second), DomainID: "app", Status: status, LatencyMs: float64(20 * (i + 1))})
+	}
+	s := h.DomainStats()["app"]
+	if s.RPS != 0 {
+		t.Fatalf("nothing in the last ten seconds, rps %.2f", s.RPS)
+	}
+	if s.P95Ms != 60 || s.ErrorPct != 25 {
+		t.Fatalf("the minute should still show p95 60 and 25%% errors, got %+v", s)
+	}
+}
+
 func TestServiceStats(t *testing.T) {
 	h := New(100)
 	base := time.Unix(1_700_000_000, 0)

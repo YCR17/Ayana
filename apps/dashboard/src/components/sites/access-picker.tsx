@@ -1,5 +1,6 @@
 "use client";
 
+import { Fragment } from "react";
 import { Cloud, Globe, Network, Users, Waypoints, type LucideIcon } from "lucide-react";
 import type { AccessKind } from "@/lib/added-domains";
 import { cn } from "@/lib/format";
@@ -10,22 +11,25 @@ const options: { value: AccessKind; label: string; hint: string; path: LucideIco
   { value: "local", label: "Only on this network", hint: "LAN, VPN or Docker", path: [Network, Waypoints] },
 ];
 
-/** The way visitors reach Ayana, drawn as the hops their request takes. */
+/**
+ * The way visitors reach Ayana, drawn as the hops their request takes. It takes the card's
+ * width and gives the dashed lines whatever room is left, so the last icon never sticks out.
+ */
 function Path({ icons, on }: { icons: LucideIcon[]; on: boolean }) {
   return (
-    <span className="flex items-center" aria-hidden>
+    <span className="flex w-full min-w-0 items-center" aria-hidden>
       {icons.map((Icon, i) => (
-        <span key={i} className="flex items-center">
-          {i > 0 && <span className={cn("h-px w-5 border-t border-dashed sm:w-7", on ? "border-white/45" : "border-line-strong")} />}
+        <Fragment key={i}>
+          {i > 0 && <span className={cn("mx-1.5 h-px min-w-1 flex-1 border-t border-dashed", on ? "border-white/45" : "border-line-strong")} />}
           <span
             className={cn(
-              "grid size-8 place-items-center rounded-lg",
+              "grid size-7 shrink-0 place-items-center rounded-lg",
               i === icons.length - 1 ? (on ? "bg-white text-ink" : "bg-ink text-white") : on ? "bg-white/12 text-white" : "bg-surface-2 text-ink-2",
             )}
           >
-            <Icon size={15} strokeWidth={1.7} />
+            <Icon size={14} strokeWidth={1.7} />
           </span>
-        </span>
+        </Fragment>
       ))}
     </span>
   );
@@ -33,7 +37,8 @@ function Path({ icons, on }: { icons: LucideIcon[]; on: boolean }) {
 
 export function AccessPicker({ value, onChange }: { value: AccessKind; onChange: (v: AccessKind) => void }) {
   return (
-    <div role="radiogroup" aria-label="How traffic reaches Ayana" className="grid gap-2 sm:grid-cols-3">
+    // As many cards in a row as fit at 160 px or more each; below that they stack.
+    <div role="radiogroup" aria-label="How traffic reaches Ayana" className="grid grid-cols-[repeat(auto-fit,minmax(160px,1fr))] gap-2">
       {options.map((o) => {
         const on = value === o.value;
         return (
@@ -44,7 +49,7 @@ export function AccessPicker({ value, onChange }: { value: AccessKind; onChange:
             aria-checked={on}
             onClick={() => onChange(o.value)}
             className={cn(
-              "flex flex-col gap-4 rounded-xl border p-4 text-left transition-[background-color,border-color,transform] duration-150 active:translate-y-px",
+              "flex min-w-0 flex-col gap-4 rounded-xl border p-4 text-left transition-[background-color,border-color,transform] duration-150 active:translate-y-px",
               on ? "border-ink bg-ink text-white" : "border-line-strong hover:-translate-y-px hover:border-ink/40",
             )}
           >
