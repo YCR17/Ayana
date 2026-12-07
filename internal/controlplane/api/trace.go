@@ -52,7 +52,7 @@ func (s *Server) trace(w http.ResponseWriter, r *http.Request) {
 	// A site with a certificate is visited over HTTPS: the test arrives that way too, or the
 	// edge would only answer with its redirect to HTTPS.
 	scheme := "http"
-	if d.Cert.Mode != "" && d.Cert.Mode != "none" {
+	if d.CertMode() != "none" {
 		scheme = "https"
 	}
 	req := httptest.NewRequest(method, scheme+"://"+host+path, nil)

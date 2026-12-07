@@ -2,11 +2,12 @@
 
 import { useContext, useEffect, useState } from "react";
 import { Link } from "@/lib/nav";
-import { Check, Copy, KeyRound, Plus, RotateCw, Trash2, X } from "lucide-react";
+import { Check, Copy, KeyRound, Plus, Trash2, X } from "lucide-react";
 import type { PipelineConfig, PipelineSlotId } from "@/lib/types";
 import { cn } from "@/lib/format";
 import { ChipInput, Choice, Group, ToggleRow } from "@/components/ui/form-bits";
 import { EditorContext, useEditor } from "./store";
+import { HttpsSettings } from "./https-settings";
 import { api, apiEnabled, type ApiError } from "@/lib/api";
 import type { ApiDomain } from "@/lib/api-types";
 
@@ -86,45 +87,7 @@ function Https() {
   const p = useEditor((s) => s.pipeline.tls);
   const domain = useEditor((s) => s.domain);
   const setSlot = useEditor((s) => s.setSlot);
-  const [renewed, setRenewed] = useState(false);
-  const set = (patch: Partial<PipelineConfig["tls"]>, note: string) => setSlot("tls", patch, note);
-  const days = domain.tls_expires_in_days;
-
-  return (
-    <>
-      <Group title="Certificate">
-        <div className="tile !p-4">
-          <div className="flex items-baseline justify-between">
-            <span className="font-medium">{domain.tls === "active" ? "Valid" : "Being issued"}</span>
-            <span className="text-[13px] text-muted">Let’s Encrypt</span>
-          </div>
-          <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-surface-2">
-            <div className={cn("h-full rounded-full", days < 15 ? "bg-warn" : "bg-ok")} style={{ width: `${(days / 90) * 100}%` }} />
-          </div>
-          <p className="mt-2 text-[13px] text-muted">
-            {days} of 90 days left · renews itself at 30
-          </p>
-        </div>
-        <button type="button" className="btn btn--secondary self-start" onClick={() => setRenewed(true)} disabled={renewed}>
-          {renewed ? <Check size={15} /> : <RotateCw size={15} />} {renewed ? "Renewal queued" : "Renew now"}
-        </button>
-      </Group>
-      <Group title="Connections">
-        <ToggleRow label="Send HTTP to HTTPS" hint="Visitors on http:// get a 308 redirect." checked={p.force_https} onChange={(v) => set({ force_https: v }, `HTTPS redirect ${v ? "on" : "off"}`)} />
-        <ToggleRow label="HSTS" hint="Browsers remember to use HTTPS for a year." checked={p.hsts} onChange={(v) => set({ hsts: v }, `HSTS ${v ? "on" : "off"}`)} />
-        <ToggleRow label="HTTP/3" hint="Faster on mobile networks." checked={p.http3} onChange={(v) => set({ http3: v }, `HTTP/3 ${v ? "on" : "off"}`)} />
-        <Choice
-          label="Oldest TLS version allowed"
-          value={p.min_version}
-          options={[
-            { value: "1.2", label: "TLS 1.2", hint: "Works with older devices" },
-            { value: "1.3", label: "TLS 1.3", hint: "Modern browsers only" },
-          ]}
-          onChange={(v) => set({ min_version: v }, `Minimum TLS → ${v}`)}
-        />
-      </Group>
-    </>
-  );
+  return <HttpsSettings siteId={domain.id} tunnel={domain.raw?.access === "tunnel"} tls={p} onChange={(patch, note) => setSlot("tls", patch, note)} />;
 }
 
 /* ---------------- Rate limit ---------------- */

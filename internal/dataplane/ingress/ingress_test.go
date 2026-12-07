@@ -139,6 +139,34 @@ func TestHTTPSWithLocalCA(t *testing.T) {
 		t.Error("HTTP/3 should be advertised")
 	}
 
+	// Renewing by hand serves a new certificate, though the old one was nowhere near due.
+	serial := func() string {
+		client.CloseIdleConnections()
+		r, err := client.Get("https://app.localhost/")
+		if err != nil {
+			return ""
+		}
+		r.Body.Close()
+		return r.TLS.PeerCertificates[0].SerialNumber.String()
+	}
+	before := serial()
+	sites := []config.Domain{site("app", "app.localhost", "auto")}
+	if err := in.Renew(context.Background(), sites, "app"); err != nil {
+		t.Fatalf("renew: %v", err)
+	}
+	after := ""
+	for deadline = time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		if after = serial(); after != "" && after != before {
+			break
+		}
+	}
+	if before == "" || after == "" || after == before {
+		t.Fatalf("renewal did not change the certificate served: before %q, after %q", before, after)
+	}
+	if err := in.Renew(context.Background(), []config.Domain{site("t", "tunnel.example.com", "none")}, "t"); err != ErrNothingToRenew {
+		t.Fatalf("a site without a certificate: %v", err)
+	}
+
 	// The plain port still reaches the router (tunnels, redirects, ACME challenges).
 	req, _ := http.NewRequest("GET", "http://"+httpAddr+"/", nil)
 	req.Host = "app.localhost"

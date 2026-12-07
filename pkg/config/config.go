@@ -94,11 +94,16 @@ type Cache struct {
 	Coalesce  bool     `json:"coalesce"`    // identical concurrent GETs share one upstream call
 }
 
+// TLS is how the site's HTTPS behaves. Whether it has HTTPS at all is its HTTPS step
+// (Domain.HTTPS); these settings stay when the step is taken off.
 type TLS struct {
 	ForceHTTPS bool   `json:"force_https"`
 	HSTS       bool   `json:"hsts"`
 	MinVersion string `json:"min_version"` // 1.2 | 1.3
 	HTTP3      bool   `json:"http3"`
+	// AsStep: the site's HTTPS is a step on its routes. False only in a document saved before
+	// that, which HTTPSAsStep moves.
+	AsStep bool `json:"as_step,omitempty"`
 }
 
 type RateLimit struct {
@@ -224,6 +229,10 @@ const (
 	// A port does nothing to a request and passes it on down its one cable: the way into and
 	// out of a group block on the dashboard's map, so cables can go through the block.
 	NodePort NodeKind = "port"
+
+	// HTTPS for the whole site: its certificate, the redirect from http:// and HSTS. It stands
+	// in front of the routes; a request passes it unchanged. Without it the site is plain HTTP.
+	NodeHTTPS NodeKind = "https"
 )
 
 // Rule is one row of a condition: what it checks, what it does, and (by its id) its cable.
@@ -652,7 +661,68 @@ func (d *Domain) Defaults() {
 			d.Routes.Entry, d.Routes.Unplugged = "", true
 		}
 	}
+	d.AsSteps()
+	// An HTTPS step on a site visitors reach directly asks for a certificate.
+	if d.Cert.Mode == "none" && d.Access != "tunnel" && !strings.HasPrefix(d.Host, "*.") && d.HTTPS() {
+		d.Cert.Mode = "auto"
+	}
+}
+
+// AsSteps moves everything an older document kept on the site itself into steps.
+func (d *Domain) AsSteps() {
 	d.GuardsAsSteps()
+	d.HTTPSAsStep()
+}
+
+// HTTPS reports whether the site has HTTPS: an HTTPS step that is switched on and cabled in.
+// A document from before HTTPS was a step (not moved yet) has it, as it did then.
+func (d Domain) HTTPS() bool {
+	if !d.Pipeline.TLS.AsStep {
+		return true
+	}
+	for _, n := range d.Routes.Nodes {
+		if n.Kind != NodeHTTPS || n.State != StateOn {
+			continue
+		}
+		if d.Routes.Entry == n.ID {
+			return true
+		}
+		for _, e := range d.Routes.Edges {
+			if e.From == n.ID || e.To == n.ID {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// CertMode is how this edge gets the site's certificate now: "none" without HTTPS.
+func (d Domain) CertMode() string {
+	if d.Cert.Mode == "" || !d.HTTPS() {
+		return "none"
+	}
+	return d.Cert.Mode
+}
+
+// HTTPSAsStep puts an HTTPS step first in front of the routes of a site that had HTTPS before
+// it was a step: one with a certificate, or behind a tunnel that was redirected to HTTPS or
+// sent HSTS. Running it again changes nothing, so a step taken off later stays off.
+func (d *Domain) HTTPSAsStep() {
+	t := &d.Pipeline.TLS
+	if t.AsStep {
+		return
+	}
+	t.AsStep = true
+	cert := d.Cert.Mode != "" && d.Cert.Mode != "none"
+	if !cert && !(d.Access == "tunnel" && (t.ForceHTTPS || t.HSTS)) {
+		return
+	}
+	for _, n := range d.Routes.Nodes {
+		if n.Kind == NodeHTTPS {
+			return
+		}
+	}
+	d.putInFront([]Node{{ID: "https", Kind: NodeHTTPS}})
 }
 
 // GuardsAsSteps moves the checks that used to run in front of every route (clean errors, rate
@@ -702,6 +772,15 @@ func (d *Domain) GuardsAsSteps() {
 	p.Sanitizer.Enabled, p.RateLimit.Enabled, p.GeoIP.Enabled, p.WAF.Enabled, p.Auth.Enabled, p.Cache.Enabled = false, false, false, false, false, false
 	if len(chain) == 0 {
 		return
+	}
+	d.putInFront(chain)
+}
+
+// putInFront cables chain, in order, as the first steps every request passes.
+func (d *Domain) putInFront(chain []Node) {
+	// "Unplugged" means nothing without steps in front: don't let the new ones bring it to life.
+	if len(d.Routes.Front()) == 0 && d.Routes.Entry == "" {
+		d.Routes.Unplugged = false
 	}
 	router := ""
 	taken := map[string]bool{}

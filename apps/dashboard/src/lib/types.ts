@@ -22,7 +22,7 @@ export interface WafExclusion {
 }
 
 export interface PipelineConfig {
-  tls: { enabled: true; force_https: boolean; hsts: boolean; min_version: "1.2" | "1.3"; http3: boolean };
+  tls: { enabled: true; force_https: boolean; hsts: boolean; min_version: "1.2" | "1.3"; http3: boolean; as_step?: boolean };
   rate_limit: {
     enabled: boolean;
     rps: number;

@@ -31,7 +31,8 @@ export type ApiNodeKind =
   | "body_limit"
   | "compress"
   | "condition"
-  | "port";
+  | "port"
+  | "https";
 
 /** A step switched off: "pass" lets requests through as if it weren't there, "block" stops them (503). */
 export type ApiStepState = "" | "pass" | "block";

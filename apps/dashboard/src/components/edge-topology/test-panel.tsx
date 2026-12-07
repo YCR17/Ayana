@@ -5,7 +5,7 @@ import { Check, CircleSlash, Loader2, Play, Send, X } from "lucide-react";
 import type { ApiDomain, ApiNode, ApiService } from "@/lib/api-types";
 import { api, apiEnabled, type ApiError } from "@/lib/api";
 import { cn } from "@/lib/format";
-import { BAN_PATHS, frontOf, oneWay, passWay, pathHits, rewritePath, ruleName, stepLabel, twoWay, type Trail } from "./model";
+import { BAN_PATHS, frontOf, httpsOn, oneWay, passWay, pathHits, rewritePath, ruleName, stepLabel, twoWay, type Trail } from "./model";
 
 /*
   Send a test request from the map, like a test packet in a network simulator: a real request
@@ -374,7 +374,7 @@ export function dryRun(site: ApiDomain, req: Req, services: ApiService[]): { edg
 
 /** Steps of a real request, from what the edge says happened to it. */
 function realSteps(site: ApiDomain, r: TraceResult, services: ApiService[]): Step[] {
-  const steps: Step[] = [{ word: "HTTPS", detail: site.cert?.mode && site.cert.mode !== "none" ? "the edge does HTTPS" : "plain HTTP here", state: site.cert?.mode && site.cert.mode !== "none" ? "pass" : "skip" }];
+  const steps: Step[] = [{ word: "HTTPS", detail: httpsOn(site) ? "the edge does HTTPS" : "plain HTTP here", state: httpsOn(site) ? "pass" : "skip" }];
   if (r.blocked === "loop") steps.push({ word: "Loop", detail: "it came back to this edge: 508", state: "stop" });
   if (r.blocked !== "loop") {
     // The first step in front of the router has no cable into it: it is where requests start.

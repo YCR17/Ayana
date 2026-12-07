@@ -16,6 +16,7 @@ import {
   frontCable,
   frontOf,
   guardsAsSteps,
+  httpsOn,
   moveRule,
   offWays,
   offWord,
@@ -316,6 +317,27 @@ test("site-wide checks go in front of the router, in a line, and every request p
   assert.deepEqual(frontOf(moved), ["guard-limit", "guard-firewall"]);
   assert.equal(moved.pipeline.waf.enabled, false);
   assert.deepEqual(frontOf(guardsAsSteps(moved)), ["guard-limit", "guard-firewall"], "twice changes nothing");
+});
+
+test("HTTPS is a step: first in line, one per site, and without it the site is plain HTTP", () => {
+  const tls = { force_https: true, hsts: true, min_version: "1.2", http3: true };
+  const s = { ...site([up("a", "svc-a")], [{ id: "e1", from: "router", to: "a" }]), access: "direct", cert: { mode: "auto" } };
+  // A site that had HTTPS before it was a step gets one, ahead of its other steps.
+  const moved = guardsAsSteps({ ...s, pipeline: { tls, rate_limit: { enabled: true, rps: 10, burst: 20, key: "ip", status: 429 }, geo_ip: { allow_ips: [] } } });
+  assert.deepEqual(frontOf(moved), ["https", "guard-limit"]);
+  assert.ok(httpsOn(moved));
+  // Taken off, it stays off.
+  const without = removeStep(moved, "https");
+  assert.ok(!httpsOn(guardsAsSteps(without)), "the step is not put back");
+  assert.ok(!without.routes.nodes.some((n: N) => n.kind === "https"));
+  // Added again it goes first; a second one is refused.
+  const again = addStep(without, "https") as any;
+  assert.equal(frontOf(again.site)[0], again.nodeId);
+  assert.ok(httpsOn(again.site));
+  assert.ok("error" in addStep(again.site, "https"));
+  // Switched off counts as not there.
+  assert.deepEqual(offWays(again.site, findStep(again.site, again.nodeId)!.node), ["pass"]);
+  assert.ok(!httpsOn(setStepState(again.site, again.nodeId, "pass")));
 });
 
 test("cutting the cable from the site to its first step in front cuts that cable only", () => {

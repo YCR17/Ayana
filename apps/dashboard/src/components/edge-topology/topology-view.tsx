@@ -18,7 +18,6 @@ import {
   Group,
   History,
   Laptop,
-  Lock,
   Map as MapIcon,
   Maximize,
   Maximize2,
@@ -106,7 +105,7 @@ import { TestPanel, ThroughCable } from "./test-panel";
 import { downloadPng, downloadSvg, mapSvg } from "./export";
 import { loadLayout, saveLayout, type RouteTemplate, type TopoBlock, type TopoGroup, type TopoLayout, type TopoNote, type TopoPort } from "@/lib/topo-layout";
 import { useSystem } from "@/lib/system";
-import { CablePanel, CheckPanel, familyTone, nodeName, StepGrid, StepPanel, type Slot } from "./panels";
+import { CablePanel, familyTone, nodeName, StepGrid, StepPanel } from "./panels";
 
 /** Where a popup hangs: a node on the map (it follows drags), or the point a cable was clicked. */
 type Anchor = string | { x: number; y: number };
@@ -118,7 +117,6 @@ type Selected =
   | { kind: "draft"; id: string; at: Anchor }
   | { kind: "cable"; site: string; edge: string; at: Anchor }
   | { kind: "wire"; block: string; wire: string; at: Anchor }
-  | { kind: "check"; site: string; slot: Slot; at: Anchor }
   | { kind: "test"; site: string; at: Anchor }
   | null;
 
@@ -1300,11 +1298,6 @@ function Inner() {
   // Nodes call back into the page through this store.
   useEffect(() => {
     useTopoActions.setState({
-      openCheck: (site, slot) => {
-        setHistory(false);
-        setSelected({ kind: "check", site, slot, at: `site:${site}` });
-        setFocus(`site:${site}`);
-      },
       openSteps: (site) => {
         setHistory(false);
         setSelected({ kind: "site", id: site, at: `site:${site}` });
@@ -1842,7 +1835,7 @@ function Inner() {
   const sel = selected;
   const selSite = sel?.kind === "site" ? siteOf(sel.id) : undefined;
   const selTarget = sel?.kind === "target" ? targets.get(sel.key) : undefined;
-  const ownerSite = sel?.kind === "step" || sel?.kind === "cable" || sel?.kind === "check" ? siteOf(sel.site) : undefined;
+  const ownerSite = sel?.kind === "step" || sel?.kind === "cable" ? siteOf(sel.site) : undefined;
   const selStep = sel?.kind === "step" && ownerSite ? findStep(ownerSite, sel.node)?.node : undefined;
   const selCable =
     sel?.kind === "cable" && ownerSite ? (sel.edge === FRONT_CABLE ? frontCable(ownerSite) : ownerSite.routes.edges.find((e) => e.id === sel.edge)) : undefined;
@@ -1865,21 +1858,11 @@ function Inner() {
   const backToSite = (id: string) => setSelected({ kind: "site", id, at: `site:${id}` });
 
   // The selected thing's details, shown in a popup that is itself a node on the map.
-  const popupKey = sel ? `${sel.kind}:${"id" in sel ? sel.id : ""}${"key" in sel ? sel.key : ""}${"node" in sel ? sel.node : ""}${"edge" in sel ? sel.edge : ""}${"slot" in sel ? sel.slot : ""}${"wire" in sel ? sel.wire : ""}` : "";
+  const popupKey = sel ? `${sel.kind}:${"id" in sel ? sel.id : ""}${"key" in sel ? sel.key : ""}${"node" in sel ? sel.node : ""}${"edge" in sel ? sel.edge : ""}${"wire" in sel ? sel.wire : ""}` : "";
   const testSite = sel?.kind === "test" ? siteOf(sel.site) : undefined;
   const popupContent: React.ReactNode =
     testSite ? (
       <TestPanel key={`test:${testSite.id}`} site={testSite} services={state.services} onTrail={showTrail} />
-    ) : sel?.kind === "check" && ownerSite ? (
-      <CheckPanel
-        key={`check:${sel.site}:${sel.slot}`}
-        site={ownerSite}
-        services={state.services}
-        slot={sel.slot}
-        readOnly={readOnly}
-        onChange={(pipeline, what) => stage({ ...ownerSite, pipeline }, `${ownerSite.host}: ${what}`)}
-        onClose={() => backToSite(ownerSite.id)}
-      />
     ) : selSite ? (
       <SitePanel
         site={selSite}
@@ -1887,7 +1870,6 @@ function Inner() {
         targets={targets}
         readOnly={readOnly}
         onAddStep={(kind) => addTo(selSite, kind)}
-        onCheck={(slot) => useTopoActions.getState().openCheck(selSite.id, slot)}
         onOpenStep={(nodeId) => {
           const at = `in:${selSite.id}:${nodeId}`;
           setSelected({ kind: "step", site: selSite.id, node: nodeId, at });
@@ -1922,6 +1904,7 @@ function Inner() {
           backToSite(ownerSite.id);
         }}
         onBack={() => backToSite(ownerSite.id)}
+        onPipeline={(pipeline, what) => stage({ ...ownerSite, pipeline }, `${ownerSite.host}: ${what}`)}
         onPromote={(edgeId) => stage(promoteEdge(ownerSite, edgeId), `${ownerSite.host}: new main cable for the failover`)}
         onSwap={() => {
           const r = swapBranches(ownerSite, selStep.id);
@@ -2033,7 +2016,7 @@ function Inner() {
             connectable: false,
             zIndex: 1000,
             measured: dims.popup,
-            data: { role: "popup", content: popupContent, onClose: clear, bare: sel.kind === "check", maxH: popupMaxH() },
+            data: { role: "popup", content: popupContent, onClose: clear, maxH: popupMaxH() },
           },
         ]
       : pickedNodes;
@@ -2451,7 +2434,6 @@ function Inner() {
                 if (site) stage(unwire(site, d.edgeId), `${site.host}: removed a cable`);
               }
             }}
-            onCheck={(siteId, slot) => useTopoActions.getState().openCheck(siteId, slot)}
             onFit={() => fitView({ padding: 0.15, maxZoom: 1, duration: 300 })}
             onTidy={tidy}
             onFullscreen={toggleFull}
@@ -2575,7 +2557,6 @@ function SitePanel({
   targets,
   readOnly,
   onAddStep,
-  onCheck,
   onOpenStep,
   onLink,
   onUnlink,
@@ -2586,7 +2567,6 @@ function SitePanel({
   targets: Map<string, Target>;
   readOnly: boolean;
   onAddStep: (choice: StepChoice) => void;
-  onCheck: (slot: Slot) => void;
   onOpenStep: (nodeId: string) => void;
   onLink: (key: string) => void;
   onUnlink: (key: string) => void;
@@ -2615,14 +2595,13 @@ function SitePanel({
       <div>
         <p className="mb-2 text-[14px] font-medium">Every request passes</p>
         <ul className="-mx-2 flex flex-col">
-          <Row label="HTTPS" sub={site.cert?.mode && site.cert.mode !== "none" ? `certificate: ${site.cert.mode}` : "plain HTTP here"} onClick={() => onCheck("tls")} />
           {frontOf(site).map((id) => {
             const n = site.routes.nodes.find((x) => x.id === id);
             if (!n) return null;
             return <Row key={id} label={stepLabel(n)} sub={n.state === "pass" ? "off · lets traffic through" : n.state === "block" ? "off · stops traffic" : "on"} onClick={() => onOpenStep(id)} />;
           })}
         </ul>
-        {!frontOf(site).length && <p className="mt-1 text-[12.5px] text-muted">Add a rate limit, a firewall, a login… and it stands in front of every route.</p>}
+        {!frontOf(site).length && <p className="mt-1 text-[12.5px] text-muted">Add HTTPS, a rate limit, a firewall… and it stands in front of every route.</p>}
       </div>
       <div>
         <p className="mb-2 text-[14px] font-medium">Sends traffic to</p>
@@ -2943,7 +2922,6 @@ function ContextMenu({
   onOpenEdge,
   onRemoveNode,
   onRemoveEdge,
-  onCheck,
   onFit,
   onTidy,
   onFullscreen,
@@ -2967,7 +2945,6 @@ function ContextMenu({
   onOpenEdge: (e: TopoEdge) => void;
   onRemoveNode: (n: TopoNode) => void;
   onRemoveEdge: (e: TopoEdge) => void;
-  onCheck: (siteId: string, slot: Slot) => void;
   onFit: () => void;
   onTidy: () => void;
   onFullscreen: () => void;
@@ -3062,7 +3039,6 @@ function ContextMenu({
         <>
           <MenuItem icon={Eye} label="Details" onClick={run(() => onOpen(node))} />
           <MenuItem icon={Send} label="Send a test request" onClick={run(() => more.onTest(node.data.site!.id))} />
-          <MenuItem icon={Lock} label="HTTPS" onClick={run(() => onCheck(node.data.site!.id, "tls"))} />
           <div className="my-1.5 h-px bg-line" />
           {steps}
           <div className="my-1.5 h-px bg-line" />

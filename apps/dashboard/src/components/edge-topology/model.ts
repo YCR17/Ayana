@@ -263,13 +263,52 @@ export function frontOf(site: ApiDomain): string[] {
 }
 
 /**
- * The checks a site used to run in front of every route (clean errors, rate limit, countries,
- * firewall, login, cache), as steps in front of its router, in the order a request met them.
- * The same as the engine does (pkg/config GuardsAsSteps), so a site saved before checks were
- * steps, or an edge that has not moved them yet, shows them where they are. Ids are fixed, so
- * doing it twice gives the same steps.
+ * What a site used to keep on itself (its HTTPS and its checks), as steps in front of its router.
+ * The same as the engine does (pkg/config AsSteps), so a site saved before they were steps, or an
+ * edge that has not moved them yet, shows them where they are. Ids are fixed, so doing it twice
+ * gives the same steps.
  */
-export function guardsAsSteps(site: ApiDomain): ApiDomain {
+export const guardsAsSteps = (site: ApiDomain): ApiDomain => httpsAsStep(checksAsSteps(site));
+
+/** Whether the site has HTTPS: an HTTPS step that is switched on and cabled in (pkg/config HTTPS). */
+export function httpsOn(site: ApiDomain): boolean {
+  if (!site.pipeline?.tls?.as_step) return !!site.cert?.mode && site.cert.mode !== "none";
+  return site.routes.nodes.some((n) => n.kind === "https" && !n.state && (site.routes.entry === n.id || site.routes.edges.some((e) => e.from === n.id || e.to === n.id)));
+}
+
+/** Cables a step in as the first one every request passes. */
+function putFirst(d: ApiDomain, node: ApiNode) {
+  const router = routerOf(d);
+  const head = frontOf(d)[0];
+  // "Unplugged" means nothing without steps in front: don't let the new one bring it to life.
+  if (!head && !d.routes.entry) delete d.routes.unplugged;
+  if (head && d.routes.entry === head) delete d.routes.entry;
+  d.routes.nodes.push(node);
+  let id = `https-e-${node.id}`;
+  for (let i = 2; d.routes.edges.some((e) => e.id === id); i++) id = `https-e-${node.id}-${i}`;
+  d.routes.edges.push({ id, from: node.id, to: head ?? router.id });
+}
+
+/** A site that had HTTPS before it was a step gets the step (pkg/config HTTPSAsStep). */
+function httpsAsStep(site: ApiDomain): ApiDomain {
+  const t = site.pipeline?.tls;
+  if (!t || t.as_step) return site;
+  const d = clone(site);
+  d.pipeline.tls.as_step = true;
+  const cert = !!site.cert?.mode && site.cert.mode !== "none";
+  if ((cert || (site.access === "tunnel" && (t.force_https || t.hsts))) && !d.routes.nodes.some((n) => n.kind === "https")) {
+    let id = "https";
+    for (let i = 2; d.routes.nodes.some((n) => n.id === id); i++) id = `https-${i}`;
+    putFirst(d, { id, kind: "https", x: 0, y: 0 });
+  }
+  return d;
+}
+
+/**
+ * The checks a site used to run in front of every route (clean errors, rate limit, countries,
+ * firewall, login, cache), as steps, in the order a request met them (pkg/config GuardsAsSteps).
+ */
+function checksAsSteps(site: ApiDomain): ApiDomain {
   const p = site.pipeline;
   if (!p) return site;
   const on = (k: keyof typeof p) => !!(p[k] as { enabled?: boolean } | undefined)?.enabled;
@@ -379,7 +418,6 @@ export type TopoNodeData = {
   /** popup: what it shows, and how to close it */
   content?: ReactNode;
   onClose?: () => void;
-  bare?: boolean;
   /** popup: tallest it may be, in map units, so it fits the visible map (it scrolls inside) */
   maxH?: number;
   /** a loose step, not part of any site yet */
@@ -1512,9 +1550,11 @@ export type StepKind =
   | "cors"
   | "body_limit"
   | "compress"
-  | "condition";
+  | "condition"
+  | "https";
 
 export const stepDefaults: Record<StepKind, Partial<ApiNode>> = {
+  https: {},
   ban: { ban_minutes: 30, ban_strikes: 0, ban_tarpit_sec: 0 },
   cors: { cors_origins: ["https://app.example.com"], cors_credentials: false },
   body_limit: { max_body_kb: 1024 },
@@ -1544,6 +1584,7 @@ export const stepDefaults: Record<StepKind, Partial<ApiNode>> = {
 };
 
 export const stepWord: Record<StepKind, string> = {
+  https: "an HTTPS step",
   splitter: "a split",
   match: "a match",
   mirror: "a shadow copy",
@@ -1609,7 +1650,8 @@ export type StepChoice =
   | "body_limit"
   | "compress"
   | "secure_headers"
-  | "condition";
+  | "condition"
+  | "https";
 
 /** The headers a site usually wants on every answer: a headers step with them filled in. */
 export const SECURE_HEADERS: Record<string, string> = {
@@ -1621,6 +1663,7 @@ export const SECURE_HEADERS: Record<string, string> = {
 };
 
 export const stepChoices: Record<StepChoice, { kind: StepKind; props: Partial<ApiNode> }> = {
+  https: { kind: "https", props: {} },
   secure_headers: { kind: "headers", props: { set_response_headers: SECURE_HEADERS, remove_response_headers: ["Server", "X-Powered-By"] } },
   ban: { kind: "ban", props: {} },
   cors: { kind: "cors", props: {} },
@@ -1779,6 +1822,8 @@ export function stepLabel(n: ApiNode): string {
       return `Body ≤ ${sizeText(n.max_body_kb ?? 0)}`;
     case "compress":
       return "Compress";
+    case "https":
+      return "HTTPS";
     case "port":
       return "Group port";
     case "condition": {
@@ -1823,6 +1868,7 @@ export function stepFamily(kind: ApiNode["kind"]): StepFamily {
     case "clean":
     case "ban":
     case "body_limit":
+    case "https":
       return "guard";
     case "cors":
     case "compress":
@@ -1835,13 +1881,13 @@ export function stepFamily(kind: ApiNode["kind"]): StepFamily {
 }
 
 /** Steps put in front of the everyday route when added (they pass traffic on). */
-const inFront: StepKind[] = ["splitter", "chaos", "rewrite", "headers", "body_rewrite", "failover", "balance", "retry", "limit", "login", "cache", "maintenance", "waitroom", "firewall", "geo", "clean", "ban", "cors", "body_limit", "compress", "condition"];
+const inFront: StepKind[] = ["splitter", "chaos", "rewrite", "headers", "body_rewrite", "failover", "balance", "retry", "limit", "login", "cache", "maintenance", "waitroom", "firewall", "geo", "clean", "ban", "cors", "body_limit", "compress", "condition", "https"];
 /** Steps added from a site's menu in front of the router, for every request of the site. */
-const siteWide: StepKind[] = ["limit", "login", "cache", "firewall", "geo", "clean", "cors", "body_limit", "compress"];
+const siteWide: StepKind[] = ["limit", "login", "cache", "firewall", "geo", "clean", "cors", "body_limit", "compress", "https"];
 export const isSiteWide = (k: StepKind) => siteWide.includes(k);
 /** One-way steps: one cable out; only these may stand in front of the router (validate.go oneWay). */
 export const oneWay = (k: ApiNode["kind"]) =>
-  ["chaos", "rewrite", "headers", "body_rewrite", "retry", "limit", "login", "cache", "maintenance", "waitroom", "firewall", "geo", "clean", "port", "cors", "body_limit", "compress"].includes(k);
+  ["chaos", "rewrite", "headers", "body_rewrite", "retry", "limit", "login", "cache", "maintenance", "waitroom", "firewall", "geo", "clean", "port", "cors", "body_limit", "compress", "https"].includes(k);
 
 /** A new port step: a group block's way in or out on the map (it passes requests on untouched). */
 export function addPort(site: ApiDomain): { site: ApiDomain; nodeId: string } {
@@ -1859,7 +1905,7 @@ export function addPort(site: ApiDomain): { site: ApiDomain; nodeId: string } {
  */
 export function offWays(site: ApiDomain, n: ApiNode): ApiStepState[] {
   if (isEnd(n.kind)) return ["block"];
-  if (n.kind === "maintenance") return ["pass"];
+  if (n.kind === "maintenance" || n.kind === "https") return ["pass"];
   if (n.kind === "mirror" && offRouter(site, n.id)) return ["pass"];
   return ["pass", "block"];
 }
@@ -1870,6 +1916,7 @@ export function offWord(site: ApiDomain, n: ApiNode): string {
   if (n.state !== "pass") return "";
   if (n.kind === "mirror") return "off · no copies";
   if (n.kind === "maintenance") return "off · no page";
+  if (n.kind === "https") return "off · plain HTTP";
   if (n.kind === "condition") return "off · all take else";
   if (n.kind === "match") return "off · matches nothing";
   if (n.kind === "splitter" || n.kind === "balance") {
@@ -2005,6 +2052,14 @@ export function addStep(site: ApiDomain, choice: StepChoice): { site: ApiDomain;
   const x = Math.max(0, ...d.routes.nodes.map((n) => n.x)) + 240;
   const node: ApiNode = { id: uid(kind === "splitter" ? "split" : kind), kind, x, y: router.y, ...stepDefaults[kind], ...props };
 
+  // HTTPS: one per site, first in line (it happens before anything is read).
+  if (kind === "https") {
+    if (d.routes.nodes.some((n) => n.kind === "https")) return { error: `${site.host} already has an HTTPS step.` };
+    if (d.pipeline?.tls) d.pipeline.tls.as_step = true;
+    putFirst(d, node);
+    return { site: d, nodeId: node.id };
+  }
+
   // A rate limit, a login, a cache, a firewall, countries, cleaning errors: for the whole site,
   // at the end of the line in front of the router (what is already there runs first).
   if (siteWide.includes(kind)) {
@@ -2075,7 +2130,7 @@ export function updateStep(site: ApiDomain, nodeId: string, patch: Partial<ApiNo
 /** Where a step sits inside a condition: which rule, and whether it is what the rule checks or what it does. */
 export type Part = "match" | "steps";
 /** Which part of a rule a step goes in: match steps are what it checks; one-way steps what it does. */
-export const partFor = (k: ApiNode["kind"]): Part | null => (k === "match" ? "match" : oneWay(k) ? "steps" : null);
+export const partFor = (k: ApiNode["kind"]): Part | null => (k === "match" ? "match" : oneWay(k) && k !== "https" ? "steps" : null);
 
 /** Every step of a site, those inside conditions too, with the condition and rule each is in. */
 export function eachStep(site: ApiDomain): { node: ApiNode; parent?: ApiNode; rule?: ApiRule; part?: Part }[] {
@@ -2339,6 +2394,13 @@ export function wire(site: ApiDomain, fromId: string, to: { nodeId: string } | {
       if (!dest) return { error: "Only services and addresses can be connected here." };
       d.routes.nodes.push(dest);
     }
+  }
+  if (dest.kind === "https") {
+    // After the router only some requests would pass it, and HTTPS is for the whole site.
+    const router = d.routes.nodes.find((n) => n.kind === "router");
+    const leads = (a: string): boolean => a === fromId || d.routes.edges.some((e) => e.from === a && leads(e.to));
+    const loose = !d.routes.edges.some((e) => e.from === dest!.id || e.to === dest!.id);
+    if (router && leads(router.id) && !(fromId === router.id && loose)) return { error: "HTTPS is for the whole site: put its step in front of the routes." };
   }
   // Two rules of a condition may well go to the same place; anything else has one cable there.
   if (from.kind !== "condition" && d.routes.edges.some((e) => e.from === fromId && e.to === dest!.id)) return { error: "That cable is already there." };

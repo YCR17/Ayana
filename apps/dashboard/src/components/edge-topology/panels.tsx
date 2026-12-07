@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ArrowLeftRight,
   Ban,
@@ -33,6 +33,7 @@ import {
   Scale,
   Search,
   ShieldCheck,
+  ShieldPlus,
   Split,
   Trash2,
   TriangleAlert,
@@ -43,16 +44,12 @@ import {
 } from "lucide-react";
 import { Link } from "@/lib/nav";
 import type { ApiStepState, ApiAuth, ApiDomain, ApiEdge, ApiNode, ApiPipeline, ApiService, BodyRule, MatchOn } from "@/lib/api-types";
-import { toApiPipeline, toUiDomain } from "@/lib/adapt";
+import { toUiDomain } from "@/lib/adapt";
 import { api, apiEnabled } from "@/lib/api";
 import { cn } from "@/lib/format";
 import { Choice, ToggleRow } from "@/components/ui/form-bits";
-import { createEditorStore, EditorContext } from "@/components/topology/store";
-import { SlotPanel } from "@/components/topology/slot-panel";
-import { FRONT_CABLE, findStep, frontOf, matchLabel as matchLabelOf, offWays, passCable, ruleName, twoWay, pathsReaching, previewBodyRules, rewriteMiss, rewritePath, stepChoices, stepFamily, stepLabel, type StepChoice, type StepFamily } from "./model";
-
-/** The site's own settings that stay with the site, not on a route: HTTPS. */
-export type Slot = "tls";
+import { HttpsSettings } from "@/components/topology/https-settings";
+import { FRONT_CABLE, findStep, frontOf, httpsOn, matchLabel as matchLabelOf, offWays, passCable, ruleName, twoWay, pathsReaching, previewBodyRules, rewriteMiss, rewritePath, stepChoices, stepFamily, stepLabel, type StepChoice, type StepFamily } from "./model";
 
 type StepItem = { choice: StepChoice; icon: LucideIcon; word: string; hint: string };
 
@@ -99,6 +96,7 @@ export const stepGroups: { title: string; items: StepItem[] }[] = [
   {
     title: "Guard",
     items: [
+      { choice: "https", icon: Lock, word: "HTTPS", hint: "Certificate, redirect from http://, HSTS" },
       { choice: "firewall", icon: ShieldCheck, word: "Firewall", hint: "Stop SQL injection, XSS and the like" },
       { choice: "limit", icon: Gauge, word: "Rate limit", hint: "So many a second per visitor or key" },
       { choice: "login", icon: KeyRound, word: "Login", hint: "People, API keys or a JWT" },
@@ -115,7 +113,7 @@ export const stepGroups: { title: string; items: StepItem[] }[] = [
     title: "Browsers and speed",
     items: [
       { choice: "cors", icon: Link2, word: "CORS", hint: "Let other sites’ pages call this one" },
-      { choice: "secure_headers", icon: Lock, word: "Secure headers", hint: "Safe defaults on every answer" },
+      { choice: "secure_headers", icon: ShieldPlus, word: "Secure headers", hint: "Safe defaults on every answer" },
       { choice: "compress", icon: Minimize2, word: "Compress", hint: "Gzip text and JSON answers" },
     ],
   },
@@ -132,6 +130,7 @@ export const stepList: StepItem[] = stepGroups.flatMap((g) => g.items);
 
 /** Each step kind's icon, for the map and the panels. */
 export const stepIcon: Record<string, LucideIcon> = {
+  https: Lock,
   splitter: Split,
   mirror: Copy,
   chaos: Zap,
@@ -222,6 +221,7 @@ export function nodeName(site: ApiDomain, id: string, services: ApiService[]): s
 }
 
 const stepTitle: Record<string, string> = {
+  https: "HTTPS",
   splitter: "Traffic split",
   match: "Match",
   mirror: "Shadow copy",
@@ -310,6 +310,7 @@ export function StepPanel({
   onBack,
   onPromote,
   onSwap,
+  onPipeline,
 }: {
   site: ApiDomain;
   node: ApiNode;
@@ -323,6 +324,8 @@ export function StepPanel({
   onPromote?: (edgeId: string) => void;
   /** a copy or a match further along: swap which of its two cables is which */
   onSwap?: () => void;
+  /** the HTTPS step: its settings are the site's own */
+  onPipeline?: (pipeline: ApiPipeline, what: string) => void;
 }) {
   const outs = site.routes.edges.filter((e) => e.from === node.id);
   const ins = site.routes.edges.filter((e) => e.to === node.id);
@@ -373,6 +376,8 @@ export function StepPanel({
                         ? "Left out of its rule"
                         : node.kind === "mirror"
                           ? "No copies; visitors aren't affected"
+                          : node.kind === "https"
+                            ? "Plain HTTP only"
                           : node.kind === "maintenance"
                             ? "No page; traffic goes on"
                             : node.kind === "splitter" || node.kind === "balance"
@@ -456,6 +461,20 @@ export function StepPanel({
           </p>
         </>
       )}
+
+      {node.kind === "https" &&
+        (site.id === "loose" || !onPipeline ? (
+          <p className="text-[13px] text-muted">Cable it in front of a site to give that site HTTPS.</p>
+        ) : (
+          <HttpsSettings
+            siteId={site.id}
+            tunnel={site.access === "tunnel"}
+            tls={toUiDomain(site, services).pipeline.tls}
+            off={!httpsOn(site)}
+            readOnly={readOnly}
+            onChange={(patch, what) => onPipeline({ ...site.pipeline, tls: { ...site.pipeline.tls, ...patch } }, what)}
+          />
+        ))}
 
       {node.kind === "match" && (
         <MatchForm
@@ -1776,51 +1795,5 @@ export function CablePanel({
         </button>
       )}
     </div>
-  );
-}
-
-/* ---------------- one check, with the same forms as everywhere else ---------------- */
-
-export function CheckPanel({
-  site,
-  services,
-  slot,
-  readOnly,
-  onChange,
-  onClose,
-}: {
-  site: ApiDomain;
-  services: ApiService[];
-  slot: Slot;
-  readOnly: boolean;
-  onChange: (pipeline: ApiPipeline, what: string) => void;
-  onClose: () => void;
-}) {
-  const [store] = useState(() => {
-    const s = createEditorStore(toUiDomain(site, services), services);
-    s.getState().select({ type: "slot", id: slot });
-    return s;
-  });
-  const change = useRef(onChange);
-  const close = useRef(onClose);
-  useEffect(() => {
-    change.current = onChange;
-    close.current = onClose;
-  });
-  // Each change to the check is staged on the map, applied with everything else.
-  useEffect(
-    () =>
-      store.subscribe((st, prev) => {
-        if (st.pipeline !== prev.pipeline) change.current(toApiPipeline(st.pipeline), st.changes.at(-1) ?? "check changed");
-        if (st.selection === null && prev.selection !== null) close.current();
-      }),
-    [store],
-  );
-  return (
-    <EditorContext.Provider value={store}>
-      <div className={cn("flex min-h-0 flex-1 flex-col", readOnly && "pointer-events-none opacity-70")}>
-        <SlotPanel id={slot} />
-      </div>
-    </EditorContext.Provider>
   );
 }

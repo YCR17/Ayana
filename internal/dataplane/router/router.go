@@ -119,6 +119,7 @@ type site struct {
 	root *node // where requests start: the first step in front of the router, or the router
 	// unplugged: the site's cable into its first step in front was removed (502 for all)
 	unplugged bool
+	https     bool // it has HTTPS: its HTTPS step is on (config.Domain.HTTPS)
 }
 
 type node struct {
@@ -200,11 +201,11 @@ func (rt *Router) Swap(domains []config.Domain, services []config.Service) {
 	usedBans := map[string]bool{}
 
 	for _, d := range domains {
-		// A site stored before its checks became steps gets them now, the same as on save.
+		// A site stored before its checks and HTTPS became steps gets them now, as on save.
 		d.Routes.Nodes = append([]config.Node(nil), d.Routes.Nodes...)
 		d.Routes.Edges = append([]config.Edge(nil), d.Routes.Edges...)
-		d.GuardsAsSteps()
-		s := &site{d: d, unplugged: d.Routes.Unplugged && (len(d.Routes.Front()) > 0 || d.Routes.Entry != "")}
+		d.AsSteps()
+		s := &site{d: d, https: d.HTTPS(), unplugged: d.Routes.Unplugged && (len(d.Routes.Front()) > 0 || d.Routes.Entry != "")}
 		s.root = compile(d.Routes, svc, specs, prep{
 			limiter: func(nodeID string, rps, burst int) *edgeguard.Limiter {
 				return rt.limiterFor(d.ID+"/"+nodeID, rps, burst)
@@ -433,12 +434,12 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rec.DomainID = s.d.ID
 
 	// HTTPS is known only when the visitor reached a TLS hop: Ayana's own (Caddy) or a tunnel.
-	if tls := s.d.Pipeline.TLS; o.Scheme == "http" && tls.ForceHTTPS {
+	if tls := s.d.Pipeline.TLS; s.https && o.Scheme == "http" && tls.ForceHTTPS {
 		target := ""
 		switch {
 		case o.ViaProxy && s.d.Access == "tunnel":
 			target = "https://" + host
-		case !o.ViaProxy && s.d.Access == "direct" && s.d.Cert.Mode != "none" && s.d.Cert.Mode != "" && rt.httpsPort.Load() != nil &&
+		case !o.ViaProxy && s.d.Access == "direct" && s.d.CertMode() != "none" && rt.httpsPort.Load() != nil &&
 			!strings.HasPrefix(r.URL.Path, "/.well-known/acme-challenge/"):
 			target = "https://" + hostOnly(host)
 			if p := *rt.httpsPort.Load(); p != "" {
@@ -452,8 +453,15 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if o.Scheme == "https" && s.d.Pipeline.TLS.HSTS {
-		w.Header().Set("Strict-Transport-Security", "max-age=31536000")
+	if s.https && o.Scheme == "https" {
+		if s.d.Pipeline.TLS.HSTS {
+			w.Header().Set("Strict-Transport-Security", "max-age=31536000")
+		}
+		// Ayana's HTTPS port speaks HTTP/3 for every site and says so in Alt-Svc; a site with
+		// it off tells the browser to forget that. Behind a tunnel it is the tunnel's to say.
+		if !s.d.Pipeline.TLS.HTTP3 && !o.ViaProxy {
+			w.Header().Set("Alt-Svc", "clear")
+		}
 	}
 
 	// Everything else (a rate limit, countries, the firewall, a login, a cache, cleaning errors)
@@ -563,8 +571,10 @@ func (rt *Router) walk(x *exchange, n *node, retryable bool) (failed bool) {
 	case config.NodeCondition:
 		return rt.condition(x, n, retryable) // steps.go
 
-	case config.NodePort:
-		return rt.next(x, n, retryable) // into or out of a group block on the map: nothing to do
+	case config.NodePort, config.NodeHTTPS:
+		// A port is the way into or out of a group block on the map; HTTPS happened before
+		// the request was read. Nothing to do.
+		return rt.next(x, n, retryable)
 
 	case config.NodeChaos:
 		if d := time.Duration(n.cfg.LatencyMs) * time.Millisecond; d > 0 {

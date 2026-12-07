@@ -104,10 +104,11 @@ type Config struct {
 // Ingress runs Caddy in front of the router. Only certificate settings reach Caddy; routes
 // stay in the router, so a route change never reloads TLS.
 type Ingress struct {
-	cfg     Config
-	mu      sync.Mutex
-	key     string // hash of the TLS settings Caddy runs with
-	running bool
+	cfg      Config
+	mu       sync.Mutex
+	key      string // hash of the TLS settings Caddy runs with
+	running  bool
+	renewing atomic.Bool // one renewal asked for by hand at a time
 }
 
 // New prepares the ingress; Apply starts it.
@@ -218,10 +219,11 @@ func (in *Ingress) document(sites []config.Domain) ([]byte, string, error) {
 	local := []string{}
 	for _, d := range sites {
 		ns := names(d)
-		if d.Pipeline.TLS.MinVersion == "1.3" && d.Cert.Mode != "none" {
+		mode := d.CertMode()
+		if d.Pipeline.TLS.MinVersion == "1.3" && mode != "none" {
 			strict = append(strict, ns...)
 		}
-		switch d.Cert.Mode {
+		switch mode {
 		case "auto":
 			var public []string
 			for _, n := range ns {
@@ -339,14 +341,14 @@ type Status struct {
 func (in *Ingress) Certificates(sites []config.Domain) []Status {
 	out := make([]Status, 0, len(sites))
 	for _, d := range sites {
-		s := Status{SiteID: d.ID, Host: d.Host, Mode: d.Cert.Mode, Names: names(d)}
+		s := Status{SiteID: d.ID, Host: d.Host, Mode: d.CertMode(), Names: names(d)}
 		switch {
-		case d.Cert.Mode == "none" || d.Cert.Mode == "":
+		case s.Mode == "none":
 			s.Status = "none"
 		case in == nil:
 			s.Status = "off"
 			s.Error = "Ayana is running without HTTPS. Start it with -https to serve certificates."
-		case d.Cert.Mode == "upload":
+		case s.Mode == "upload":
 			s.fill(firstCert([]byte(d.Cert.CertPEM)))
 		default:
 			s.fill(in.stored(names(d)[0]))

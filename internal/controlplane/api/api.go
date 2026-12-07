@@ -78,10 +78,10 @@ func (s *Server) Reload(ctx context.Context) error {
 }
 
 // MoveChecksIntoSteps stores, once, every site saved while its checks (rate limit, countries,
-// firewall, login, cache, clean errors) still ran in front of every route, with those checks
-// as steps in front of its router (config.GuardsAsSteps), as the site's next version. The
-// edge already runs such a site that way; this makes it so on disk and in the history too.
-// Call it at start-up, before Reload.
+// firewall, login, cache, clean errors) or its HTTPS were not steps yet, with them as steps in
+// front of its router (config.Domain.AsSteps), as the site's next version. The edge already
+// runs such a site that way; this makes it so on disk and in the history too. Call it at
+// start-up, before Reload.
 func (s *Server) MoveChecksIntoSteps(ctx context.Context) error {
 	ds, err := s.Store.ListDomains(ctx)
 	if err != nil {
@@ -89,15 +89,15 @@ func (s *Server) MoveChecksIntoSteps(ctx context.Context) error {
 	}
 	for _, d := range ds {
 		p := d.Pipeline
-		if !p.RateLimit.Enabled && !p.GeoIP.Enabled && !p.WAF.Enabled && !p.Auth.Enabled && !p.Cache.Enabled && !p.Sanitizer.Enabled {
+		if p.TLS.AsStep && !p.RateLimit.Enabled && !p.GeoIP.Enabled && !p.WAF.Enabled && !p.Auth.Enabled && !p.Cache.Enabled && !p.Sanitizer.Enabled {
 			continue
 		}
 		d = withSteps(d)
-		if _, err := s.Store.ApplyDomain(ctx, d, "ayana", "Site checks are steps now: moved in front of the routes"); err != nil {
+		if _, err := s.Store.ApplyDomain(ctx, d, "ayana", "HTTPS and site checks are steps now: moved in front of the routes"); err != nil {
 			return err
 		}
 		if s.Log != nil {
-			s.Log.Info("site checks moved into steps", "domain", d.Host)
+			s.Log.Info("site checks and https moved into steps", "domain", d.Host)
 		}
 	}
 	return nil
@@ -114,6 +114,37 @@ func (s *Server) certificates(w http.ResponseWriter, r *http.Request) {
 	tlsErr := s.tlsErr
 	s.tlsMu.Unlock()
 	reply(w, 200, map[string]any{"https": s.Ingress != nil, "error": tlsErr, "certificates": s.Ingress.Certificates(ds)})
+}
+
+// renewCertificate gets a site a new certificate now, without waiting for it to be due.
+func (s *Server) renewCertificate(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if _, err := s.Store.GetDomain(r.Context(), id); err != nil {
+		s.fail(w, err)
+		return
+	}
+	if s.Ingress == nil {
+		reply(w, http.StatusConflict, apiError{Error: "HTTPS is off; start Ayana with -https"})
+		return
+	}
+	ds, err := s.Store.ListDomains(r.Context())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	// A browser that goes away must not stop a renewal halfway.
+	switch err := s.Ingress.Renew(context.WithoutCancel(r.Context()), ds, id); {
+	case errors.Is(err, ingress.ErrNothingToRenew):
+		reply(w, http.StatusUnprocessableEntity, apiError{Error: err.Error()})
+	case errors.Is(err, ingress.ErrRenewing):
+		reply(w, http.StatusConflict, apiError{Error: err.Error()})
+	case err != nil:
+		s.Log.Warn("certificate renewal failed", "site", id, "err", err)
+		reply(w, http.StatusBadGateway, apiError{Error: err.Error()})
+	default:
+		s.Log.Info("certificate renewed", "site", id, "by", author(r))
+		s.certificates(w, r)
+	}
 }
 
 // localCA hands out the root of Ayana's own CA, to trust its internal certificates.
@@ -168,6 +199,7 @@ func (s *Server) Handler() http.Handler {
 
 	m.HandleFunc("GET /v1/diagnostics", s.diagnostics)
 	m.HandleFunc("GET /v1/certificates", s.certificates)
+	m.HandleFunc("POST /v1/domains/{id}/certificate/renew", s.renewCertificate)
 	m.HandleFunc("GET /v1/tls/local-ca", s.localCA)
 
 	m.HandleFunc("GET /v1/edge/snapshots", s.listEdgeSnapshots)
@@ -569,13 +601,13 @@ func publicNodes(ns []config.Node) []config.Node {
 	return out
 }
 
-// withSteps is d with its site-wide checks moved into steps (config.GuardsAsSteps), on copies
-// of its lists so the original is untouched.
+// withSteps is d with its site-wide checks and HTTPS moved into steps (config.Domain.AsSteps),
+// on copies of its lists so the original is untouched.
 func withSteps(d config.Domain) config.Domain {
 	// Copies, never nil: the dashboard reads routes as lists (a site with no cables yet is []).
 	d.Routes.Nodes = append(make([]config.Node, 0, len(d.Routes.Nodes)), d.Routes.Nodes...)
 	d.Routes.Edges = append(make([]config.Edge, 0, len(d.Routes.Edges)), d.Routes.Edges...)
-	d.GuardsAsSteps()
+	d.AsSteps()
 	return d
 }
 

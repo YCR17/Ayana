@@ -227,7 +227,7 @@ func oneWay(k config.NodeKind) bool {
 	case config.NodeChaos, config.NodeRewrite, config.NodeHeaders, config.NodeBodyRewrite, config.NodeRetry,
 		config.NodeLimit, config.NodeLogin, config.NodeCache, config.NodeMaintenance, config.NodeWaitroom,
 		config.NodeFirewall, config.NodeGeo, config.NodeClean, config.NodePort,
-		config.NodeCORS, config.NodeBodyLimit, config.NodeCompress:
+		config.NodeCORS, config.NodeBodyLimit, config.NodeCompress, config.NodeHTTPS:
 		return true
 	}
 	return false
@@ -333,6 +333,9 @@ func routes(g config.RouteGraph, serviceIDs map[string]bool) []Problem {
 			}
 		case "step":
 			inner[n.ID] = true
+			if n.Kind == config.NodeHTTPS {
+				add(path+".kind", "HTTPS is for the whole site: put its step in front of the routes, not in a rule")
+			}
 			if !oneWay(n.Kind) {
 				add(path+".kind", "a rule's steps have one way on (a header step, a limit, a login…), not a %s", n.Kind)
 			}
@@ -579,7 +582,7 @@ func routes(g config.RouteGraph, serviceIDs map[string]bool) []Problem {
 			if n.MaxActive < 1 || n.MaxActive > 1000000 {
 				add(path+".max_active", "use 1 or more visitors at once")
 			}
-		case config.NodePort:
+		case config.NodePort, config.NodeHTTPS:
 		case config.NodeFailover:
 		case config.NodeMirror:
 			if n.SampleRatePct < 0 || n.SampleRatePct > 100 {
@@ -730,7 +733,7 @@ func routes(g config.RouteGraph, serviceIDs map[string]bool) []Problem {
 		case config.NodeChaos, config.NodeRewrite, config.NodeHeaders, config.NodeBodyRewrite, config.NodeRetry,
 			config.NodeLimit, config.NodeLogin, config.NodeCache, config.NodeMaintenance, config.NodeWaitroom,
 			config.NodeFirewall, config.NodeGeo, config.NodeClean, config.NodePort,
-			config.NodeCORS, config.NodeBodyLimit, config.NodeCompress:
+			config.NodeCORS, config.NodeBodyLimit, config.NodeCompress, config.NodeHTTPS:
 			if len(es) > 1 {
 				add("routes", "%s %q can send to one step only", n.Kind, id)
 			}
@@ -763,6 +766,37 @@ func routes(g config.RouteGraph, serviceIDs map[string]bool) []Problem {
 	if cyc := findCycle(nodes, outs); cyc != "" {
 		add("routes", "traffic would loop through %s", cyc)
 		return out
+	}
+
+	// HTTPS happens before a request is read, so one step says it, and not one that only some
+	// requests reach after the router.
+	after := map[string]bool{}
+	var walk func(id string)
+	walk = func(id string) {
+		for _, e := range outs[id] {
+			if !after[e.To] {
+				after[e.To] = true
+				walk(e.To)
+			}
+		}
+	}
+	secured := 0
+	for _, n := range g.Nodes {
+		if n.Kind == config.NodeRouter {
+			walk(n.ID)
+		}
+	}
+	for _, n := range g.Nodes {
+		if n.Kind != config.NodeHTTPS {
+			continue
+		}
+		secured++
+		if after[n.ID] {
+			add("routes", "HTTPS is for the whole site: put its step in front of the routes")
+		}
+	}
+	if secured > 1 {
+		add("routes", "a site has one HTTPS step")
 	}
 
 	// The steps in front of the router are one line: every request passes each of them once.

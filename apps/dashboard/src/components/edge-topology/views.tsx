@@ -49,7 +49,7 @@ import {
 } from "lucide-react";
 import type { ApiNode, ApiRule, ApiStepState } from "@/lib/api-types";
 import { cn, fmtMs, fmtPct, fmtRps } from "@/lib/format";
-import { forwards, ruleName, SITE_W, stepChoices, stepFamily, stepLabel, type Part, type StepChoice, type TopoEdge, type TopoNode, type WayHandle } from "./model";
+import { forwards, httpsOn, ruleName, SITE_W, stepChoices, stepFamily, stepLabel, type Part, type StepChoice, type TopoEdge, type TopoNode, type WayHandle } from "./model";
 import { familyTone, matchIcon, stepIcon } from "./panels";
 
 /*
@@ -62,9 +62,6 @@ export const useTopoMotion = create<{ live: boolean; toggle: () => void }>()((se
   live: typeof window === "undefined" || !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches,
   toggle: () => set((s) => ({ live: !s.live })),
 }));
-
-/** What stays with the site itself rather than on a route: HTTPS. */
-type Slot = "tls";
 
 /** What can be done to a group block. */
 export type BlockOp =
@@ -79,7 +76,6 @@ export type BlockOp =
 
 /** What a node can ask the page to do; set by the page so nodes stay plain views. */
 export const useTopoActions = create<{
-  openCheck: (siteId: string, slot: Slot) => void;
   /** open the site's panel at its "Add a step" choices */
   openSteps: (siteId: string) => void;
   /** a note's text changed (on blur) */
@@ -104,7 +100,7 @@ export const useTopoActions = create<{
   editBlock: (id: string, op: BlockOp) => void;
   /** a group frame: give it another name */
   editGroup: (id: string, op: { rename: string }) => void;
-}>()(() => ({ openCheck: () => {}, openSteps: () => {}, editNote: () => {}, switchStep: () => {}, openStep: () => {}, moveInside: () => {}, addInside: () => {}, editRule: () => {}, editBlock: () => {}, editGroup: () => {} }));
+}>()(() => ({ openSteps: () => {}, editNote: () => {}, switchStep: () => {}, openStep: () => {}, moveInside: () => {}, addInside: () => {}, editRule: () => {}, editBlock: () => {}, editGroup: () => {} }));
 
 /** What a rule can check, for its "+ check" menu. */
 const checkChoices: { choice: StepChoice; icon: LucideIcon; word: string }[] = [
@@ -259,7 +255,7 @@ export const SiteNode = memo(function SiteNode({ data }: NodeProps<TopoNode>) {
           <span className={cn("block truncate text-[14px] leading-tight font-semibold", err && "text-err")}>{s.host}</span>
           <span className="flex items-center gap-1 truncate text-[11.5px] text-muted">
             {acc.word}
-            {s.cert?.mode && s.cert.mode !== "none" && (
+            {httpsOn(s) && (
               <>
                 <span className="text-faint">·</span>
                 <Lock size={10.5} strokeWidth={2.2} aria-label="HTTPS" />
@@ -847,21 +843,19 @@ export const PopupNode = memo(function PopupNode({ data }: NodeProps<TopoNode>) 
     <div role="dialog" aria-label="Details" className="flex w-[360px] flex-col overflow-hidden rounded-2xl border border-line bg-bg shadow-[0_24px_60px_rgba(17,17,17,0.18)]" style={{ maxHeight: data.maxH ?? 580 }}>
       <div className="popup-drag relative flex h-7 shrink-0 cursor-grab items-center justify-center active:cursor-grabbing" title="Drag to move">
         <span className="h-1 w-10 rounded-full bg-line-strong" />
-        {!data.bare && (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              data.onClose?.();
-            }}
-            aria-label="Close"
-            className="nodrag absolute top-1.5 right-2 grid size-7 place-items-center rounded-md text-muted transition-colors hover:bg-surface hover:text-ink"
-          >
-            <X size={15} />
-          </button>
-        )}
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            data.onClose?.();
+          }}
+          aria-label="Close"
+          className="nodrag absolute top-1.5 right-2 grid size-7 place-items-center rounded-md text-muted transition-colors hover:bg-surface hover:text-ink"
+        >
+          <X size={15} />
+        </button>
       </div>
-      <div className={cn("nodrag nowheel nopan min-h-0 flex-1 cursor-auto", data.bare ? "flex flex-col" : "overflow-y-auto px-5 pt-1 pb-6")}>{data.content}</div>
+      <div className="nodrag nowheel nopan min-h-0 flex-1 cursor-auto overflow-y-auto px-5 pt-1 pb-6">{data.content}</div>
     </div>
   );
 });

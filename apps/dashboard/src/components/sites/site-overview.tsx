@@ -14,7 +14,7 @@ import { StatTile } from "@/components/charts/kit";
 import { createEditorStore, EditorContext, useEditor } from "@/components/topology/store";
 import { SlotPanel } from "@/components/topology/slot-panel";
 import { ModalFrame } from "@/components/ui/modal";
-import { analyse, guardsAsSteps, routeSteps, stepFamily, stepLabel } from "@/components/edge-topology/model";
+import { analyse, guardsAsSteps, httpsOn, routeSteps, stepFamily, stepLabel } from "@/components/edge-topology/model";
 import { familyTone, stepIcon } from "@/components/edge-topology/panels";
 
 const access: Record<string, { icon: LucideIcon; word: string; hop: string }> = {
@@ -24,13 +24,30 @@ const access: Record<string, { icon: LucideIcon; word: string; hop: string }> = 
 };
 
 /**
- * HTTPS is the one check that stays with the site itself; every other check is a step on its
- * routes (shown next to it, edited in Topology). Click it for its settings.
+ * The site's HTTPS step. With it, a click opens its settings here too; without it the site is
+ * plain HTTP, and the step is added in Topology like any other.
  */
-function HttpsTile() {
+function HttpsTile({ on, siteId }: { on: boolean; siteId: string }) {
   const tls = useEditor((s) => s.pipeline.tls);
   const select = useEditor((s) => s.select);
   const open = useEditor((s) => s.selection?.type === "slot" && s.selection.id === "tls");
+  if (!on) {
+    return (
+      <Link
+        href={`/topology?site=${siteId}`}
+        title="Add the HTTPS step in Topology"
+        className="group flex min-w-0 flex-col items-start gap-3 rounded-2xl bg-bg p-4 text-left opacity-70 shadow-[inset_0_0_0_1px_var(--line-strong)] transition-[box-shadow,transform] duration-150 hover:-translate-y-0.5 hover:shadow-[inset_0_0_0_1px_var(--ink)]"
+      >
+        <span className="grid size-9 place-items-center rounded-xl bg-surface-2 text-muted">
+          <Lock size={17} strokeWidth={1.7} />
+        </span>
+        <span className="min-w-0">
+          <span className="block text-[14px] font-medium">HTTPS</span>
+          <span className="block truncate text-[12.5px] text-muted">Off · plain HTTP</span>
+        </span>
+      </Link>
+    );
+  }
   return (
     <button
       type="button"
@@ -219,12 +236,13 @@ function Overview({ d }: { d: Domain }) {
   const err = d.stats.error_pct >= 2;
   const destinations = useDestinations(d);
   // The steps in the routes, the checks that used to be fixed cards among them.
-  const steps = useMemo(() => (d.raw ? routeSteps(guardsAsSteps(d.raw)) : []), [d.raw]);
+  const steps = useMemo(() => (d.raw ? routeSteps(guardsAsSteps(d.raw)).filter((n) => n.kind !== "https") : []), [d.raw]);
+  const secure = d.raw ? httpsOn(guardsAsSteps(d.raw)) : true;
   const facts: [string, React.ReactNode][] = [
     ["Address", kind ? addressWord[kind] : "—"],
     ["Reached", acc.word],
     ["Also answers", d.raw?.aliases?.length ? d.raw.aliases.join(", ") : "Nothing else"],
-    ["Certificate", d.raw ? ({ auto: "Let’s Encrypt", wildcard: "Wildcard via DNS", upload: "Your own", none: d.raw.access === "tunnel" ? "Handled by the tunnel" : "None" }[d.raw.cert.mode] ?? d.raw.cert.mode) : "Let’s Encrypt"],
+    ["Certificate", d.raw ? ({ auto: "Let’s Encrypt", wildcard: "Wildcard via DNS", upload: "Your own", none: d.raw.access === "tunnel" ? "Handled by the tunnel" : "None" }[secure || d.raw.access === "tunnel" ? d.raw.cert.mode : "none"] ?? d.raw.cert.mode) : "Let’s Encrypt"],
     ["Version", d.version ? `v${d.version}` : "Sample"],
   ];
 
@@ -248,7 +266,7 @@ function Overview({ d }: { d: Domain }) {
           <Hop icon={Server} word={`${destinations.length} ${destinations.length === 1 ? "destination" : "destinations"}`} />
         </div>
         <div className="mt-6 grid grid-cols-[repeat(auto-fill,minmax(168px,1fr))] gap-3">
-          <HttpsTile />
+          <HttpsTile on={secure} siteId={d.id} />
           {steps.map((n) => (
             <StepTile key={n.id} node={n} siteId={d.id} />
           ))}
