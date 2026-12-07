@@ -62,6 +62,7 @@ func main() {
 		withDemo  = flag.Bool("demo", envBool("AYANA_DEMO", false), "start two demo backends and seed an empty database with sample sites [AYANA_DEMO]")
 		demoLoad  = flag.Bool("demo-traffic", envBool("AYANA_DEMO_TRAFFIC", false), "with -demo: also send a steady stream of made-up requests to the sample sites, to fill the charts [AYANA_DEMO_TRAFFIC]")
 		trusted   = flag.String("trusted-proxies", envStr("AYANA_TRUSTED_PROXIES", "127.0.0.0/8,::1"), "comma-separated addresses or CIDRs (cloudflared, a load balancer) whose X-Forwarded-*/CF-* headers are believed [AYANA_TRUSTED_PROXIES]")
+		trustPriv = flag.Bool("trust-private-networks", envBool("AYANA_TRUST_PRIVATE", true), "also believe X-Forwarded-*/CF-* headers from proxies and tunnels on private networks (10.x, 172.16-31.x, 192.168.x, fc00::/7), such as the Docker network a tunnel or Traefik is on; set false to trust only -trusted-proxies [AYANA_TRUST_PRIVATE]")
 		geoC      = flag.String("geoip-country", envStr("AYANA_GEOIP_COUNTRY", ""), "DB-IP Lite country CSV (.csv or .csv.gz) for the country filter; behind Cloudflare CF-IPCountry works without it [AYANA_GEOIP_COUNTRY]")
 		geoA      = flag.String("geoip-asn", envStr("AYANA_GEOIP_ASN", ""), "DB-IP Lite ASN CSV (.csv or .csv.gz) for blocking networks such as data centres [AYANA_GEOIP_ASN]")
 		publicIP  = flag.String("public-ip", envStr("AYANA_PUBLIC_IP", ""), "comma-separated public addresses visitors reach this edge on, for DNS records and the DNS check (default: this machine's public addresses; set it behind NAT or in a container) [AYANA_PUBLIC_IP]")
@@ -88,7 +89,7 @@ func main() {
 
 	o := options{
 		proxy: *proxyAddr, https: *httpsAddr, admin: *adminAddr, db: *dbPath, data: *dataDir, email: *email,
-		ring: *ring, origins: split(*origins), trusted: split(*trusted), demo: *withDemo, demoTraffic: *withDemo && *demoLoad,
+		ring: *ring, origins: split(*origins), trusted: trustedProxies(split(*trusted), *trustPriv), demo: *withDemo, demoTraffic: *withDemo && *demoLoad,
 		geoCountry: *geoC, geoASN: *geoA, publicIPs: split(*publicIP),
 	}
 	if o.data == "" {
@@ -98,6 +99,29 @@ func main() {
 		log.Error("ayana stopped", "err", err)
 		os.Exit(1)
 	}
+}
+
+// privateNetworks are where a proxy or tunnel of yours lives: a Docker or Dokploy network, a
+// LAN. Visitors on the internet never connect from them, so what such a hop says about who the
+// visitor is can be believed, and the Requests and Security tabs show the visitor, not the tunnel.
+var privateNetworks = []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fc00::/7", "fe80::/10"}
+
+// trustedProxies is the list the edge believes: what was asked for, and unless switched off the
+// private networks, without repeating an entry.
+func trustedProxies(asked []string, withPrivate bool) []string {
+	out := append([]string(nil), asked...)
+	if withPrivate {
+		out = append(out, privateNetworks...)
+	}
+	seen := map[string]bool{}
+	list := out[:0]
+	for _, e := range out {
+		if !seen[e] {
+			seen[e] = true
+			list = append(list, e)
+		}
+	}
+	return list
 }
 
 func envStr(name, def string) string {

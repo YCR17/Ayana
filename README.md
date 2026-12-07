@@ -35,7 +35,7 @@ flowchart LR
 | | When | Start it with |
 | :--- | :--- | :--- |
 | **On its own, with HTTPS** | A server with ports 80 and 443 for Ayana | `-https :443 -acme-email you@example.com` |
-| **Behind a proxy** | Dokploy's Traefik, a Cloudflare tunnel, nginx, a cloud load balancer | nothing extra; list the proxy in `-trusted-proxies` |
+| **Behind a proxy** | Dokploy's Traefik, a Cloudflare tunnel, nginx, a cloud load balancer | nothing extra on a private network (Docker, a LAN); a proxy that connects from a public address goes in `-trusted-proxies` |
 | **Plain HTTP** | Inside a network, development, a lab | nothing extra |
 
 ## How a request travels
@@ -215,8 +215,9 @@ The dashboard and the API share one address, so there is no CORS to set up. Give
 WebSocket support on that domain (Traefik does by default): the live views use it. Then set in
 `.env`:
 
-- `AYANA_TRUSTED_PROXIES`: the subnet of `dokploy-network` (`docker network inspect
-  dokploy-network`), so real visitor IPs from Traefik and Cloudflare are believed.
+- Real visitor IPs from Traefik and Cloudflare are believed already: `dokploy-network` is a
+  private network. Set `AYANA_TRUST_PRIVATE=false` and list the subnet in `AYANA_TRUSTED_PROXIES`
+  instead if other machines on it must not be believed.
 - `AYANA_PUBLIC_IP`: the server's public address, for the DNS records the dashboard shows.
 
 Open the dashboard and create the first account; if the sign-in page can't reach the engine, it
@@ -248,7 +249,8 @@ Docker host itself, uncomment `extra_hosts` and use `http://host.docker.internal
 | `-db` | `ayana.db` | SQLite database (WAL) |
 | `-buffer` | `10000` | Requests kept in memory for the Requests view |
 | `-origins` | `http://localhost:3000,http://127.0.0.1:3000` | Other addresses allowed to call the API from a browser (the dashboard from `pnpm dev`; the built-in one needs nothing) |
-| `-trusted-proxies` | `127.0.0.0/8,::1` | Proxies whose `X-Forwarded-*` and `CF-*` headers are believed |
+| `-trusted-proxies` | `127.0.0.0/8,::1` | Proxies whose `X-Forwarded-*` and `CF-*` headers are believed, besides private networks (next row) |
+| `-trust-private-networks` | `true` | Also believe those headers from proxies and tunnels on private networks (`10.x`, `172.16-31.x`, `192.168.x`, `fc00::/7`), such as the Docker network a tunnel or Traefik is on, so visits show the real visitor, not the tunnel. Visitors on the internet are never believed. `false` trusts only `-trusted-proxies` |
 | `-geoip-country` | empty | A [DB-IP Lite](https://db-ip.com/db/lite.php) country CSV (`.csv` or `.csv.gz`) for the country filter |
 | `-geoip-asn` | empty | A DB-IP Lite ASN CSV for blocking networks such as data centres |
 | `-public-ip` | this machine's public addresses | Addresses visitors reach this edge on, for DNS records and the DNS check |
