@@ -169,21 +169,21 @@ test("removing a cable keeps the steps after it", () => {
   assert.ok(hasNode(out, "split") && hasNode(out, "a") && hasNode(out, "b"));
 });
 
-test("removing a copy or a match mid-route bridges the usual way on", () => {
+test("removing a copy or a match mid-route takes its cables and joins nothing in its place", () => {
   const s = site([{ id: "h", kind: "headers" }, { id: "cp", kind: "mirror" }, up("a", "svc-a"), { id: "t", kind: "tunnel", tunnel_id: "tun_dev" }], [
     { id: "e1", from: "router", to: "h" },
     { id: "e2", from: "h", to: "cp" },
     { id: "e3", from: "cp", to: "a" },
     { id: "e4", from: "cp", to: "t", branch: "copy" },
   ]);
-  assert.deepEqual(cables(removeStep(s, "cp")), ["h>a", "router>h"].sort());
+  assert.deepEqual(cables(removeStep(s, "cp")), ["router>h"], "h is not joined to the service the copy led on to");
   const m = site([{ id: "h", kind: "headers" }, { id: "m", kind: "match", header: "X", value: "1" }, up("a", "svc-a"), up("b", "svc-b")], [
     { id: "e1", from: "router", to: "h" },
     { id: "e2", from: "h", to: "m" },
     { id: "e3", from: "m", to: "b" },
     { id: "e4", from: "m", to: "a", branch: "else" },
   ]);
-  assert.deepEqual(cables(removeStep(m, "m")), ["h>a", "router>h"].sort());
+  assert.deepEqual(cables(removeStep(m, "m")), ["router>h"], "h is not joined to the else cable's service");
 });
 
 test("swapping a match's two cables", () => {
@@ -297,8 +297,10 @@ test("a cable through a group block's port: the port is a step that passes reque
   // …and from the way in, on to a step inside.
   out = ok(wire(out, p.nodeId, { nodeId: "h" }));
   assert.ok(cables(out).includes(`${p.nodeId}>h`));
-  // Taking the port away joins the cable up again.
-  assert.ok(cables(removeStep(out, p.nodeId)).includes("router>h"));
+  // Taking the port away takes its cables, and joins nothing up in its place.
+  const gone = cables(removeStep(out, p.nodeId));
+  assert.ok(!gone.includes("router>h"), "the site is not joined to the step inside by itself");
+  assert.deepEqual(gone, []);
 });
 
 /* ---------------- in front of every route ---------------- */
