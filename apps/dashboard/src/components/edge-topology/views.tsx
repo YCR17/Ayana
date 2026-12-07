@@ -10,6 +10,7 @@ import {
   Ban,
   Blocks,
   Braces,
+  Cable,
   ChevronDown,
   ChevronUp,
   Clock,
@@ -113,6 +114,7 @@ const checkChoices: { choice: StepChoice; icon: LucideIcon; word: string }[] = [
   { choice: "match_query", icon: Search, word: "Query" },
   { choice: "match_ip", icon: Network, word: "Address" },
   { choice: "match_country", icon: Flag, word: "Country" },
+  { choice: "match_origin", icon: Cable, word: "Where from" },
   { choice: "match_schedule", icon: Clock, word: "Time" },
 ];
 

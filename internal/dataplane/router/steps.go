@@ -61,6 +61,12 @@ func prepare(n *node, p prep) {
 			n.methods = upperSet(splitList(c.Value))
 		case config.MatchCountry:
 			n.codes = upperSet(splitList(c.Value))
+		case config.MatchOrigin:
+			n.origins = map[string]bool{}
+			for _, k := range splitList(c.Value) {
+				n.origins[strings.ToLower(k)] = true
+			}
+			n.ips = edgeguard.ParseIPList(c.ConnFrom)
 		case config.MatchIP:
 			n.ips = edgeguard.ParseIPList(splitList(c.Value))
 		case config.MatchSchedule:
@@ -236,6 +242,9 @@ func (rt *Router) matches(x *exchange, n *node, now time.Time) bool {
 		return x.rec.Country != "" && n.codes[strings.ToUpper(x.rec.Country)]
 	case config.MatchSchedule:
 		return n.inWindow(now)
+	case config.MatchOrigin:
+		// By where it came from, or by the address the connection itself comes from.
+		return n.origins[x.origin.Kind()] || n.ips.Contains(x.origin.Peer)
 	}
 	// A header, or a cookie of that name.
 	if r.Header.Get(c.Header) == c.Value {

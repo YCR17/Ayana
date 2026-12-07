@@ -76,13 +76,33 @@ type Origin struct {
 	Country  string // CF-IPCountry, when a trusted Cloudflare hop gives it
 	CFRay    string // Cloudflare's request id, to match logs across both
 	ViaProxy bool   // the connection came from a trusted proxy
+	Peer     string // the address that connected, whoever it says the visitor is
+}
+
+// Kind says where the request came from: "tunnel" (a trusted tunnel or proxy told us who the
+// visitor is), "local" (this machine, directly), "lan" (a private network, directly) or
+// "internet" (directly).
+func (o Origin) Kind() string {
+	if o.ViaProxy {
+		return "tunnel"
+	}
+	ip := net.ParseIP(o.Peer)
+	switch {
+	case ip == nil:
+		return "internet"
+	case ip.IsLoopback():
+		return "local"
+	case ip.IsPrivate() || ip.IsLinkLocalUnicast():
+		return "lan"
+	}
+	return "internet"
 }
 
 // Resolve reads the forwarding headers only when the connection comes from a trusted
 // proxy. From anywhere else they are ignored, so a visitor can't fake their IP or country.
 func Resolve(r *http.Request, trusted IPList) Origin {
 	peer := ClientIP(r)
-	o := Origin{ClientIP: peer, Scheme: "http", Host: strings.ToLower(r.Host)}
+	o := Origin{ClientIP: peer, Peer: peer, Scheme: "http", Host: strings.ToLower(r.Host)}
 	if r.TLS != nil {
 		o.Scheme = "https"
 	}

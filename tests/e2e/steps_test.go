@@ -112,6 +112,29 @@ func TestMatchVisitorAddress(t *testing.T) {
 	})
 }
 
+// The test visitor connects from 127.0.0.1, a trusted proxy: with a forwarded address it is a
+// tunnel, without one it is this machine.
+func TestMatchOrigin(t *testing.T) {
+	checkMatch(t, config.Node{Kind: config.NodeMatch, MatchOn: config.MatchOrigin, Value: "tunnel"}, []matchCase{
+		{req{Header: xff("203.0.113.5")}, "B"},
+		{req{Header: map[string]string{"CF-Connecting-IP": "203.0.113.6"}}, "B"},
+		{req{}, "A"},
+	})
+	checkMatch(t, config.Node{Kind: config.NodeMatch, MatchOn: config.MatchOrigin, Value: "local"}, []matchCase{
+		{req{}, "B"},
+		{req{Header: xff("203.0.113.5")}, "A"},
+	})
+	// By the connection's own address: this machine, whatever the headers say.
+	checkMatch(t, config.Node{Kind: config.NodeMatch, MatchOn: config.MatchOrigin, ConnFrom: []string{"127.0.0.0/8"}}, []matchCase{
+		{req{}, "B"},
+		{req{Header: xff("203.0.113.5")}, "B"},
+	})
+	checkMatch(t, config.Node{Kind: config.NodeMatch, MatchOn: config.MatchOrigin, ConnFrom: []string{"10.0.1.0/24"}}, []matchCase{
+		{req{}, "A"},
+		{req{Header: xff("203.0.113.5")}, "A"},
+	})
+}
+
 func TestMatchCountry(t *testing.T) {
 	cf := func(c string) map[string]string {
 		h := map[string]string{"CF-Connecting-IP": "198.51.100.1"}

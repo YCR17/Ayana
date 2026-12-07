@@ -262,6 +262,15 @@ const (
 	MatchIP       = "ip"       // Value: addresses and CIDRs, comma separated
 	MatchCountry  = "country"  // Value: ISO codes, comma separated
 	MatchSchedule = "schedule" // Days, TimeFrom, TimeTo, TZ
+	MatchOrigin   = "origin"   // Value: where the request came from (Origin*), comma separated; ConnFrom: addresses it connected from
+)
+
+// Where a request came from, for a match on origin.
+const (
+	OriginTunnel   = "tunnel"   // through a trusted tunnel or proxy that told us who the visitor is
+	OriginLAN      = "lan"      // straight from a private network, with no proxy in between
+	OriginLocal    = "local"    // straight from this machine
+	OriginInternet = "internet" // straight from the internet, with no proxy in between
 )
 
 // How a balance step picks a cable.
@@ -296,13 +305,17 @@ type Node struct {
 	Drain     int      `json:"drain_timeout_sec,omitempty"`
 	Breaker   *Breaker `json:"circuit_breaker,omitempty"`
 	// match
-	MatchOn  string `json:"match_on,omitempty"` // header (empty) | path | method | query | ip | country | schedule
+	MatchOn  string `json:"match_on,omitempty"` // header (empty) | path | method | query | ip | country | schedule | origin
 	Header   string `json:"header,omitempty"`
 	Value    string `json:"value,omitempty"`
 	Days     []int  `json:"days,omitempty"`      // schedule: 0 Sunday … 6 Saturday; empty = every day
 	TimeFrom string `json:"time_from,omitempty"` // schedule: "09:00"; after TimeTo = overnight
 	TimeTo   string `json:"time_to,omitempty"`
 	TZ       string `json:"tz,omitempty"` // schedule: IANA zone, like Asia/Jakarta; empty = UTC
+	// origin: addresses and CIDRs the connection itself comes from (the tunnel or proxy, not the
+	// visitor in a header, which anyone on a private network could write). Matches in addition
+	// to the kinds in Value.
+	ConnFrom []string `json:"conn_from,omitempty"`
 	// rewrite
 	StripPrefix string `json:"strip_prefix,omitempty"`
 	AddPrefix   string `json:"add_prefix,omitempty"`

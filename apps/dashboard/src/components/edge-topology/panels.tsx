@@ -5,6 +5,7 @@ import {
   ArrowLeftRight,
   Ban,
   Braces,
+  Cable,
   Clock,
   Construction,
   Copy,
@@ -66,6 +67,7 @@ export const stepGroups: { title: string; items: StepItem[] }[] = [
       { choice: "match_query", icon: Search, word: "Query", hint: "?preview=1 to the new version" },
       { choice: "match_ip", icon: Network, word: "Visitor address", hint: "Your office to the beta" },
       { choice: "match_country", icon: Flag, word: "Country", hint: "Visitors from one country" },
+      { choice: "match_origin", icon: Cable, word: "Where from", hint: "A tunnel, your local network, this machine" },
       { choice: "match_schedule", icon: Clock, word: "Time of day", hint: "Office hours, a promo window" },
     ],
   },
@@ -165,7 +167,7 @@ export const familyTone: Record<StepFamily, { tile: string; dot: string; word: s
 };
 const choiceFamily = (c: StepChoice) => stepFamily(stepChoices[c].kind);
 
-export const matchIcon: Record<string, LucideIcon> = { header: Filter, path: Route, method: ArrowLeftRight, query: Search, ip: Network, country: Flag, schedule: Clock };
+export const matchIcon: Record<string, LucideIcon> = { header: Filter, path: Route, method: ArrowLeftRight, query: Search, ip: Network, country: Flag, schedule: Clock, origin: Cable };
 
 /** Every step, grouped. compact: icon and name only (the hint shows on hover), for menus. */
 export function StepGrid({ onAdd, compact }: { onAdd: (choice: StepChoice) => void; compact?: boolean }) {
@@ -645,6 +647,7 @@ const matchKinds: { value: MatchOn; label: string; choice: StepChoice }[] = [
   { value: "query", label: "Query", choice: "match_query" },
   { value: "ip", label: "Address", choice: "match_ip" },
   { value: "country", label: "Country", choice: "match_country" },
+  { value: "origin", label: "Where from", choice: "match_origin" },
   { value: "schedule", label: "Time", choice: "match_schedule" },
 ];
 
@@ -703,7 +706,7 @@ function MatchForm({
               type="button"
               aria-pressed={on === m.value}
               disabled={readOnly}
-              onClick={() => on !== m.value && set({ days: undefined, time_from: undefined, time_to: undefined, tz: undefined, ...stepChoices[m.choice].props }, `match on ${m.label.toLowerCase()}`)}
+              onClick={() => on !== m.value && set({ days: undefined, time_from: undefined, time_to: undefined, tz: undefined, conn_from: undefined, ...stepChoices[m.choice].props }, `match on ${m.label.toLowerCase()}`)}
             >
               {m.label}
             </button>
@@ -765,6 +768,34 @@ function MatchForm({
         />
       )}
       {on === "country" && <p className="-mt-3 text-[12.5px] text-muted">The country comes from Cloudflare, or from the GeoIP file when the edge has one.</p>}
+      {on === "origin" && (
+        <>
+          <Chips
+            label="Comes from"
+            readOnly={readOnly}
+            value={lines(node.value ?? "").map((x) => x.toLowerCase())}
+            options={[
+              { value: "tunnel", label: "A tunnel or proxy" },
+              { value: "lan", label: "Local network" },
+              { value: "local", label: "This machine" },
+              { value: "internet", label: "The internet, directly" },
+            ]}
+            onChange={(v) => set({ value: v.join(",") }, `match comes from ${v.join(", ") || "nothing"}`)}
+          />
+          <LinesField
+            id={`${f}-cf`}
+            label="Or the connection comes from these addresses"
+            rows={2}
+            value={node.conn_from ?? []}
+            readOnly={readOnly}
+            placeholder={"10.0.1.0/24\n172.18.0.5"}
+            onCommit={(v) => set({ conn_from: v.length ? v : undefined }, "match: connection addresses")}
+          />
+          <p className="-mt-3 text-[12.5px] text-muted">
+            A tunnel or proxy is a connection that tells us who the visitor is (CF-Connecting-IP, X-Forwarded-For). The addresses above are checked on the connection itself, which a visitor can’t write: use them to be sure a request really came through your tunnel.
+          </p>
+        </>
+      )}
       {on === "schedule" && (
         <>
           <Chips

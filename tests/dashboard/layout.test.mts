@@ -18,6 +18,7 @@ import {
   frontCable,
   handleOf,
   layout,
+  matchLabel,
   oneWay,
   passWay,
   pathHits,
@@ -556,6 +557,24 @@ test("a cut that leaves the first step alone does not pin anything", () => {
   const cut = unwire(site, "c3"); // the router's way on: the front chain is the same
   assert.equal(cut.routes.entry, undefined);
   assert.equal(frontCable(cut)?.to, "clean");
+});
+
+test("a match on where a request comes from: its menu entry, its words, and its two cables", () => {
+  const { kind, props } = stepChoices.match_origin;
+  assert.equal(kind, "match");
+  assert.equal(props.match_on, "origin");
+  assert.equal(props.value, "tunnel");
+  assert.equal(matchLabel({ id: "m", kind: "match", match_on: "origin", value: "tunnel", x: 0, y: 0 } as any), "from tunnel");
+  assert.equal(matchLabel({ id: "m", kind: "match", match_on: "origin", value: "tunnel,lan,local", x: 0, y: 0 } as any), "from tunnel, LAN, this machine");
+  assert.equal(matchLabel({ id: "m", kind: "match", match_on: "origin", value: "internet", conn_from: ["10.0.1.0/24"], x: 0, y: 0 } as any), "from the internet, 10.0.1.0/24");
+  assert.equal(stepLabel({ id: "m", kind: "match", match_on: "origin", value: "tunnel", x: 0, y: 0 } as any), "If from tunnel");
+
+  // Further along a route it has a way for what matches and one for the rest; nothing is wired for you.
+  const res: any = addStep(viaService("a", "svc_web"), "match_origin");
+  assert.ok(!res.error, res.error);
+  const m = res.site.routes.nodes.find((n: any) => n.id === res.nodeId);
+  assert.equal(m.match_on, "origin");
+  assert.equal(res.site.routes.edges.filter((e: any) => e.from === res.nodeId).length, 1, "only the cable the add made");
 });
 
 test("a decoy path is read the way the edge reads it", () => {

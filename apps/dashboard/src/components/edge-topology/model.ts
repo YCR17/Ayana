@@ -1585,6 +1585,7 @@ export type StepChoice =
   | "match_ip"
   | "match_country"
   | "match_schedule"
+  | "match_origin"
   | "mirror"
   | "chaos"
   | "mock"
@@ -1637,6 +1638,7 @@ export const stepChoices: Record<StepChoice, { kind: StepKind; props: Partial<Ap
   match_ip: { kind: "match", props: { match_on: "ip", header: undefined, value: "10.0.0.0/8" } },
   match_country: { kind: "match", props: { match_on: "country", header: undefined, value: "ID" } },
   match_schedule: { kind: "match", props: { match_on: "schedule", header: undefined, value: undefined, days: [1, 2, 3, 4, 5], time_from: "09:00", time_to: "17:00", tz: "Asia/Jakarta" } },
+  match_origin: { kind: "match", props: { match_on: "origin", header: undefined, value: "tunnel", conn_from: undefined } },
   mirror: { kind: "mirror", props: {} },
   chaos: { kind: "chaos", props: {} },
   mock: { kind: "mock", props: {} },
@@ -1664,7 +1666,10 @@ export function daysText(days?: number[]): string {
   return run && ds.length > 2 ? `${dayWord[ds[0]]}–${dayWord[ds[ds.length - 1]]}` : ds.map((d) => dayWord[d]).join(", ");
 }
 
-/** What a match compares, in a few words: "X-Dev-Route: dev", "path /api", "Mon–Fri 09:00–17:00". */
+/** What a match on origin calls each place a request can come from. */
+export const originWord: Record<string, string> = { tunnel: "tunnel", lan: "LAN", local: "this machine", internet: "the internet" };
+
+/** What a match compares, in a few words: "X-Dev-Route: dev", "path /api", "Mon–Fri 09:00–17:00", "from tunnel". */
 export function matchLabel(n: ApiNode): string {
   switch (n.match_on) {
     case "path":
@@ -1679,6 +1684,14 @@ export function matchLabel(n: ApiNode): string {
       return `in ${(n.value ?? "").toUpperCase()}`;
     case "schedule":
       return `${daysText(n.days)} ${n.time_from ?? ""}–${n.time_to ?? ""}`.trim();
+    case "origin": {
+      const kinds = (n.value ?? "")
+        .split(",")
+        .map((k) => k.trim().toLowerCase())
+        .filter(Boolean)
+        .map((k) => originWord[k] ?? k);
+      return `from ${[...kinds, ...(n.conn_from ?? [])].join(", ") || "…"}`;
+    }
     default:
       return `${n.header ?? "header"}: ${n.value ?? ""}`;
   }

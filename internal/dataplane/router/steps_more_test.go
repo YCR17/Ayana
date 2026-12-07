@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -34,7 +35,7 @@ func weighted(id, from, to string, w int) config.Edge {
 
 func from(rt http.Handler, ip, path string, hdr ...string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest("GET", "http://shop.example.com"+path, nil)
-	r.RemoteAddr = ip + ":4000"
+	r.RemoteAddr = net.JoinHostPort(ip, "4000")
 	for i := 0; i+1 < len(hdr); i += 2 {
 		r.Header.Set(hdr[i], hdr[i+1])
 	}
@@ -201,6 +202,78 @@ func TestBanSurvivesAChangeOfRoutes(t *testing.T) {
 	rt.Swap([]config.Domain{d}, nil)
 	if len(rt.Bans("shop")) != 0 {
 		t.Fatal("a step that is gone forgets its list")
+	}
+}
+
+/* ---------------- match on where it came from ---------------- */
+
+// route: router → match → B (the match's cable), router → A (everyone else).
+func originSite(t *testing.T, m config.Node) *Router {
+	a, _ := who(t, "A", 200)
+	b, _ := who(t, "B", 200)
+	m.ID, m.Kind, m.MatchOn = "m", config.NodeMatch, config.MatchOrigin
+	rt, _ := setup(t, graph([]config.Node{m,
+		{ID: "ua", Kind: config.NodeUpstream, Address: a.URL},
+		{ID: "ub", Kind: config.NodeUpstream, Address: b.URL},
+	}, edge("e1", "router", "m"), edge("e2", "m", "ub"), edge("e3", "router", "ua")))
+	rt.SetTrusted([]string{"127.0.0.0/8", "10.0.0.0/8"}) // a tunnel on a private network
+	return rt
+}
+
+func TestMatchOriginKinds(t *testing.T) {
+	// peer, headers → who answers
+	type visit struct {
+		peer string
+		hdr  []string
+		want string
+	}
+	cf := []string{"CF-Connecting-IP", "203.0.113.9"}
+	check := func(value string, visits []visit) {
+		t.Helper()
+		rt := originSite(t, config.Node{Value: value})
+		for _, v := range visits {
+			if got := from(rt, v.peer, "/", v.hdr...).Body.String(); got != v.want {
+				t.Fatalf("%s from %s %v: %q, want %q", value, v.peer, v.hdr, got, v.want)
+			}
+		}
+	}
+	// a tunnel on the Docker network, cloudflared on this machine; the LAN and this machine
+	// directly are not tunnels, and the internet can't pass as one.
+	check("tunnel", []visit{
+		{"10.0.1.38", cf, "B"},
+		{"127.0.0.1", cf, "B"},
+		{"192.168.1.5", nil, "A"},
+		{"127.0.0.1", nil, "A"},
+		{"203.0.113.77", cf, "A"},
+	})
+	check("lan", []visit{
+		{"192.168.1.5", nil, "B"},
+		{"10.0.1.38", nil, "B"},
+		{"10.0.1.38", cf, "A"}, // that is the tunnel
+		{"127.0.0.1", nil, "A"},
+		{"203.0.113.77", nil, "A"},
+	})
+	check("local", []visit{{"127.0.0.1", nil, "B"}, {"::1", nil, "B"}, {"192.168.1.5", nil, "A"}, {"127.0.0.1", cf, "A"}})
+	check("internet", []visit{{"203.0.113.77", nil, "B"}, {"203.0.113.77", cf, "B"}, {"192.168.1.5", nil, "A"}, {"10.0.1.38", cf, "A"}})
+	check("tunnel, local", []visit{{"10.0.1.38", cf, "B"}, {"127.0.0.1", nil, "B"}, {"192.168.1.5", nil, "A"}})
+}
+
+func TestMatchOriginByConnectionAddress(t *testing.T) {
+	rt := originSite(t, config.Node{ConnFrom: []string{"10.0.1.0/24"}})
+	cf := []string{"CF-Connecting-IP", "203.0.113.9"}
+	for _, c := range []struct {
+		peer string
+		hdr  []string
+		want string
+	}{
+		{"10.0.1.38", cf, "B"},
+		{"10.0.1.38", nil, "B"}, // by the connection, whatever it says
+		{"10.0.2.9", cf, "A"},   // another machine on the network, even claiming to be a tunnel
+		{"203.0.113.77", nil, "A"},
+	} {
+		if got := from(rt, c.peer, "/", c.hdr...).Body.String(); got != c.want {
+			t.Fatalf("from %s %v: %q, want %q", c.peer, c.hdr, got, c.want)
+		}
 	}
 }
 

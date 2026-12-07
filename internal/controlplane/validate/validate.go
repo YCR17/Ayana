@@ -935,8 +935,25 @@ func match(n config.Node) []Problem {
 				add(".tz", fmt.Sprintf("%q is not a time zone, like Asia/Jakarta", n.TZ))
 			}
 		}
+	case config.MatchOrigin:
+		kinds := list(n.Value)
+		if len(kinds)+len(n.ConnFrom) == 0 {
+			add(".value", "pick where it comes from, or write the addresses it connects from")
+		}
+		for _, k := range kinds {
+			switch strings.ToLower(k) {
+			case config.OriginTunnel, config.OriginLAN, config.OriginLocal, config.OriginInternet:
+			default:
+				add(".value", fmt.Sprintf("%q: use tunnel, lan, local or internet", k))
+			}
+		}
+		for _, ip := range n.ConnFrom {
+			if !ipOrCIDR(ip) {
+				add(".conn_from", fmt.Sprintf("%q is not an address or a range like 10.0.1.0/24", ip))
+			}
+		}
 	default:
-		add(".match_on", "use header, path, method, query, ip, country or schedule")
+		add(".match_on", "use header, path, method, query, ip, country, schedule or origin")
 	}
 	return out
 }

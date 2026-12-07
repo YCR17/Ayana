@@ -83,6 +83,8 @@ function matchOnPaper(n: ApiNode, req: Req): { hit: boolean | null; why: string 
     case "ip":
     case "country":
       return { hit: null, why: "the edge decides from the visitor; a real send shows it" };
+    case "origin":
+      return { hit: null, why: "the edge decides from how the request arrives (tunnel, LAN, this machine); a real send shows it" };
     default: {
       const got = headerOf(req.headers, n.header ?? "") ?? cookieOf(req.headers, n.header ?? "");
       return { hit: got !== undefined && got === n.value, why: got === undefined ? "not sent: skipped" : got === n.value ? "matches" : `sent "${got}": no match` };

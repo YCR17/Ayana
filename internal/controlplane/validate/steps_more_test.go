@@ -97,6 +97,32 @@ func TestCORSSettings(t *testing.T) {
 	}
 }
 
+func TestMatchOriginSettings(t *testing.T) {
+	add := func(n config.Node) config.Domain {
+		d := base()
+		n.ID, n.Kind, n.MatchOn = "m", config.NodeMatch, config.MatchOrigin
+		d.Routes.Nodes = append(d.Routes.Nodes, n)
+		d.Routes.Edges = append(d.Routes.Edges, config.Edge{ID: "x", From: "router", To: "m"}, config.Edge{ID: "y", From: "m", To: "a"})
+		return d
+	}
+	for _, ok := range []config.Node{
+		{Value: "tunnel"}, {Value: "tunnel, lan, local, internet"}, {Value: "TUNNEL"}, {ConnFrom: []string{"10.0.1.0/24", "172.18.0.5"}}, {Value: "lan", ConnFrom: []string{"10.0.1.0/24"}},
+	} {
+		if ps := Domain(add(ok), services); len(ps) != 0 {
+			t.Fatalf("%+v should be fine, got %v", ok, ps)
+		}
+	}
+	if ps := Domain(add(config.Node{}), services); !has(ps, "pick where it comes from") {
+		t.Fatalf("nothing to compare: %v", ps)
+	}
+	if ps := Domain(add(config.Node{Value: "cloudflare"}), services); !has(ps, "use tunnel, lan, local or internet") {
+		t.Fatalf("an unknown kind: %v", ps)
+	}
+	if ps := Domain(add(config.Node{Value: "tunnel", ConnFrom: []string{"10.0.1.0/99"}}), services); !has(ps, "conn_from") {
+		t.Fatalf("a bad range: %v", ps)
+	}
+}
+
 func TestBodyLimitAndSticky(t *testing.T) {
 	d := base()
 	d.Routes.Nodes = append(d.Routes.Nodes, config.Node{ID: "lim", Kind: config.NodeBodyLimit}, config.Node{ID: "z", Kind: config.NodeCompress})

@@ -75,7 +75,10 @@ export interface BodyRule {
 }
 
 /** What a match step compares (pkg/config Match*). Missing is a header or cookie. */
-export type MatchOn = "header" | "path" | "method" | "query" | "ip" | "country" | "schedule";
+export type MatchOn = "header" | "path" | "method" | "query" | "ip" | "country" | "schedule" | "origin";
+
+/** Where a request came from, for a match on origin (pkg/config Origin*). */
+export type OriginKind = "tunnel" | "lan" | "local" | "internet";
 
 export interface ApiNode {
   id: string;
@@ -90,6 +93,8 @@ export interface ApiNode {
   header?: string;
   value?: string;
   days?: number[];
+  /** match on origin: addresses and ranges the connection itself comes from (the tunnel, not the visitor in a header) */
+  conn_from?: string[];
   time_from?: string;
   time_to?: string;
   tz?: string;
