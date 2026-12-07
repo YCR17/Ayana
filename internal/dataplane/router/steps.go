@@ -249,11 +249,12 @@ func (rt *Router) matches(x *exchange, n *node, now time.Time) bool {
 	case config.MatchOrigin:
 		// By where it came from, or by the address the connection itself comes from.
 		kind := x.origin.Kind()
+		byAddress := n.origins[config.OriginAddress] && n.ips.Contains(x.origin.Peer)
 		if kind == config.OriginTunnel && n.tunnels != nil && !n.tunnels.Contains(x.origin.Peer) {
 			// Headers that say "through a tunnel", from a connection that is not the tunnel.
-			return n.ips.Contains(x.origin.Peer)
+			return byAddress
 		}
-		return n.origins[kind] || n.ips.Contains(x.origin.Peer)
+		return n.origins[kind] || byAddress
 	}
 	// A header, or a cookie of that name.
 	if r.Header.Get(c.Header) == c.Value {

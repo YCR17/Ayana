@@ -779,9 +779,15 @@ function MatchForm({
               { value: "lan", label: "Local network" },
               { value: "local", label: "This machine" },
               { value: "internet", label: "The internet, directly" },
+              { value: "address", label: "From specific addresses" },
             ]}
-            // Leaving the tunnel out also drops the addresses that went with it.
-            onChange={(v) => set({ value: v.join(","), ...(v.includes("tunnel") ? {} : { tunnel_from: undefined }) }, `match comes from ${v.join(", ") || "nothing"}`)}
+            // Leaving a kind out also drops the addresses that went with it.
+            onChange={(v) =>
+              set(
+                { value: v.join(","), ...(v.includes("tunnel") ? {} : { tunnel_from: undefined }), ...(v.includes("address") ? {} : { conn_from: undefined }) },
+                `match comes from ${v.join(", ") || "nothing"}`,
+              )
+            }
           />
           {lines(node.value ?? "")
             .map((x) => x.toLowerCase())
@@ -801,18 +807,22 @@ function MatchForm({
               </p>
             </>
           )}
-          <LinesField
-            id={`${f}-cf`}
-            label="Or the connection comes from these addresses"
-            rows={2}
-            value={node.conn_from ?? []}
-            readOnly={readOnly}
-            placeholder={"10.0.1.0/24\n172.18.0.5"}
-            onCommit={(v) => set({ conn_from: v.length ? v : undefined }, "match: connection addresses")}
-          />
-          <p className="-mt-3 text-[12.5px] text-muted">
-            A tunnel or proxy is a connection that tells us who the visitor is (CF-Connecting-IP, X-Forwarded-For). The addresses above are checked on the connection itself, which a visitor can’t write: use them to be sure a request really came through your tunnel.
-          </p>
+          {lines(node.value ?? "")
+            .map((x) => x.toLowerCase())
+            .includes("address") && (
+            <>
+              <LinesField
+                id={`${f}-cf`}
+                label="Addresses it connects from"
+                rows={2}
+                value={node.conn_from ?? []}
+                readOnly={readOnly}
+                placeholder={"10.0.1.0/24\n192.168.1.5"}
+                onCommit={(v) => set({ conn_from: v.length ? v : undefined }, "match: connection addresses")}
+              />
+              <p className="-mt-3 text-[12.5px] text-muted">A request matches when the machine that connects is one of these addresses or ranges, whatever the request says about itself. Use it for a machine or a network you know.</p>
+            </>
+          )}
         </>
       )}
       {on === "schedule" && (

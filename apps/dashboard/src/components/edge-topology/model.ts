@@ -1689,8 +1689,8 @@ export function matchLabel(n: ApiNode): string {
         .split(",")
         .map((k) => k.trim().toLowerCase())
         .filter(Boolean)
-        .map((k) => (k === "tunnel" && n.tunnel_from?.length ? `tunnel ${n.tunnel_from.join(", ")}` : (originWord[k] ?? k)));
-      return `from ${[...kinds, ...(n.conn_from ?? [])].join(", ") || "…"}`;
+        .map((k) => (k === "tunnel" && n.tunnel_from?.length ? `tunnel ${n.tunnel_from.join(", ")}` : k === "address" ? ((n.conn_from ?? []).join(", ") || "an address") : (originWord[k] ?? k)));
+      return `from ${kinds.join(", ") || "…"}`;
     }
     default:
       return `${n.header ?? "header"}: ${n.value ?? ""}`;

@@ -134,11 +134,11 @@ func TestMatchOrigin(t *testing.T) {
 		{req{}, "A"},
 	})
 	// By the connection's own address: this machine, whatever the headers say.
-	checkMatch(t, config.Node{Kind: config.NodeMatch, MatchOn: config.MatchOrigin, ConnFrom: []string{"127.0.0.0/8"}}, []matchCase{
+	checkMatch(t, config.Node{Kind: config.NodeMatch, MatchOn: config.MatchOrigin, Value: "address", ConnFrom: []string{"127.0.0.0/8"}}, []matchCase{
 		{req{}, "B"},
 		{req{Header: xff("203.0.113.5")}, "B"},
 	})
-	checkMatch(t, config.Node{Kind: config.NodeMatch, MatchOn: config.MatchOrigin, ConnFrom: []string{"10.0.1.0/24"}}, []matchCase{
+	checkMatch(t, config.Node{Kind: config.NodeMatch, MatchOn: config.MatchOrigin, Value: "address", ConnFrom: []string{"10.0.1.0/24"}}, []matchCase{
 		{req{}, "A"},
 		{req{Header: xff("203.0.113.5")}, "A"},
 	})

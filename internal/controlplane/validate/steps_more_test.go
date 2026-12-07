@@ -106,7 +106,9 @@ func TestMatchOriginSettings(t *testing.T) {
 		return d
 	}
 	for _, ok := range []config.Node{
-		{Value: "tunnel"}, {Value: "tunnel, lan, local, internet"}, {Value: "TUNNEL"}, {ConnFrom: []string{"10.0.1.0/24", "172.18.0.5"}}, {Value: "lan", ConnFrom: []string{"10.0.1.0/24"}},
+		{Value: "tunnel"}, {Value: "tunnel, lan, local, internet"}, {Value: "TUNNEL"},
+		{Value: "address", ConnFrom: []string{"10.0.1.0/24", "172.18.0.5"}},
+		{Value: "lan, address", ConnFrom: []string{"10.0.1.0/24"}},
 	} {
 		if ps := Domain(add(ok), services); len(ps) != 0 {
 			t.Fatalf("%+v should be fine, got %v", ok, ps)
@@ -115,11 +117,17 @@ func TestMatchOriginSettings(t *testing.T) {
 	if ps := Domain(add(config.Node{}), services); !has(ps, "pick where it comes from") {
 		t.Fatalf("nothing to compare: %v", ps)
 	}
-	if ps := Domain(add(config.Node{Value: "cloudflare"}), services); !has(ps, "use tunnel, lan, local or internet") {
+	if ps := Domain(add(config.Node{Value: "cloudflare"}), services); !has(ps, "use tunnel, lan, local, internet or address") {
 		t.Fatalf("an unknown kind: %v", ps)
 	}
-	if ps := Domain(add(config.Node{Value: "tunnel", ConnFrom: []string{"10.0.1.0/99"}}), services); !has(ps, "conn_from") {
+	if ps := Domain(add(config.Node{Value: "address", ConnFrom: []string{"10.0.1.0/99"}}), services); !has(ps, "conn_from") {
 		t.Fatalf("a bad range: %v", ps)
+	}
+	if ps := Domain(add(config.Node{Value: "address"}), services); !has(ps, "write the addresses") {
+		t.Fatalf("the address kind with no addresses: %v", ps)
+	}
+	if ps := Domain(add(config.Node{Value: "lan", ConnFrom: []string{"10.0.1.0/24"}}), services); !has(ps, "go with") {
+		t.Fatalf("addresses without the address kind: %v", ps)
 	}
 	if ps := Domain(add(config.Node{Value: "tunnel, lan", TunnelFrom: []string{"10.0.1.0/24", "172.18.0.5"}}), services); len(ps) != 0 {
 		t.Fatalf("the tunnel's own addresses are fine, got %v", ps)

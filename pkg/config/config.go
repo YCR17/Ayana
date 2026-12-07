@@ -271,6 +271,7 @@ const (
 	OriginLAN      = "lan"      // straight from a private network, with no proxy in between
 	OriginLocal    = "local"    // straight from this machine
 	OriginInternet = "internet" // straight from the internet, with no proxy in between
+	OriginAddress  = "address"  // the connection comes from one of ConnFrom, whatever it says in headers
 )
 
 // How a balance step picks a cable.
@@ -312,9 +313,9 @@ type Node struct {
 	TimeFrom string `json:"time_from,omitempty"` // schedule: "09:00"; after TimeTo = overnight
 	TimeTo   string `json:"time_to,omitempty"`
 	TZ       string `json:"tz,omitempty"` // schedule: IANA zone, like Asia/Jakarta; empty = UTC
-	// origin: addresses and CIDRs the connection itself comes from (the tunnel or proxy, not the
-	// visitor in a header, which anyone on a private network could write). Matches in addition
-	// to the kinds in Value.
+	// origin, with the address kind: addresses and CIDRs the connection itself comes from (a
+	// machine or network you know, not the visitor named in a header, which anyone on a private
+	// network could write).
 	ConnFrom []string `json:"conn_from,omitempty"`
 	// origin, with the tunnel kind: when set, a request counts as coming through a tunnel only if
 	// the connection also comes from one of these addresses. Without it, the forwarded-address

@@ -938,14 +938,17 @@ func match(n config.Node) []Problem {
 		}
 	case config.MatchOrigin:
 		kinds := list(n.Value)
-		if len(kinds)+len(n.ConnFrom) == 0 {
-			add(".value", "pick where it comes from, or write the addresses it connects from")
+		if len(kinds) == 0 {
+			add(".value", "pick where it comes from")
+		}
+		has := func(kind string) bool {
+			return slices.ContainsFunc(kinds, func(k string) bool { return strings.EqualFold(k, kind) })
 		}
 		for _, k := range kinds {
 			switch strings.ToLower(k) {
-			case config.OriginTunnel, config.OriginLAN, config.OriginLocal, config.OriginInternet:
+			case config.OriginTunnel, config.OriginLAN, config.OriginLocal, config.OriginInternet, config.OriginAddress:
 			default:
-				add(".value", fmt.Sprintf("%q: use tunnel, lan, local or internet", k))
+				add(".value", fmt.Sprintf("%q: use tunnel, lan, local, internet or address", k))
 			}
 		}
 		for _, ip := range n.ConnFrom {
@@ -953,12 +956,18 @@ func match(n config.Node) []Problem {
 				add(".conn_from", fmt.Sprintf("%q is not an address or a range like 10.0.1.0/24", ip))
 			}
 		}
+		if has(config.OriginAddress) && len(n.ConnFrom) == 0 {
+			add(".conn_from", "write the addresses it connects from")
+		}
+		if !has(config.OriginAddress) && len(n.ConnFrom) > 0 {
+			add(".conn_from", "these addresses go with “from specific addresses”: pick it, or leave them empty")
+		}
 		for _, ip := range n.TunnelFrom {
 			if !ipOrCIDR(ip) {
 				add(".tunnel_from", fmt.Sprintf("%q is not an address or a range like 10.0.1.0/24", ip))
 			}
 		}
-		if len(n.TunnelFrom) > 0 && !slices.ContainsFunc(kinds, func(k string) bool { return strings.EqualFold(k, config.OriginTunnel) }) {
+		if len(n.TunnelFrom) > 0 && !has(config.OriginTunnel) {
 			add(".tunnel_from", "these addresses go with “a tunnel or proxy”: pick it, or leave them empty")
 		}
 	default:

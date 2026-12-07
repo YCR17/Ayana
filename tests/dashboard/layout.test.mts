@@ -566,7 +566,7 @@ test("a match on where a request comes from: its menu entry, its words, and its 
   assert.equal(props.value, "tunnel");
   assert.equal(matchLabel({ id: "m", kind: "match", match_on: "origin", value: "tunnel", x: 0, y: 0 } as any), "from tunnel");
   assert.equal(matchLabel({ id: "m", kind: "match", match_on: "origin", value: "tunnel,lan,local", x: 0, y: 0 } as any), "from tunnel, LAN, this machine");
-  assert.equal(matchLabel({ id: "m", kind: "match", match_on: "origin", value: "internet", conn_from: ["10.0.1.0/24"], x: 0, y: 0 } as any), "from the internet, 10.0.1.0/24");
+  assert.equal(matchLabel({ id: "m", kind: "match", match_on: "origin", value: "internet,address", conn_from: ["10.0.1.0/24"], x: 0, y: 0 } as any), "from the internet, 10.0.1.0/24");
   assert.equal(stepLabel({ id: "m", kind: "match", match_on: "origin", value: "tunnel", x: 0, y: 0 } as any), "If from tunnel");
   assert.equal(matchLabel({ id: "m", kind: "match", match_on: "origin", value: "tunnel,lan", tunnel_from: ["10.0.1.0/24"], x: 0, y: 0 } as any), "from tunnel 10.0.1.0/24, LAN");
 

@@ -305,7 +305,7 @@ func TestMatchOriginTunnelMustConnectFromItsAddress(t *testing.T) {
 }
 
 func TestMatchOriginByConnectionAddress(t *testing.T) {
-	rt := originSite(t, config.Node{ConnFrom: []string{"10.0.1.0/24"}})
+	rt := originSite(t, config.Node{Value: "address", ConnFrom: []string{"10.0.1.0/24"}})
 	cf := []string{"CF-Connecting-IP", "203.0.113.9"}
 	for _, c := range []struct {
 		peer string
