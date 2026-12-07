@@ -57,6 +57,8 @@ export interface Link {
   match?: string;
   /** weight on the splitter edge that leads straight to this target, when there is one */
   weight?: number;
+  /** only reached through a step that is switched off: connected, but nothing goes there */
+  off?: boolean;
 }
 
 const strip = (u: string) => u.replace(/^https?:\/\//i, "").replace(/\/$/, "");
@@ -130,46 +132,61 @@ export function analyse(state: ApiEdgeState, tunnels?: TunnelInfo): { targets: M
       }
       return key;
     };
-    const walk = (id: string, share: number, shadow: boolean, match: string | undefined, weight: number | undefined) => {
+    // off: reached only through a step that is switched off. The cable is still there and still
+    // leads somewhere; nothing goes down it.
+    const walk = (id: string, share: number, shadow: boolean, match: string | undefined, weight: number | undefined, off = false) => {
       const n = nodes.get(id);
-      if (!n || seen.has(id + share + shadow + match)) return;
-      seen.add(id + share + shadow + match);
+      const at = id + share + shadow + match + off;
+      if (!n || seen.has(at)) return;
+      seen.add(at);
       if (isEnd(n.kind)) {
         const key = targetOf(n);
-        if (n.state) share = 0; // switched off: it gets nothing
+        if (n.state) {
+          share = 0; // switched off: it gets nothing
+          off = true;
+        }
         const prev = found.get(key);
         if (prev) {
           prev.share = Math.min(1, prev.share + share);
           prev.weight = undefined;
-        } else found.set(key, { id: `${site.id}→${key}`, site: site.id, target: key, share, shadow, match, weight });
+          prev.off = prev.off && off;
+        } else found.set(key, { id: `${site.id}→${key}`, site: site.id, target: key, share, shadow, match, weight, off: off || undefined });
         return;
       }
       const kids = out(id);
-      // Switched off: nothing goes on (block), or everything takes one cable (pass).
-      if (n.state === "block") return;
-      if (n.state === "pass") {
-        const way = passWay(site, n);
-        if (way) walk(way.to, share, shadow, match, undefined);
+      // Switched off: nothing goes on (block), or everything takes one cable (pass). The cables
+      // that nothing takes are walked too, with no share, so what they lead to stays connected.
+      if (n.state === "block") {
+        for (const e of kids) walk(e.to, 0, shadow, match, undefined, true);
         return;
       }
+      if (n.state === "pass") {
+        const way = passWay(site, n);
+        for (const e of kids) {
+          if (e === way) walk(e.to, share, shadow, match, undefined, off);
+          else walk(e.to, 0, shadow, match, undefined, true);
+        }
+        return;
+      }
+      const go = (to: string, s: number, sh: boolean, m: string | undefined, w: number | undefined) => walk(to, s, sh, m, w, off);
       if (n.kind === "condition") {
-        for (const e of kids) walk(e.to, e.branch === "else" ? share : 0, shadow, e.branch === "else" ? match : `rule ${ruleName(n, n.rules?.find((r) => r.id === e.branch) ?? { id: "", match: [], steps: [] })}`, undefined);
+        for (const e of kids) go(e.to, e.branch === "else" ? share : 0, shadow, e.branch === "else" ? match : `rule ${ruleName(n, n.rules?.find((r) => r.id === e.branch) ?? { id: "", match: [], steps: [] })}`, undefined);
         return;
       }
       const mid = twoWay(site, n); // a copy or a match further along: two cables
       kids.forEach((e, i) => {
         // A ban: the way on carries what came in; the caught cable is for the few it catches.
-        if (n.kind === "ban") walk(e.to, e.branch === "caught" ? 0 : share, shadow, e.branch === "caught" ? "caught by the ban" : match, undefined);
-        else if (n.kind === "splitter") walk(e.to, share * ((e.weight ?? 0) / 100), shadow, match, e.weight);
-        else if (n.kind === "mirror" && (!mid || e.branch === "copy")) walk(e.to, share * ((n.sample_rate_pct ?? 0) / 100), true, match, undefined);
-        else if (n.kind === "mirror") walk(e.to, share, shadow, match, undefined);
-        else if (n.kind === "match" && mid && (e.branch === "else" || kids.length === 1)) walk(e.to, share, shadow, match, undefined);
-        else if (n.kind === "match") walk(e.to, 0, shadow, matchLabel(n), undefined);
+        if (n.kind === "ban") go(e.to, e.branch === "caught" ? 0 : share, shadow, e.branch === "caught" ? "caught by the ban" : match, undefined);
+        else if (n.kind === "splitter") go(e.to, share * ((e.weight ?? 0) / 100), shadow, match, e.weight);
+        else if (n.kind === "mirror" && (!mid || e.branch === "copy")) go(e.to, share * ((n.sample_rate_pct ?? 0) / 100), true, match, undefined);
+        else if (n.kind === "mirror") go(e.to, share, shadow, match, undefined);
+        else if (n.kind === "match" && mid && (e.branch === "else" || kids.length === 1)) go(e.to, share, shadow, match, undefined);
+        else if (n.kind === "match") go(e.to, 0, shadow, matchLabel(n), undefined);
         // Backups wait; a balancer shares evenly; past a maintenance page only listed addresses go.
-        else if (n.kind === "failover") walk(e.to, i === 0 ? share : 0, shadow, match, undefined);
-        else if (n.kind === "balance") walk(e.to, share / kids.length, shadow, match, undefined);
-        else if (n.kind === "maintenance") walk(e.to, 0, shadow, match, undefined);
-        else walk(e.to, share, shadow, match, undefined);
+        else if (n.kind === "failover") go(e.to, i === 0 ? share : 0, shadow, match, undefined);
+        else if (n.kind === "balance") go(e.to, share / kids.length, shadow, match, undefined);
+        else if (n.kind === "maintenance") go(e.to, 0, shadow, match, undefined);
+        else go(e.to, share, shadow, match, undefined);
       });
     };
     const router = site.routes.nodes.find((n) => n.kind === "router");
@@ -341,6 +358,8 @@ export type TopoNodeData = {
   inside?: string[];
   /** a step that leads nowhere, or another problem worth seeing on the map itself */
   warn?: string;
+  /** a step only reached through one that is switched off: still connected, but nothing arrives */
+  unreached?: boolean;
   /** frame: the name on a group or host frame; note: the text */
   label?: string;
   /** frame: a group you made (editable) or a host in the infrastructure view (not) */
@@ -392,6 +411,8 @@ export type TopoEdgeData = {
   hot?: boolean;
   link?: Link;
   idle?: boolean;
+  /** a switched-off step does not send anything down this cable: drawn as disabled, still connected */
+  off?: boolean;
   /** a cable inside an unfolded site: which site and which of its route edges */
   siteId?: string;
   edgeId?: string;
@@ -416,6 +437,65 @@ export type TopoEdgeData = {
 export type Trail = { site: string; edges: string[]; upto?: number };
 export type TopoNode = Node<TopoNodeData>;
 export type TopoEdge = Edge<TopoEdgeData>;
+
+/** The destinations a site has a cable to, reached by traffic or not: what its routes name and connect. */
+export function cabledTargets(site: ApiDomain): string[] {
+  const keys = new Set<string>();
+  for (const e of site.routes.edges) {
+    const end = site.routes.nodes.find((n) => n.id === e.to);
+    const key = end && isEnd(end.kind) ? targetKeyOf(site, end) : null;
+    if (key) keys.add(key);
+  }
+  return [...keys];
+}
+
+/**
+ * The cables nothing goes down because a step is switched off, and the steps only they lead to.
+ * They stay on the map, connected, and are drawn as disabled: a step that is off blocks
+ * everything (block) or sends everything down one cable (pass), and the cables it leaves unused,
+ * and whatever is behind them that no other cable reaches, wait until it is switched on again.
+ */
+export function deadCables(site: ApiDomain): { edges: Set<string>; nodes: Set<string> } {
+  const dead = { edges: new Set<string>(), nodes: new Set<string>() };
+  const byId = new Map(site.routes.nodes.map((n) => [n.id, n]));
+  const router = site.routes.nodes.find((n) => n.kind === "router");
+  if (!router || site.routes.unplugged) return dead;
+  const outsOf = (id: string) => site.routes.edges.filter((e) => e.from === id);
+  // What a step sends traffic down, switched off or not.
+  const carried = (n: ApiNode, es: ApiEdge[]) => (n.kind === "router" || !n.state ? es : n.state === "block" ? [] : es.filter((e) => e === passWay(site, n)));
+  const alive = new Set<string>();
+  const start = frontOf(site)[0] ?? router.id;
+  for (const q = [start]; q.length; ) {
+    const id = q.shift()!;
+    const n = byId.get(id);
+    if (!n || alive.has(id)) continue;
+    alive.add(id);
+    for (const e of carried(n, outsOf(id))) q.push(e.to);
+  }
+  const behind: string[] = [];
+  for (const n of site.routes.nodes) {
+    if (n.kind === "router" || !n.state || !alive.has(n.id)) continue;
+    const kept = new Set(carried(n, outsOf(n.id)));
+    for (const e of outsOf(n.id)) {
+      if (kept.has(e)) continue;
+      dead.edges.add(e.id);
+      behind.push(e.to);
+    }
+  }
+  // What only those cables lead to goes quiet too.
+  for (const seen = new Set<string>(); behind.length; ) {
+    const id = behind.shift()!;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    if (alive.has(id)) continue;
+    dead.nodes.add(id);
+    for (const e of outsOf(id)) {
+      dead.edges.add(e.id);
+      behind.push(e.to);
+    }
+  }
+  return dead;
+}
 
 /** Depth of each route step below the router, for laying an expanded site out in columns. */
 function depths(site: ApiDomain): Map<string, number> {
@@ -646,6 +726,7 @@ function layoutInner(state: ApiEdgeState, opts: Parameters<typeof layout>[1]): {
 
     // Route steps of an expanded site, in columns, centred on the site's row.
     if (ds) {
+      const deadOf = deadCables(s);
       const frontIds = new Set(frontOf(s));
       const cols = new Map<number, string[]>();
       for (const [nid, d] of ds) {
@@ -669,6 +750,7 @@ function layoutInner(state: ApiEdgeState, opts: Parameters<typeof layout>[1]): {
               hot: opts.selected === iid || opts.focus === iid,
               readOnly: opts.readOnly,
               warn: stepWarning(s, n),
+              unreached: deadOf.nodes.has(nid),
               front: frontIds.has(nid),
               ways: twoWay(s, n) ? (n.kind === "mirror" ? "copy" : n.kind === "ban" ? "ban" : "match") : undefined,
               off: {
@@ -809,6 +891,7 @@ function layoutInner(state: ApiEdgeState, opts: Parameters<typeof layout>[1]): {
         return `in:${s.id}:${n.id}`;
       };
       const share = shareMap(s, opts.whatIf);
+      const deadSite = deadCables(s);
       // A what-if touches this site: show where its traffic would go, not where it goes now.
       const guess = !!opts.whatIf?.size && s.routes.nodes.some((n) => isEnd(n.kind) && opts.whatIf!.has(targetKeyOf(s, n) ?? ""));
       const live = guess ? undefined : opts.edgeStats?.[s.id];
@@ -837,9 +920,12 @@ function layoutInner(state: ApiEdgeState, opts: Parameters<typeof layout>[1]): {
         const dest = kinds.get(e.to);
         const shadow = isCopyCable(s, e); // dashed: a copy; a copy's way on is a plain cable
         // Real numbers when the edge reports this cable; otherwise the site's traffic times its share.
+        // Once the edge reports on this site, a cable it does not list carried nothing: it must not
+        // be drawn busy from a guess (a ban's way on, when only decoys were asked for).
         const st = live?.[e.id];
-        const r = st ? st.rps : siteRps * (share.get(e.to) ?? 0);
-        const eErr = st ? st.error_pct : err;
+        const off = deadSite.edges.has(e.id);
+        const r = off ? 0 : st ? st.rps : live ? 0 : siteRps * (share.get(e.to) ?? 0);
+        const eErr = off ? 0 : st ? st.error_pct : live ? 0 : err;
         // A failover's cables are its order: main, then backups.
         const order = src?.kind === "failover" ? s.routes.edges.filter((x) => x.from === src.id).indexOf(e) : -1;
         // A match further along says which cable is which.
@@ -894,6 +980,7 @@ function layoutInner(state: ApiEdgeState, opts: Parameters<typeof layout>[1]): {
             p95: st?.p95_ms,
             shadow,
             idle: r === 0,
+            off: off || undefined,
             label: parts.join(" · ") || undefined,
             dim: opts.trail ? !trail : fp ? !fp.edges.has(`${s.id}:${e.id}`) : dimmed(`site:${s.id}`),
             hot: trail || (fp ? fp.edges.has(`${s.id}:${e.id}`) : opts.focus === `site:${s.id}`),
@@ -920,8 +1007,9 @@ function layoutInner(state: ApiEdgeState, opts: Parameters<typeof layout>[1]): {
             err,
             shadow: l.shadow,
             idle: r === 0,
+            off: l.off,
             link: l,
-            label: l.match ? `if ${l.match}` : l.shadow ? `copy ${Math.round(l.share * 100)}%` : l.share < 0.999 ? `${Math.round(l.share * 100)}%` : undefined,
+            label: l.off ? "off" : l.match ? `if ${l.match}` : l.shadow ? `copy ${Math.round(l.share * 100)}%` : l.share < 0.999 ? `${Math.round(l.share * 100)}%` : undefined,
             dim: dimmed(l.id),
             hot: lit.has(l.id) && !!opts.focus,
           },
@@ -1780,6 +1868,8 @@ export function passWay(site: ApiDomain, n: ApiNode): ApiEdge | undefined {
       return outs.find((e) => e.branch === "else");
     case "mirror":
       return offRouter(site, n.id) ? undefined : outs.find((e) => !e.branch);
+    case "ban":
+      return outs.find((e) => !e.branch); // everyone goes on; the caught cable is for nobody now
     case "splitter":
     case "balance":
       return passCable(site, n);

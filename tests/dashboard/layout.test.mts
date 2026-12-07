@@ -11,11 +11,14 @@ import {
   addStep,
   analyse,
   BAN_PATHS,
+  cabledTargets,
+  deadCables,
   filterMap,
   firewallOf,
   handleOf,
   layout,
   oneWay,
+  passWay,
   pathHits,
   removeStep,
   routeSteps,
@@ -299,6 +302,136 @@ test("the labels of the newer steps", () => {
   assert.equal(stepLabel({ id: "x", kind: "cors", cors_origins: ["https://a.dev"], x: 0, y: 0 } as any), "CORS · 1 origin");
   assert.equal(stepLabel({ id: "x", kind: "body_limit", max_body_kb: 2048, x: 0, y: 0 } as any), "Body ≤ 2 MB");
   assert.equal(stepLabel({ id: "x", kind: "compress", x: 0, y: 0 } as any), "Compress");
+});
+
+/* ---------------- a step switched off keeps its cables ---------------- */
+
+const svcs = ["svc_web", "svc_trap", "svc_a", "svc_b"].map((id) => service(id, []));
+const linkTo = (site: any, key: string) => analyse({ sites: [site], services: svcs } as any).links.find((l: any) => l.target === key);
+
+test("a ban switched off still has its caught cable, drawn as off, and the way on carries everyone", () => {
+  const { d, ban } = withBan();
+  const wired: any = wire(d, ban, { nodeId: "trap" }, "caught");
+  for (const state of ["pass", "block"]) {
+    const site = JSON.parse(JSON.stringify(wired.site));
+    site.routes.nodes.find((n: any) => n.id === ban).state = state;
+    const trap = linkTo(site, "svc:svc_trap");
+    assert.ok(trap, `${state}: the destination behind the caught cable is still connected`);
+    assert.equal(trap.share, 0);
+    assert.equal(trap.off, true, `${state}: it is marked off`);
+    assert.equal(linkTo(site, "svc:svc_web")?.share, state === "pass" ? 1 : 0, `${state}: the way on`);
+    const dead = deadCables(site);
+    const caught = site.routes.edges.find((e: any) => e.from === ban && e.branch === "caught");
+    assert.ok(dead.edges.has(caught.id), `${state}: the caught cable is disabled`);
+    const plain = site.routes.edges.find((e: any) => e.from === ban && !e.branch);
+    assert.equal(dead.edges.has(plain.id), state === "block", `${state}: the way on is disabled only when everything is stopped`);
+  }
+  // Switched on, nothing is disabled.
+  assert.equal(deadCables(wired.site).edges.size, 0);
+});
+
+test("the pass-by cable of a ban is the plain one, whatever order the cables were drawn in", () => {
+  const { d, ban } = withBan();
+  const wired: any = wire(d, ban, { nodeId: "trap" }, "caught");
+  wired.site.routes.edges.reverse(); // the caught cable first
+  const node = wired.site.routes.nodes.find((n: any) => n.id === ban);
+  assert.equal(passWay(wired.site, node)?.branch, undefined);
+});
+
+test("what a switched-off step leaves unused stays connected: match, split, copy", () => {
+  const nodes = (extra: any[]) => [{ id: "router", kind: "router", x: 0, y: 0 }, ...extra, { id: "ea", kind: "upstream", service_id: "svc_a", x: 0, y: 0 }, { id: "eb", kind: "upstream", service_id: "svc_b", x: 0, y: 0 }];
+  const site = (extra: any[], edges: any[]): any => ({ id: "s", host: "s.example.com", routes: { nodes: nodes(extra), edges }, placeholder: { kind: "soon" } });
+
+  // A match further along: a switched-off match sends everyone down else; the matched branch's service stays.
+  const m = site(
+    [{ id: "h", kind: "headers", x: 0, y: 0 }, { id: "m", kind: "match", header: "X-A", value: "1", state: "pass", x: 0, y: 0 }],
+    [
+      { id: "e0", from: "router", to: "h" },
+      { id: "e1", from: "h", to: "m" },
+      { id: "e2", from: "m", to: "ea" },
+      { id: "e3", from: "m", to: "eb", branch: "else" },
+    ],
+  );
+  assert.ok(linkTo(m, "svc:svc_a")?.off, "the matched branch is still there, off");
+  assert.equal(linkTo(m, "svc:svc_b")?.share, 1);
+  assert.deepEqual([...deadCables(m).edges], ["e2"]);
+
+  // A split switched off, all to one branch: the others stay.
+  const w = (n: number) => n;
+  const sp = site(
+    [{ id: "sp", kind: "splitter", state: "pass", pass_to: "e1", x: 0, y: 0 }],
+    [
+      { id: "e0", from: "router", to: "sp" },
+      { id: "e1", from: "sp", to: "ea", weight: w(50) },
+      { id: "e2", from: "sp", to: "eb", weight: w(50) },
+    ],
+  );
+  assert.equal(linkTo(sp, "svc:svc_a")?.share, 1);
+  assert.ok(linkTo(sp, "svc:svc_b")?.off && linkTo(sp, "svc:svc_b")?.share === 0, "the branch nobody takes is connected and off");
+  assert.deepEqual([...deadCables(sp).edges], ["e2"]);
+
+  // Everything blocked: every destination stays connected.
+  sp.routes.nodes.find((n: any) => n.id === "sp").state = "block";
+  assert.ok(linkTo(sp, "svc:svc_a")?.off && linkTo(sp, "svc:svc_b")?.off);
+  assert.deepEqual([...deadCables(sp).edges].sort(), ["e1", "e2"]);
+});
+
+test("a step only an off cable leads to is unreached, a step another cable reaches is not", () => {
+  const site: any = {
+    id: "s",
+    host: "s.example.com",
+    placeholder: { kind: "soon" },
+    routes: {
+      nodes: [
+        { id: "router", kind: "router", x: 0, y: 0 },
+        { id: "ban", kind: "ban", state: "pass", x: 0, y: 0 },
+        { id: "only", kind: "headers", x: 0, y: 0 },
+        { id: "shared", kind: "headers", x: 0, y: 0 },
+        { id: "ea", kind: "upstream", service_id: "svc_a", x: 0, y: 0 },
+      ],
+      edges: [
+        { id: "e0", from: "router", to: "ban" },
+        { id: "e1", from: "ban", to: "shared" },
+        { id: "e2", from: "ban", to: "only", branch: "caught" },
+        { id: "e3", from: "only", to: "shared" },
+        { id: "e4", from: "shared", to: "ea" },
+      ],
+    },
+  };
+  const dead = deadCables(site);
+  assert.deepEqual([...dead.nodes], ["only"]);
+  assert.deepEqual([...dead.edges].sort(), ["e2", "e3"]);
+});
+
+test("a cable to a destination keeps it on the map even when a switch means nothing reaches it", () => {
+  const { d, ban } = withBan();
+  const wired: any = wire(d, ban, { nodeId: "trap" }, "caught");
+  assert.deepEqual(cabledTargets(wired.site).sort(), ["svc:svc_trap", "svc:svc_web"]);
+  wired.site.routes.nodes.find((n: any) => n.id === ban).state = "block";
+  assert.deepEqual(cabledTargets(wired.site).sort(), ["svc:svc_trap", "svc:svc_web"]);
+});
+
+test("once the edge reports on a site, a cable it does not list is drawn idle, not guessed busy", () => {
+  const { d, ban } = withBan();
+  const wired: any = wire(d, ban, { nodeId: "trap" }, "caught");
+  const site = wired.site;
+  const caught = site.routes.edges.find((e: any) => e.from === ban && e.branch === "caught");
+  const plain = site.routes.edges.find((e: any) => e.from === ban && !e.branch);
+  const state = { sites: [site], services: svcs } as any;
+  const keys = new Set(analyse(state).targets.keys());
+  const out = layout(state, {
+    expanded: new Set([site.id]),
+    visibleSites: new Set([site.id]),
+    visibleTargets: keys,
+    focus: null,
+    positions: {},
+    // only decoys were asked for: the edge lists the caught cable and nothing else
+    edgeStats: { [site.id]: { [caught.id]: { rps: 2, p95_ms: 5, error_pct: 0 } } },
+  } as any);
+  const byEdge = (id: string) => out.edges.find((e: any) => e.data?.edgeId === id) as any;
+  assert.equal(byEdge(plain.id).data.idle, true, "the way on carries nothing");
+  assert.equal(byEdge(plain.id).data.rps, 0);
+  assert.equal(byEdge(caught.id).data.idle, false, "the caught cable is busy");
 });
 
 test("a decoy path is read the way the edge reads it", () => {

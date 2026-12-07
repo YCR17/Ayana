@@ -787,11 +787,12 @@ function StepNode({ data }: { data: TopoNode["data"] }) {
         data.draft && !data.hot && "border-dashed shadow-none",
         state === "pass" && !data.hot && "border-dashed",
         state === "block" && !data.hot && "border-err/50",
+        data.unreached && !data.hot && "border-dashed opacity-55",
         data.dim && "opacity-20",
       )}
     >
       <Handle type="target" position={Position.Left} isConnectable={!data.readOnly} className="!size-2.5 !border-2 !border-bg !bg-ink-2" />
-      <span className={cn("grid size-7 shrink-0 place-items-center rounded-lg transition-opacity", tone.tile, state && "opacity-45")}>
+      <span className={cn("grid size-7 shrink-0 place-items-center rounded-lg transition-opacity", tone.tile, (state || data.unreached) && "opacity-45")}>
         <StepGlyph node={n} size={14} />
       </span>
       <span className={cn("min-w-0", state === "pass" && "opacity-60")}>
@@ -891,11 +892,16 @@ export function TopoCable({ id, sourceX, sourceY, targetX, targetY, sourcePositi
   const alarm = (data?.err ?? 0) >= 5;
   const status = data?.status;
   // Nothing moves on a cable that leads to something down, cut off, or not connected.
-  const idle = !data || data.idle || status === "down" || status === "offline";
+  const off = !!data?.off;
+  const idle = !data || data.idle || off || status === "down" || status === "offline";
   const hot = selected || data?.hot;
   const stroke = data?.trail
     ? "var(--accent)"
-    : status === "down"
+    : off
+      ? hot
+        ? "var(--accent)"
+        : "#cfcfca"
+      : status === "down"
       ? "var(--err)"
       : status === "degraded"
         ? "var(--warn)"
@@ -909,8 +915,9 @@ export function TopoCable({ id, sourceX, sourceY, targetX, targetY, sourcePositi
                 ? "#d6d6d1"
                 : "#bdbdb7";
   const width = data?.trail ? 5 : idle ? 2.5 : 3 + Math.min(4, Math.sqrt(data!.rps) / 4);
-  const dash = status === "down" || status === "offline" ? "3 6" : data?.shadow ? "5 5" : undefined;
-  const parts = data?.label?.split(" · ") ?? [];
+  const dash = off ? "2 7" : status === "down" || status === "offline" ? "3 6" : data?.shadow ? "5 5" : undefined;
+  // A cable a switched-off step leaves unused keeps its place and says so.
+  const parts = [...(off && !data?.label?.includes("off") ? ["off"] : []), ...(data?.label?.split(" · ") ?? [])];
   return (
     <g style={{ opacity: data?.dim ? 0.12 : 1, transition: "opacity 200ms" }}>
       <BaseEdge id={id} path={path} interactionWidth={20} style={{ stroke, strokeWidth: hot ? width + 1 : width, strokeDasharray: dash, strokeLinecap: "round", transition: "stroke 200ms, stroke-width 200ms" }} />

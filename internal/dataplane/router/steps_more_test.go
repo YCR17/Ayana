@@ -109,7 +109,7 @@ func TestBanLeavesWhoIsListedAlone(t *testing.T) {
 func TestBanCaughtCableGoesToItsOwnService(t *testing.T) {
 	app, appSeen := who(t, "app", 200)
 	trap, trapSeen := who(t, "trap", 200)
-	rt, _ := setup(t, graph([]config.Node{
+	rt, hub := setup(t, graph([]config.Node{
 		{ID: "ban", Kind: config.NodeBan},
 		{ID: "u", Kind: config.NodeUpstream, Address: app.URL},
 		{ID: "t", Kind: config.NodeUpstream, Address: trap.URL},
@@ -122,6 +122,11 @@ func TestBanCaughtCableGoesToItsOwnService(t *testing.T) {
 	h := trapSeen.Load().(http.Header)
 	if h.Get("X-Ayana-Caught") != "honeypot" || h.Get("X-Ayana-Ban-Step") != "ban" {
 		t.Fatalf("the service is told why: %v", h)
+	}
+	// The map draws traffic from the cables a request crossed: the caught one, never the way on.
+	edges := strings.Join(hub.Recent("shop", 1)[0].Edges, " ")
+	if !strings.Contains(edges, "e3") || strings.Contains(edges, "e2") {
+		t.Fatalf("a caught request crosses the caught cable only, got %q", edges)
 	}
 	// Back again: banned, and still sent to the trap, saying so.
 	if rec := from(rt, "198.51.100.7", "/"); rec.Body.String() != "trap" {

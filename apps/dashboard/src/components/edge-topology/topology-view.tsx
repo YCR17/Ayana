@@ -80,6 +80,7 @@ import {
   stepLabel,
   stepWord,
   filterMap,
+  cabledTargets,
   SITE_H,
   type WayHandle,
   manyOut,
@@ -425,6 +426,9 @@ function Inner() {
     const sites = new Set(state.sites.filter((s) => p.has(`site:${s.id}`)).map((s) => s.id));
     const tg = new Set([...targets.keys()].filter((k) => p.has(`t:${k}`)));
     for (const l of links) if (sites.has(l.site)) tg.add(l.target);
+    // A cable drawn to a destination keeps it on the map even when a switched-off step means
+    // nothing reaches it now: a cable never ends in nothing, and never vanishes with the switch.
+    for (const s of state.sites) if (sites.has(s.id)) for (const key of cabledTargets(s)) if (targets.has(key)) tg.add(key);
     return { sites, targets: tg };
   }, [preview, layoutReady, onMapIds, state.sites, targets, links]);
   // Not on the map: offered under "Add to map" in the right-click menu.
