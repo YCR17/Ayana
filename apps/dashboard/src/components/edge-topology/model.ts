@@ -2094,8 +2094,8 @@ const ruleOf = (d: ApiDomain, condId: string, ruleId: string) => findStep(d, con
 /**
  * Put a step into one of a condition's rules, at position `index` of its part: a match step
  * becomes something the rule checks, a one-way step something it does. A step from the routes
- * leaves its place there the way removing it does (bridged, so traffic keeps flowing); one in
- * another rule moves.
+ * leaves its place there the way removing it does (its cables go, nothing is joined up in its
+ * place); one in another rule moves.
  */
 export function putInside(site: ApiDomain, condId: string, ruleId: string, stepId: string, index?: number): { site: ApiDomain } | { error: string } {
   if (condId === stepId) return { error: "A condition can't go inside itself." };
@@ -2200,7 +2200,7 @@ export function updateRule(site: ApiDomain, condId: string, ruleId: string, patc
 /** What a rule is called on the map: its name, or "Rule 2". */
 export const ruleName = (c: ApiNode, r: ApiRule) => r.name || `Rule ${(c.rules ?? []).indexOf(r) + 1}`;
 
-/** Take a step out of a site for good (to move it elsewhere): bridged on the routes, or plucked from a condition. */
+/** Take a step out of a site for good (to move it elsewhere): off the routes with its cables, or plucked from a condition. */
 export function detachStep(site: ApiDomain, id: string): { site: ApiDomain; node: ApiNode } | null {
   const at = findStep(site, id);
   if (!at || at.node.kind === "router") return null;
@@ -2255,42 +2255,28 @@ export function setStepState(site: ApiDomain, nodeId: string, state: ApiStepStat
 export const canPass = (k: ApiNode["kind"]) => !isEnd(k) && k !== "router";
 
 /**
- * Take one step out, and only that step: everything after it stays on the map. A step with one
- * way in and one way on is bridged, so traffic keeps flowing (a copy or a match further along
- * is bridged through its usual way on: a copy's plain cable, a match's "otherwise").
+ * Take one step out, and only that step, with the cables that came into it and went out of it.
+ * Nothing is joined up in its place: what was before it and what was after it stay on the map,
+ * not connected, until a cable is drawn. If the site's own cable went to it, that cable is gone
+ * too, and the site is not connected until one is drawn.
  */
 export function removeStep(site: ApiDomain, nodeId: string): ApiDomain {
   const d = clone(site);
   if (pluck(d, nodeId)) return d; // a step inside a condition: just that step
   const n = d.routes.nodes.find((x) => x.id === nodeId);
   if (!n || n.kind === "router") return d;
-  const ins = d.routes.edges.filter((e) => e.to === nodeId);
-  const outs = d.routes.edges.filter((e) => e.from === nodeId);
-  const usual = n.kind === "condition"
-    ? outs.find((e) => e.branch === "else")
-    : twoWay(d, n)
-    ? n.kind === "mirror" || n.kind === "ban"
-      ? outs.find((e) => !e.branch)
-      : (outs.find((e) => e.branch === "else") ?? (outs.length === 1 ? outs[0] : undefined))
-    : outs.length === 1 && !manyOut(n.kind) && n.kind !== "mirror" && n.kind !== "match"
-      ? outs[0]
-      : undefined;
-  if (usual && ins.length === 1) ins[0].to = usual.to;
-  else d.routes.edges = d.routes.edges.filter((e) => e.to !== nodeId);
-  // The site's cable went to it: joined up the same way, or gone with it.
-  if (d.routes.entry === nodeId) {
-    if (usual) d.routes.entry = usual.to;
-    else {
-      delete d.routes.entry;
-      d.routes.unplugged = true;
-    }
-  }
-  const after = outs.map((e) => e.to);
-  d.routes.edges = d.routes.edges.filter((e) => e.from !== nodeId);
+  const head = site.routes.entry ?? frontOf(site)[0];
+  const after = d.routes.edges.filter((e) => e.from === nodeId).map((e) => e.to);
+  d.routes.edges = d.routes.edges.filter((e) => e.from !== nodeId && e.to !== nodeId);
   d.routes.nodes = d.routes.nodes.filter((x) => x.id !== nodeId);
+  // The site's cable went to it: it goes with it, and the next step in line does not take it over.
+  if (head === nodeId && !site.routes.unplugged) {
+    delete d.routes.entry;
+    d.routes.unplugged = true;
+  }
   dropUnusedServiceEnds(d, after);
   rebalance(d);
-  return d;
+  return keepSiteCable(site, d);
 }
 
 /**
@@ -2441,7 +2427,7 @@ export function reroute(site: ApiDomain, edgeId: string, to: { nodeId: string } 
   // A shadow copy now further along: what it already sent to is its copy.
   if (dest.kind === "mirror" && !offRouter(d, dest.id))
     for (const o of d.routes.edges) if (o.from === dest.id && !o.branch && copyable(d.routes.nodes.find((n) => n.id === o.to))) o.branch = "copy";
-  return { site: d };
+  return { site: keepSiteCable(site, d) };
 }
 
 /** Swap which of a copy's or a match's two cables is which (the copy ↔ the way on, matches ↔ the rest). */
@@ -2485,7 +2471,22 @@ export function unwire(site: ApiDomain, edgeId: string): ApiDomain {
   d.routes.edges = d.routes.edges.filter((x) => x !== e);
   dropUnusedServiceEnds(d, [e.to]);
   rebalance(d);
-  return d;
+  return keepSiteCable(site, d);
+}
+
+/**
+ * The site's own cable goes to its first step in front of the router, which is worked out from
+ * the cables there are. Cut or move one of them and that first step can change, and the site's
+ * cable would jump to another step by itself. Nothing connects by itself: the cable stays where
+ * it was (routes.entry), and what lost its cable stays on the map, not connected.
+ */
+function keepSiteCable(before: ApiDomain, after: ApiDomain): ApiDomain {
+  if (before.routes.unplugged || after.routes.unplugged) return after;
+  const was = before.routes.entry ?? frontOf(before)[0];
+  if (!was || was === after.routes.entry || !after.routes.nodes.some((n) => n.id === was)) return after;
+  if (was === frontOf(after)[0]) delete after.routes.entry;
+  else after.routes.entry = was;
+  return after;
 }
 
 /** The id the map gives the cable from a site card to its first step in front. */

@@ -15,18 +15,21 @@ import {
   deadCables,
   filterMap,
   firewallOf,
+  frontCable,
   handleOf,
   layout,
   oneWay,
   passWay,
   pathHits,
   removeStep,
+  reroute,
   routeSteps,
   SECURE_HEADERS,
   stepChoices,
   stepLabel,
   swapBranches,
   twoWay,
+  unwire,
   wire,
 } from "../../apps/dashboard/src/components/edge-topology/model.ts";
 
@@ -264,14 +267,49 @@ test("where the caught cable goes shows on the map as a destination nobody reach
   assert.match(trap.match ?? "", /caught/);
 });
 
-test("taking a ban out joins the route back up and drops its caught cable", () => {
+test("taking a ban out takes only it and its cables, and joins nothing up in its place", () => {
   const { d, ban } = withBan();
   const wired: any = wire(d, ban, { nodeId: "trap" }, "caught");
   const out = removeStep(wired.site, ban);
   assert.equal(out.routes.nodes.some((n: any) => n.id === ban), false);
   assert.equal(out.routes.edges.some((e: any) => e.from === ban || e.to === ban), false);
-  const { links } = analyse({ sites: [out], services: [service("svc_web", [])] } as any);
-  assert.equal(links.find((l: any) => l.target === "svc:svc_web")?.share, 1, "the way on still works");
+  // Nothing was connected by itself: the router's cable to the route and the way on are gone with it.
+  assert.equal(out.routes.edges.length, 0, "no other cable appeared");
+  assert.equal(linkTo(out, "svc:svc_web"), undefined, "the service is not connected any more");
+});
+
+test("removing a step in the middle of a route leaves the steps around it unconnected", () => {
+  const site: any = {
+    id: "s",
+    host: "s.example.com",
+    placeholder: { kind: "soon" },
+    routes: {
+      nodes: [
+        { id: "router", kind: "router", x: 0, y: 0 },
+        { id: "h1", kind: "headers", x: 0, y: 0 },
+        { id: "h2", kind: "headers", x: 0, y: 0 },
+        { id: "h3", kind: "headers", x: 0, y: 0 },
+        { id: "ea", kind: "upstream", service_id: "svc_a", x: 0, y: 0 },
+      ],
+      edges: [
+        { id: "e0", from: "router", to: "h1" },
+        { id: "e1", from: "h1", to: "h2" },
+        { id: "e2", from: "h2", to: "h3" },
+        { id: "e3", from: "h3", to: "ea" },
+      ],
+    },
+  };
+  const out = removeStep(site, "h2");
+  assert.deepEqual(out.routes.edges.map((e: any) => e.id).sort(), ["e0", "e3"], "only the two cables of h2 went");
+  assert.equal(out.routes.edges.some((e: any) => e.from === "h1" && e.to === "h3"), false, "h1 was not joined to h3");
+});
+
+test("removing the first step in front leaves the site cut off, and the next step does not take its cable", () => {
+  const site = frontSite();
+  const out = removeStep(site, "clean");
+  assert.equal(frontCable(out), undefined, "the site's cable went with the step");
+  assert.ok(out.routes.unplugged);
+  assert.equal(out.routes.edges.some((e: any) => e.to === "fw"), false, "the firewall is not connected to the site");
 });
 
 test("swapping a ban's cables turns the plain one into the caught one", () => {
@@ -470,6 +508,54 @@ test("a site with its cable removed keeps its destinations, with nothing going t
   assert.ok(l, "the destination is still connected");
   assert.equal(l.share, 0);
   assert.equal(l.off, true);
+});
+
+/* ---------------- nothing connects by itself ---------------- */
+
+// site → clean → firewall → router → service: the two steps in front of every route.
+const frontSite = (): any => ({
+  id: "s",
+  host: "s.example.com",
+  placeholder: { kind: "soon" },
+  routes: {
+    nodes: [
+      { id: "router", kind: "router", x: 0, y: 0 },
+      { id: "clean", kind: "clean", x: 0, y: 0 },
+      { id: "fw", kind: "firewall", x: 0, y: 0 },
+      { id: "ea", kind: "upstream", service_id: "svc_a", x: 0, y: 0 },
+    ],
+    edges: [
+      { id: "c1", from: "clean", to: "fw" },
+      { id: "c2", from: "fw", to: "router" },
+      { id: "c3", from: "router", to: "ea" },
+    ],
+  },
+});
+
+test("cutting the cable between two steps in front does not move the site's cable", () => {
+  const site = frontSite();
+  assert.equal(frontCable(site)?.to, "clean", "the site's cable goes to the first step");
+  const cut = unwire(site, "c1");
+  assert.equal(frontCable(cut)?.to, "clean", "it stays on that step; it did not jump to the firewall");
+  assert.equal(cut.routes.edges.some((e: any) => e.to === "fw"), false, "the firewall has no cable in: it stays on the map, not connected");
+  assert.ok(cut.routes.edges.some((e: any) => e.id === "c2"), "its own way on is untouched");
+  assert.equal(cut.routes.edges.length, 2, "only the one cable went");
+});
+
+test("cutting the last step's cable to the router, or moving a cable's end, does not move the site's cable either", () => {
+  const cutLast = unwire(frontSite(), "c2");
+  assert.equal(frontCable(cutLast)?.to, "clean");
+
+  const moved: any = reroute(frontSite(), "c1", { nodeId: "ea" });
+  assert.ok(!moved.error, moved.error);
+  assert.equal(frontCable(moved.site)?.to, "clean");
+});
+
+test("a cut that leaves the first step alone does not pin anything", () => {
+  const site = frontSite();
+  const cut = unwire(site, "c3"); // the router's way on: the front chain is the same
+  assert.equal(cut.routes.entry, undefined);
+  assert.equal(frontCable(cut)?.to, "clean");
 });
 
 test("a decoy path is read the way the edge reads it", () => {

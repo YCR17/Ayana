@@ -1606,7 +1606,7 @@ function Inner() {
     if ("resizeStart" in op) return;
     const block = blocks.find((b) => b.id === blockId);
     if (!block) return;
-    // Port steps taken out of the routes, bridged: what went through the port goes straight on.
+    // Port steps taken out of the routes with their cables: nothing is joined up in their place.
     const dropPorts = (nodes: (string | undefined)[]) => {
       const site = block.site ? siteOf(block.site) : undefined;
       const ids = nodes.filter((n): n is string => !!n && !!site?.routes.nodes.some((x) => x.id === n));
@@ -1617,7 +1617,7 @@ function Inner() {
       );
     };
     if ("remove" in op) {
-      // Its steps stay where they are; its ports go, the cables through them joined up.
+      // Its steps stay where they are; its ports go with their cables, and nothing is joined up.
       dropPorts([...portsOf(block).ins, ...portsOf(block).outs].map((p) => p.node));
       return setBlocks((bs) => bs.filter((b) => b.id !== blockId));
     }
