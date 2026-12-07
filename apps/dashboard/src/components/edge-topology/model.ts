@@ -190,7 +190,13 @@ export function analyse(state: ApiEdgeState, tunnels?: TunnelInfo): { targets: M
       });
     };
     const router = site.routes.nodes.find((n) => n.kind === "router");
-    if (router) for (const e of out(router.id)) walk(e.to, 1, false, undefined, undefined);
+    // Where requests start: the router's routes, or, when the site's cable was moved to another
+    // step or straight to an end (routes.entry), there. A site with its cable removed
+    // (unplugged) still has its routes, with nothing going down them.
+    const entry = site.routes.entry && !site.routes.unplugged ? nodes.get(site.routes.entry) : undefined;
+    const unplugged = !!site.routes.unplugged && (frontOf(site).length > 0 || !!site.routes.entry);
+    if (entry) walk(entry.id, 1, false, undefined, undefined);
+    else if (router) for (const e of out(router.id)) walk(e.to, unplugged ? 0 : 1, false, undefined, undefined, unplugged);
     // An end nothing reaches any more stays on the map, not connected, until it is removed.
     for (const n of site.routes.nodes) if (isEnd(n.kind)) targetOf(n);
     links.push(...found.values());
@@ -1373,7 +1379,13 @@ function shareMap(site: ApiDomain, down?: Set<string>): Map<string, number> {
       go(e.to, next, depth + 1);
     }
   };
-  // Every request passes the steps in front of the router.
+  // Every request passes the steps in front of the router. When the site's cable was moved to
+  // another step or end (routes.entry), requests start there instead, and may never see the router.
+  const entry = site.routes.entry && !site.routes.unplugged ? nodes.get(site.routes.entry) : undefined;
+  if (entry) {
+    go(entry.id, 1, 0);
+    return m;
+  }
   for (const id of frontOf(site)) m.set(id, 1);
   go(router.id, 1, 0);
   return m;

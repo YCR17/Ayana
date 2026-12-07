@@ -434,6 +434,44 @@ test("once the edge reports on a site, a cable it does not list is drawn idle, n
   assert.equal(byEdge(caught.id).data.idle, false, "the caught cable is busy");
 });
 
+test("a site whose cable was moved straight to a service still has that destination", () => {
+  // routes.entry: requests start at the service, and never meet the router.
+  const site: any = {
+    id: "s",
+    host: "s.example.com",
+    placeholder: { kind: "soon" },
+    routes: {
+      entry: "ea",
+      nodes: [
+        { id: "router", kind: "router", x: 0, y: 0 },
+        { id: "ea", kind: "upstream", service_id: "svc_a", x: 0, y: 0 },
+      ],
+      edges: [],
+    },
+  };
+  const link = linkTo(site, "svc:svc_a");
+  assert.ok(link, "the site is cabled to the service");
+  assert.equal(link.share, 1);
+  // The same through a step the cable was moved to.
+  site.routes.nodes.push({ id: "h", kind: "headers", x: 0, y: 0 });
+  site.routes.edges.push({ id: "e1", from: "h", to: "ea" });
+  site.routes.entry = "h";
+  assert.equal(linkTo(site, "svc:svc_a")?.share, 1);
+});
+
+test("a site with its cable removed keeps its destinations, with nothing going to them", () => {
+  const { d } = withBan();
+  const site = JSON.parse(JSON.stringify(d));
+  // A step in front of the router, and the site's cable to it taken away.
+  site.routes.nodes.push({ id: "lim", kind: "limit", limit_rps: 5, x: 0, y: 0 });
+  site.routes.edges.push({ id: "ef", from: "lim", to: "router" });
+  site.routes.unplugged = true;
+  const l = linkTo(site, "svc:svc_web");
+  assert.ok(l, "the destination is still connected");
+  assert.equal(l.share, 0);
+  assert.equal(l.off, true);
+});
+
 test("a decoy path is read the way the edge reads it", () => {
   for (const p of ["/.env", "/.env.local", "/.git/config", "/phpmyadmin/index.php", "/server-status"]) assert.ok(pathHits(p, BAN_PATHS), `${p} is a decoy`);
   for (const p of ["/", "/shop", "/environment", "/.well-known/acme-challenge/x"]) assert.ok(!pathHits(p, BAN_PATHS), `${p} is not`);
