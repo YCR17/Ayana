@@ -258,6 +258,52 @@ func TestMatchOriginKinds(t *testing.T) {
 	check("tunnel, local", []visit{{"10.0.1.38", cf, "B"}, {"127.0.0.1", nil, "B"}, {"192.168.1.5", nil, "A"}})
 }
 
+// With the tunnel's own address given, forwarded-address headers from any other machine on a
+// private network no longer pass as a tunnel.
+func TestMatchOriginTunnelMustConnectFromItsAddress(t *testing.T) {
+	rt := originSite(t, config.Node{Value: "tunnel", TunnelFrom: []string{"10.0.1.0/24"}})
+	cf := []string{"CF-Connecting-IP", "203.0.113.9"}
+	for _, c := range []struct {
+		peer string
+		hdr  []string
+		want string
+	}{
+		// the tunnel saying who the visitor is; the same machine without saying so is just the LAN
+		{"10.0.1.38", cf, "B"},
+		{"10.0.1.38", nil, "A"},
+		// other machines writing the header themselves: another private address, a LAN visitor,
+		// this machine, the internet
+		{"10.0.2.9", cf, "A"},
+		{"192.168.1.5", cf, "A"},
+		{"127.0.0.1", cf, "A"},
+		{"203.0.113.77", cf, "A"},
+	} {
+		if got := from(rt, c.peer, "/", c.hdr...).Body.String(); got != c.want {
+			t.Fatalf("from %s %v: %q, want %q", c.peer, c.hdr, got, c.want)
+		}
+	}
+
+	// Left empty it is what it was: the headers alone say a tunnel.
+	open := originSite(t, config.Node{Value: "tunnel"})
+	if got := from(open, "10.0.2.9", "/", cf...).Body.String(); got != "B" {
+		t.Fatalf("without addresses any trusted hop with the headers is a tunnel: %q", got)
+	}
+
+	// Together with another kind: the address only holds the tunnel kind to account.
+	both := originSite(t, config.Node{Value: "tunnel, lan", TunnelFrom: []string{"10.0.1.0/24"}})
+	for _, peer := range []string{"192.168.1.5", "10.0.1.38"} {
+		if got := from(both, peer, "/").Body.String(); got != "B" {
+			t.Fatalf("%s without headers is on the LAN: %q", peer, got)
+		}
+	}
+	if got := from(both, "10.0.1.38", "/", cf...).Body.String(); got != "B" {
+		t.Fatalf("the tunnel: %q", got)
+	}
+	if got := from(both, "10.0.2.9", "/", cf...).Body.String(); got != "A" {
+		t.Fatalf("a forged header does not turn into the LAN kind either: %q", got)
+	}
+}
+
 func TestMatchOriginByConnectionAddress(t *testing.T) {
 	rt := originSite(t, config.Node{ConnFrom: []string{"10.0.1.0/24"}})
 	cf := []string{"CF-Connecting-IP", "203.0.113.9"}

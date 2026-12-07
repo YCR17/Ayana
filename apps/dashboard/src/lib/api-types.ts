@@ -95,6 +95,8 @@ export interface ApiNode {
   days?: number[];
   /** match on origin: addresses and ranges the connection itself comes from (the tunnel, not the visitor in a header) */
   conn_from?: string[];
+  /** match on origin, tunnel kind: when set, the tunnel must also connect from one of these addresses */
+  tunnel_from?: string[];
   time_from?: string;
   time_to?: string;
   tz?: string;

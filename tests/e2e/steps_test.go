@@ -124,6 +124,15 @@ func TestMatchOrigin(t *testing.T) {
 		{req{}, "B"},
 		{req{Header: xff("203.0.113.5")}, "A"},
 	})
+	// A tunnel that must connect from its own address: the forwarded headers alone are not enough.
+	checkMatch(t, config.Node{Kind: config.NodeMatch, MatchOn: config.MatchOrigin, Value: "tunnel", TunnelFrom: []string{"127.0.0.0/8"}}, []matchCase{
+		{req{Header: xff("203.0.113.5")}, "B"},
+		{req{}, "A"},
+	})
+	checkMatch(t, config.Node{Kind: config.NodeMatch, MatchOn: config.MatchOrigin, Value: "tunnel", TunnelFrom: []string{"10.0.1.0/24"}}, []matchCase{
+		{req{Header: xff("203.0.113.5")}, "A"},
+		{req{}, "A"},
+	})
 	// By the connection's own address: this machine, whatever the headers say.
 	checkMatch(t, config.Node{Kind: config.NodeMatch, MatchOn: config.MatchOrigin, ConnFrom: []string{"127.0.0.0/8"}}, []matchCase{
 		{req{}, "B"},

@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -951,6 +952,14 @@ func match(n config.Node) []Problem {
 			if !ipOrCIDR(ip) {
 				add(".conn_from", fmt.Sprintf("%q is not an address or a range like 10.0.1.0/24", ip))
 			}
+		}
+		for _, ip := range n.TunnelFrom {
+			if !ipOrCIDR(ip) {
+				add(".tunnel_from", fmt.Sprintf("%q is not an address or a range like 10.0.1.0/24", ip))
+			}
+		}
+		if len(n.TunnelFrom) > 0 && !slices.ContainsFunc(kinds, func(k string) bool { return strings.EqualFold(k, config.OriginTunnel) }) {
+			add(".tunnel_from", "these addresses go with “a tunnel or proxy”: pick it, or leave them empty")
 		}
 	default:
 		add(".match_on", "use header, path, method, query, ip, country, schedule or origin")

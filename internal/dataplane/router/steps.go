@@ -67,6 +67,10 @@ func prepare(n *node, p prep) {
 				n.origins[strings.ToLower(k)] = true
 			}
 			n.ips = edgeguard.ParseIPList(c.ConnFrom)
+			if len(c.TunnelFrom) > 0 {
+				l := edgeguard.ParseIPList(c.TunnelFrom)
+				n.tunnels = &l
+			}
 		case config.MatchIP:
 			n.ips = edgeguard.ParseIPList(splitList(c.Value))
 		case config.MatchSchedule:
@@ -244,7 +248,12 @@ func (rt *Router) matches(x *exchange, n *node, now time.Time) bool {
 		return n.inWindow(now)
 	case config.MatchOrigin:
 		// By where it came from, or by the address the connection itself comes from.
-		return n.origins[x.origin.Kind()] || n.ips.Contains(x.origin.Peer)
+		kind := x.origin.Kind()
+		if kind == config.OriginTunnel && n.tunnels != nil && !n.tunnels.Contains(x.origin.Peer) {
+			// Headers that say "through a tunnel", from a connection that is not the tunnel.
+			return n.ips.Contains(x.origin.Peer)
+		}
+		return n.origins[kind] || n.ips.Contains(x.origin.Peer)
 	}
 	// A header, or a cookie of that name.
 	if r.Header.Get(c.Header) == c.Value {

@@ -706,7 +706,7 @@ function MatchForm({
               type="button"
               aria-pressed={on === m.value}
               disabled={readOnly}
-              onClick={() => on !== m.value && set({ days: undefined, time_from: undefined, time_to: undefined, tz: undefined, conn_from: undefined, ...stepChoices[m.choice].props }, `match on ${m.label.toLowerCase()}`)}
+              onClick={() => on !== m.value && set({ days: undefined, time_from: undefined, time_to: undefined, tz: undefined, conn_from: undefined, tunnel_from: undefined, ...stepChoices[m.choice].props }, `match on ${m.label.toLowerCase()}`)}
             >
               {m.label}
             </button>
@@ -780,8 +780,27 @@ function MatchForm({
               { value: "local", label: "This machine" },
               { value: "internet", label: "The internet, directly" },
             ]}
-            onChange={(v) => set({ value: v.join(",") }, `match comes from ${v.join(", ") || "nothing"}`)}
+            // Leaving the tunnel out also drops the addresses that went with it.
+            onChange={(v) => set({ value: v.join(","), ...(v.includes("tunnel") ? {} : { tunnel_from: undefined }) }, `match comes from ${v.join(", ") || "nothing"}`)}
           />
+          {lines(node.value ?? "")
+            .map((x) => x.toLowerCase())
+            .includes("tunnel") && (
+            <>
+              <LinesField
+                id={`${f}-tf`}
+                label="The tunnel must connect from (optional)"
+                rows={2}
+                value={node.tunnel_from ?? []}
+                readOnly={readOnly}
+                placeholder={"10.0.1.0/24\n172.18.0.5"}
+                onCommit={(v) => set({ tunnel_from: v.length ? v : undefined }, "match: where the tunnel connects from")}
+              />
+              <p className="-mt-3 text-[12.5px] text-muted">
+                Empty: any trusted proxy that sends the visitor’s address counts, and so does anyone on a private network who writes those headers themselves. With addresses: a request counts as coming through the tunnel only if it also connects from one of them.
+              </p>
+            </>
+          )}
           <LinesField
             id={`${f}-cf`}
             label="Or the connection comes from these addresses"

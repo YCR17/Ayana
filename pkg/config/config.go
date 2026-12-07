@@ -316,6 +316,10 @@ type Node struct {
 	// visitor in a header, which anyone on a private network could write). Matches in addition
 	// to the kinds in Value.
 	ConnFrom []string `json:"conn_from,omitempty"`
+	// origin, with the tunnel kind: when set, a request counts as coming through a tunnel only if
+	// the connection also comes from one of these addresses. Without it, the forwarded-address
+	// headers alone say so, and anyone on a private network can write those.
+	TunnelFrom []string `json:"tunnel_from,omitempty"`
 	// rewrite
 	StripPrefix string `json:"strip_prefix,omitempty"`
 	AddPrefix   string `json:"add_prefix,omitempty"`

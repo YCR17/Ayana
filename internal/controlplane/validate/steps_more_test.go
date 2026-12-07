@@ -121,6 +121,15 @@ func TestMatchOriginSettings(t *testing.T) {
 	if ps := Domain(add(config.Node{Value: "tunnel", ConnFrom: []string{"10.0.1.0/99"}}), services); !has(ps, "conn_from") {
 		t.Fatalf("a bad range: %v", ps)
 	}
+	if ps := Domain(add(config.Node{Value: "tunnel, lan", TunnelFrom: []string{"10.0.1.0/24", "172.18.0.5"}}), services); len(ps) != 0 {
+		t.Fatalf("the tunnel's own addresses are fine, got %v", ps)
+	}
+	if ps := Domain(add(config.Node{Value: "tunnel", TunnelFrom: []string{"10.0.1.0/99"}}), services); !has(ps, "tunnel_from") {
+		t.Fatalf("a bad tunnel range: %v", ps)
+	}
+	if ps := Domain(add(config.Node{Value: "lan", TunnelFrom: []string{"10.0.1.0/24"}}), services); !has(ps, "go with") {
+		t.Fatalf("tunnel addresses without the tunnel kind: %v", ps)
+	}
 }
 
 func TestBodyLimitAndSticky(t *testing.T) {

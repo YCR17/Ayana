@@ -142,12 +142,13 @@ type node struct {
 	active  atomic.Int64       // waiting room: visitors inside now
 	loginMu sync.Mutex         // login: pairs that passed lately
 	logins  map[string]time.Time
-	rules   []bodyRule      // body rewrite (body.go)
-	types   []string        //
-	maxBody int             //
-	origins map[string]bool // match on origin: the kinds it takes (steps.go)
-	bans    *banList        // ban: who is kept off (bans.go)
-	cors    *corsRules      // cors (extras.go)
+	rules   []bodyRule        // body rewrite (body.go)
+	types   []string          //
+	maxBody int               //
+	origins map[string]bool   // match on origin: the kinds it takes (steps.go)
+	tunnels *edgeguard.IPList // match on origin: where a tunnel must connect from, when that is set
+	bans    *banList          // ban: who is kept off (bans.go)
+	cors    *corsRules        // cors (extras.go)
 
 	rows       []*rule // condition: its rules, in order
 	exitOf     *node   // the last step of a condition's rule: the condition, …

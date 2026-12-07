@@ -1638,7 +1638,7 @@ export const stepChoices: Record<StepChoice, { kind: StepKind; props: Partial<Ap
   match_ip: { kind: "match", props: { match_on: "ip", header: undefined, value: "10.0.0.0/8" } },
   match_country: { kind: "match", props: { match_on: "country", header: undefined, value: "ID" } },
   match_schedule: { kind: "match", props: { match_on: "schedule", header: undefined, value: undefined, days: [1, 2, 3, 4, 5], time_from: "09:00", time_to: "17:00", tz: "Asia/Jakarta" } },
-  match_origin: { kind: "match", props: { match_on: "origin", header: undefined, value: "tunnel", conn_from: undefined } },
+  match_origin: { kind: "match", props: { match_on: "origin", header: undefined, value: "tunnel", conn_from: undefined, tunnel_from: undefined } },
   mirror: { kind: "mirror", props: {} },
   chaos: { kind: "chaos", props: {} },
   mock: { kind: "mock", props: {} },
@@ -1689,7 +1689,7 @@ export function matchLabel(n: ApiNode): string {
         .split(",")
         .map((k) => k.trim().toLowerCase())
         .filter(Boolean)
-        .map((k) => originWord[k] ?? k);
+        .map((k) => (k === "tunnel" && n.tunnel_from?.length ? `tunnel ${n.tunnel_from.join(", ")}` : (originWord[k] ?? k)));
       return `from ${[...kinds, ...(n.conn_from ?? [])].join(", ") || "…"}`;
     }
     default:
