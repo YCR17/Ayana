@@ -887,6 +887,12 @@ export const VisitorsNode = memo(function VisitorsNode({ data }: NodeProps<TopoN
 
 /* ---------------- cables ---------------- */
 
+/** How a copy and a switched-off cable are drawn, on the map and in its key (topology-view). */
+export const COPY_STROKE = "#a3a39d";
+export const COPY_DASH = "7 5";
+export const OFF_STROKE = "#cfcfca";
+export const OFF_DASH = "0.1 7";
+
 export function TopoCable({ id, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, data, selected }: EdgeProps<TopoEdge>) {
   const [path, lx, ly] = getBezierPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition });
   const alarm = (data?.err ?? 0) >= 5;
@@ -900,7 +906,7 @@ export function TopoCable({ id, sourceX, sourceY, targetX, targetY, sourcePositi
     : off
       ? hot
         ? "var(--accent)"
-        : "#cfcfca"
+        : OFF_STROKE
       : status === "down"
       ? "var(--err)"
       : status === "degraded"
@@ -911,11 +917,15 @@ export function TopoCable({ id, sourceX, sourceY, targetX, targetY, sourcePositi
             ? "var(--accent)"
             : alarm
               ? "var(--err)"
-              : idle
-                ? "#d6d6d1"
-                : "#bdbdb7";
+              : data?.shadow
+                ? COPY_STROKE
+                : idle
+                  ? "#d6d6d1"
+                  : "#bdbdb7";
   const width = data?.trail ? 5 : idle ? 2.5 : 3 + Math.min(4, Math.sqrt(data!.rps) / 4);
-  const dash = off ? "2 7" : status === "down" || status === "offline" ? "3 6" : data?.shadow ? "5 5" : undefined;
+  // Three kinds of broken line, never alike: a copy is long dashes in a darker grey, a cable a
+  // switched-off step leaves unused is a row of light dots, one to something down is short dashes.
+  const dash = off ? OFF_DASH : status === "down" || status === "offline" ? "3 6" : data?.shadow ? COPY_DASH : undefined;
   // A cable a switched-off step leaves unused keeps its place and says so.
   const parts = [...(off && !data?.label?.includes("off") ? ["off"] : []), ...(data?.label?.split(" · ") ?? [])];
   return (

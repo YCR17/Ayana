@@ -99,7 +99,7 @@ import {
   type TopoNode,
   type Trail,
 } from "./model";
-import { STEP_MIME, topoEdgeTypes, topoNodeTypes, useTopoActions, useTopoMotion, type BlockOp } from "./views";
+import { COPY_DASH, COPY_STROKE, OFF_DASH, OFF_STROKE, STEP_MIME, topoEdgeTypes, topoNodeTypes, useTopoActions, useTopoMotion, type BlockOp } from "./views";
 import { TagFilter } from "./tag-filter";
 import { Timeline, type Preview } from "./timeline";
 import { TestPanel, ThroughCable } from "./test-panel";
@@ -2268,9 +2268,15 @@ function Inner() {
           </span>
           <span className="flex items-center gap-2">
             <svg width="26" height="8" aria-hidden>
-              <path d="M1 4H25" stroke="#bdbdb7" strokeWidth="2.5" strokeDasharray="5 5" />
+              <path d="M1 4H25" stroke={COPY_STROKE} strokeWidth="2.5" strokeDasharray={COPY_DASH} />
             </svg>
             copy
+          </span>
+          <span className="flex items-center gap-2">
+            <svg width="26" height="8" aria-hidden>
+              <path d="M1 4H25" stroke={OFF_STROKE} strokeWidth="2.5" strokeDasharray={OFF_DASH} strokeLinecap="round" />
+            </svg>
+            off
           </span>
           <span className="flex items-center gap-2">
             <svg width="26" height="8" aria-hidden>
