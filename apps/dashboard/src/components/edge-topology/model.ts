@@ -270,33 +270,52 @@ export function frontOf(site: ApiDomain): string[] {
  */
 export const guardsAsSteps = (site: ApiDomain): ApiDomain => httpsAsStep(checksAsSteps(site));
 
-/** Whether the site has HTTPS: an HTTPS step that is switched on and cabled in (pkg/config HTTPS). */
-export function httpsOn(site: ApiDomain): boolean {
-  if (!site.pipeline?.tls?.as_step) return !!site.cert?.mode && site.cert.mode !== "none";
-  return site.routes.nodes.some((n) => n.kind === "https" && !n.state && (site.routes.entry === n.id || site.routes.edges.some((e) => e.from === n.id || e.to === n.id)));
+/** Everything the site's cable leads to: nothing once it is cut; from the router when no step is in front. */
+export function fedBySite(site: ApiDomain): Set<string> {
+  const fed = new Set<string>();
+  const front = frontOf(site);
+  if (site.routes.unplugged && (front.length || site.routes.entry)) return fed;
+  const walk = (id: string) => {
+    if (fed.has(id)) return;
+    fed.add(id);
+    for (const e of site.routes.edges) if (e.from === id) walk(e.to);
+  };
+  const head = site.routes.entry ?? front[0] ?? site.routes.nodes.find((n) => n.kind === "router")?.id;
+  if (head) walk(head);
+  return fed;
 }
 
-/** Cables a step in as the first one every request passes. */
+/** Whether the site has HTTPS: an HTTPS step, switched on, that the site's cable leads to (pkg/config HTTPS). */
+export function httpsOn(site: ApiDomain): boolean {
+  if (!site.pipeline?.tls?.as_step) return !!site.cert?.mode && site.cert.mode !== "none";
+  const fed = fedBySite(site);
+  return site.routes.nodes.some((n) => n.kind === "https" && !n.state && fed.has(n.id));
+}
+
+/** Cables a step in first on the site's cable, wherever that cable goes. */
 function putFirst(d: ApiDomain, node: ApiNode) {
   const router = routerOf(d);
-  const head = frontOf(d)[0];
+  const front = frontOf(d);
+  const at = d.routes.entry;
   // "Unplugged" means nothing without steps in front: don't let the new one bring it to life.
-  if (!head && !d.routes.entry) delete d.routes.unplugged;
-  if (head && d.routes.entry === head) delete d.routes.entry;
+  if (!front.length && !at) delete d.routes.unplugged;
+  if (at && front.includes(at)) for (const e of d.routes.edges) if (e.to === at) e.to = node.id;
   d.routes.nodes.push(node);
   let id = `https-e-${node.id}`;
   for (let i = 2; d.routes.edges.some((e) => e.id === id); i++) id = `https-e-${node.id}-${i}`;
-  d.routes.edges.push({ id, from: node.id, to: head ?? router.id });
+  d.routes.edges.push({ id, from: node.id, to: at ?? front[0] ?? router.id });
+  if (at) d.routes.entry = node.id;
+  if (d.routes.entry === frontOf(d)[0]) delete d.routes.entry;
 }
 
-/** A site that had HTTPS before it was a step gets the step (pkg/config HTTPSAsStep). */
+/** A site with a certificate from before HTTPS was a step gets the step (pkg/config HTTPSAsStep). */
 function httpsAsStep(site: ApiDomain): ApiDomain {
   const t = site.pipeline?.tls;
   if (!t || t.as_step) return site;
   const d = clone(site);
   d.pipeline.tls.as_step = true;
   const cert = !!site.cert?.mode && site.cert.mode !== "none";
-  if ((cert || (site.access === "tunnel" && (t.force_https || t.hsts))) && !d.routes.nodes.some((n) => n.kind === "https")) {
+  if (cert && !d.routes.nodes.some((n) => n.kind === "https")) {
     let id = "https";
     for (let i = 2; d.routes.nodes.some((n) => n.id === id); i++) id = `https-${i}`;
     putFirst(d, { id, kind: "https", x: 0, y: 0 });
@@ -1160,6 +1179,9 @@ export function focusPath(sites: ApiDomain[], focus: string | null | undefined):
       const id = focus.slice(`in:${s.id}:`.length);
       back(id);
       fwd(id);
+      // A step the site's cable does not lead to lights only its own cables: not the site, nor
+      // the visitors' cable into it.
+      if (!fedBySite(s).has(id)) canvas.delete(`site:${s.id}`);
     } else if (focus === `x:${s.id}:${FRONT_CABLE}`) {
       // From the site card into where its cable goes, and on from there.
       const head = s.routes.entry ?? frontOf(s)[0];
@@ -1180,7 +1202,7 @@ export function focusPath(sites: ApiDomain[], focus: string | null | undefined):
       for (const n of s.routes.nodes) if (isEnd(n.kind) && `t:${targetKeyOf(s, n)}` === focus) back(n.id);
     }
   }
-  if (edges.size) canvas.add("visitors");
+  if ([...canvas].some((c) => c.startsWith("site:"))) canvas.add("visitors");
   return { edges, canvas };
 }
 

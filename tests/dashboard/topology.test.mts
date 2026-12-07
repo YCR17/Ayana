@@ -330,6 +330,9 @@ test("HTTPS is a step: first in line, one per site, and without it the site is p
   const without = removeStep(moved, "https");
   assert.ok(!httpsOn(guardsAsSteps(without)), "the step is not put back");
   assert.ok(!without.routes.nodes.some((n: N) => n.kind === "https"));
+  // Like any first step, removing it took the site's cable with it; draw that cable again.
+  assert.ok(without.routes.unplugged);
+  delete without.routes.unplugged;
   // Added again it goes first; a second one is refused.
   const again = addStep(without, "https") as any;
   assert.equal(frontOf(again.site)[0], again.nodeId);
@@ -338,6 +341,24 @@ test("HTTPS is a step: first in line, one per site, and without it the site is p
   // Switched off counts as not there.
   assert.deepEqual(offWays(again.site, findStep(again.site, again.nodeId)!.node), ["pass"]);
   assert.ok(!httpsOn(setStepState(again.site, again.nodeId, "pass")));
+  // A tunnel site has no certificate here, so it gets no step.
+  const tunnel = guardsAsSteps({ ...s, access: "tunnel", cert: { mode: "none" }, pipeline: { tls } });
+  assert.ok(!tunnel.routes.nodes.some((n: N) => n.kind === "https"));
+});
+
+test("a step the site's cable does not reach gives no HTTPS and lights no cable into the site", () => {
+  // The site's cable goes to "clean"; the HTTPS step only has a hidden cable on to the router.
+  const s = site([{ id: "https", kind: "https" }, { id: "clean", kind: "clean" }, up("a", "svc-a")], [
+    { id: "e1", from: "https", to: "router" },
+    { id: "e2", from: "clean", to: "a" },
+  ]);
+  s.routes.entry = "clean";
+  s.pipeline = { tls: { as_step: true } };
+  assert.ok(!httpsOn(s));
+  const lit = focusPath([s], "in:s:https")!;
+  assert.ok(!lit.canvas.has("site:s") && !lit.canvas.has("visitors"), "nothing leads to it, so the site stays unlit");
+  const on = focusPath([s], "in:s:clean")!;
+  assert.ok(on.canvas.has("in:s:clean"));
 });
 
 test("cutting the cable from the site to its first step in front cuts that cable only", () => {

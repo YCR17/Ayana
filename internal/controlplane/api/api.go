@@ -89,15 +89,21 @@ func (s *Server) MoveChecksIntoSteps(ctx context.Context) error {
 	}
 	for _, d := range ds {
 		p := d.Pipeline
-		if p.TLS.AsStep && !p.RateLimit.Enabled && !p.GeoIP.Enabled && !p.WAF.Enabled && !p.Auth.Enabled && !p.Cache.Enabled && !p.Sanitizer.Enabled {
+		move := !p.TLS.AsStep || p.RateLimit.Enabled || p.GeoIP.Enabled || p.WAF.Enabled || p.Auth.Enabled || p.Cache.Enabled || p.Sanitizer.Enabled
+		d = withSteps(d)
+		drop := d.DropAutoHTTPS()
+		if !move && !drop {
 			continue
 		}
-		d = withSteps(d)
-		if _, err := s.Store.ApplyDomain(ctx, d, "ayana", "HTTPS and site checks are steps now: moved in front of the routes"); err != nil {
+		summary := "HTTPS and site checks are steps now: moved in front of the routes"
+		if drop {
+			summary = "Took off the HTTPS step from a site that has no certificate here"
+		}
+		if _, err := s.Store.ApplyDomain(ctx, d, "ayana", summary); err != nil {
 			return err
 		}
 		if s.Log != nil {
-			s.Log.Info("site checks and https moved into steps", "domain", d.Host)
+			s.Log.Info("site steps updated", "domain", d.Host, "change", summary)
 		}
 	}
 	return nil
@@ -516,6 +522,10 @@ func (s *Server) createDomain(w http.ResponseWriter, r *http.Request) {
 	if _, err := s.Store.GetDomain(r.Context(), d.ID); err == nil {
 		reply(w, http.StatusConflict, apiError{Error: d.Host + " is already on this edge"})
 		return
+	}
+	// A new site is just the site: no certificate, and so no HTTPS step, unless one was asked for.
+	if d.Cert.Mode == "" {
+		d.Cert.Mode = "none"
 	}
 	s.save(w, r, d, "Added "+d.Host, http.StatusCreated)
 }

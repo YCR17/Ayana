@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	_ "time/tzdata" // schedule matches name time zones; the edge may run where none are installed
@@ -674,22 +675,34 @@ func (d *Domain) AsSteps() {
 	d.HTTPSAsStep()
 }
 
-// HTTPS reports whether the site has HTTPS: an HTTPS step that is switched on and cabled in.
-// A document from before HTTPS was a step (not moved yet) has it, as it did then.
+// HTTPS reports whether the site has HTTPS: an HTTPS step, switched on, that the site's cable
+// leads to. One lying on the map with no cable into it does nothing. A document from before
+// HTTPS was a step (not moved yet) has it, as it did then.
 func (d Domain) HTTPS() bool {
 	if !d.Pipeline.TLS.AsStep {
 		return true
 	}
-	for _, n := range d.Routes.Nodes {
-		if n.Kind != NodeHTTPS || n.State != StateOn {
-			continue
-		}
-		if d.Routes.Entry == n.ID {
-			return true
+	// Where the site's cable goes: its first step in front, or wherever that cable was moved.
+	head := d.Routes.Entry
+	if front := d.Routes.Front(); head == "" && len(front) > 0 {
+		head = front[0]
+	}
+	if head == "" || d.Routes.Unplugged {
+		return false
+	}
+	seen := map[string]bool{head: true}
+	for todo := []string{head}; len(todo) > 0; {
+		at := todo[0]
+		todo = todo[1:]
+		for _, n := range d.Routes.Nodes {
+			if n.ID == at && n.Kind == NodeHTTPS && n.State == StateOn {
+				return true
+			}
 		}
 		for _, e := range d.Routes.Edges {
-			if e.From == n.ID || e.To == n.ID {
-				return true
+			if e.From == at && !seen[e.To] {
+				seen[e.To] = true
+				todo = append(todo, e.To)
 			}
 		}
 	}
@@ -704,17 +717,19 @@ func (d Domain) CertMode() string {
 	return d.Cert.Mode
 }
 
-// HTTPSAsStep puts an HTTPS step first in front of the routes of a site that had HTTPS before
-// it was a step: one with a certificate, or behind a tunnel that was redirected to HTTPS or
-// sent HSTS. Running it again changes nothing, so a step taken off later stays off.
+// The id of the HTTPS step Ayana puts on by itself; one added on the map has a longer one.
+const autoHTTPSID = "https"
+
+// HTTPSAsStep puts an HTTPS step first on the site's cable when the site has a certificate
+// here. Any other site gets none. Running it again changes nothing, so a step taken off later
+// stays off.
 func (d *Domain) HTTPSAsStep() {
 	t := &d.Pipeline.TLS
 	if t.AsStep {
 		return
 	}
 	t.AsStep = true
-	cert := d.Cert.Mode != "" && d.Cert.Mode != "none"
-	if !cert && !(d.Access == "tunnel" && (t.ForceHTTPS || t.HSTS)) {
+	if d.Cert.Mode == "" || d.Cert.Mode == "none" {
 		return
 	}
 	for _, n := range d.Routes.Nodes {
@@ -722,7 +737,71 @@ func (d *Domain) HTTPSAsStep() {
 			return
 		}
 	}
-	d.putInFront([]Node{{ID: "https", Kind: NodeHTTPS}})
+	step := Node{ID: autoHTTPSID, Kind: NodeHTTPS}
+	at := d.Routes.Entry
+	if at == "" {
+		d.putInFront([]Node{step})
+		return
+	}
+	// The site's cable was moved to another step: HTTPS goes on that cable, before it.
+	inFront := slices.Contains(d.Routes.Front(), at)
+	edges := slices.Clone(d.Routes.Edges)
+	for i := range edges {
+		if inFront && edges[i].To == at {
+			edges[i].To = step.ID
+		}
+	}
+	d.Routes.Edges = append(edges, Edge{ID: "https-e-" + step.ID, From: step.ID, To: at})
+	d.Routes.Nodes = append(d.Routes.Nodes, step)
+	d.Routes.Entry = step.ID
+	if front := d.Routes.Front(); len(front) > 0 && front[0] == step.ID {
+		d.Routes.Entry = ""
+	}
+}
+
+// DropAutoHTTPS takes off the HTTPS step Ayana put by itself on a site with no certificate
+// (earlier, any site behind a tunnel got one). It reports whether there was one.
+func (d *Domain) DropAutoHTTPS() bool {
+	if d.Cert.Mode != "" && d.Cert.Mode != "none" {
+		return false
+	}
+	if !slices.ContainsFunc(d.Routes.Nodes, func(n Node) bool { return n.ID == autoHTTPSID && n.Kind == NodeHTTPS }) {
+		return false
+	}
+	next, router := "", ""
+	for _, e := range d.Routes.Edges {
+		if e.From == autoHTTPSID {
+			next = e.To
+		}
+	}
+	for _, n := range d.Routes.Nodes {
+		if n.Kind == NodeRouter {
+			router = n.ID
+		}
+	}
+	nodes := []Node{}
+	for _, n := range d.Routes.Nodes {
+		if n.ID != autoHTTPSID {
+			nodes = append(nodes, n)
+		}
+	}
+	edges := []Edge{}
+	for _, e := range d.Routes.Edges {
+		if e.To == autoHTTPSID {
+			e.To = next
+		}
+		if e.From != autoHTTPSID && e.To != "" {
+			edges = append(edges, e)
+		}
+	}
+	d.Routes.Nodes, d.Routes.Edges = nodes, edges
+	if d.Routes.Entry == autoHTTPSID {
+		d.Routes.Entry = next
+		if next == router {
+			d.Routes.Entry = ""
+		}
+	}
+	return true
 }
 
 // GuardsAsSteps moves the checks that used to run in front of every route (clean errors, rate

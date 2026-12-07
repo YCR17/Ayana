@@ -49,7 +49,7 @@ import { api, apiEnabled } from "@/lib/api";
 import { cn } from "@/lib/format";
 import { Choice, ToggleRow } from "@/components/ui/form-bits";
 import { HttpsSettings } from "@/components/topology/https-settings";
-import { FRONT_CABLE, findStep, frontOf, httpsOn, matchLabel as matchLabelOf, offWays, passCable, ruleName, twoWay, pathsReaching, previewBodyRules, rewriteMiss, rewritePath, stepChoices, stepFamily, stepLabel, type StepChoice, type StepFamily } from "./model";
+import { FRONT_CABLE, fedBySite, findStep, frontOf, httpsOn, matchLabel as matchLabelOf, offWays, passCable, ruleName, twoWay, pathsReaching, previewBodyRules, rewriteMiss, rewritePath, stepChoices, stepFamily, stepLabel, type StepChoice, type StepFamily } from "./model";
 
 type StepItem = { choice: StepChoice; icon: LucideIcon; word: string; hint: string };
 
@@ -330,7 +330,7 @@ export function StepPanel({
   const outs = site.routes.edges.filter((e) => e.from === node.id);
   const ins = site.routes.edges.filter((e) => e.to === node.id);
   const mid = site.id !== "loose" && twoWay(site, node);
-  const front = site.id !== "loose" && frontOf(site).includes(node.id);
+  const front = site.id !== "loose" && frontOf(site).includes(node.id) && fedBySite(site).has(node.id);
   const where = site.id !== "loose" ? findStep(site, node.id) : undefined;
   const holder = where?.parent;
   // How this step can be off: a check in a rule only on/off; otherwise as the edge does it.

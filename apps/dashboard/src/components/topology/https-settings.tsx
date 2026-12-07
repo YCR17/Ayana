@@ -50,7 +50,7 @@ function Certificate({ siteId, tunnel, off, readOnly }: { siteId: string; tunnel
   const note = !apiEnabled
     ? "Connect the dashboard to an edge to see the real certificate."
     : off
-      ? "The step is off, so this site is plain HTTP."
+      ? "The step is off or not connected, so this site is plain HTTP."
       : c?.status === "off"
       ? c.error
       : c?.not_after

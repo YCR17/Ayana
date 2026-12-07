@@ -63,6 +63,7 @@ import {
   updateRule,
   connect,
   draftNode,
+  fedBySite,
   frontOf,
   isSiteWide,
   newDraft,
@@ -2575,10 +2576,13 @@ function SitePanel({
   const err = (site.stats?.error_pct ?? 0) >= 2;
   const linked = new Set(links.map((l) => l.target));
   const free = [...targets.values()].filter((t) => (t.kind === "service" || t.kind === "address" || t.kind === "tunnel") && !linked.has(t.key));
+  // The steps in front that the site's cable really leads through.
+  const fed = fedBySite(site);
+  const passed = frontOf(site).filter((id) => fed.has(id));
   return (
     <div className="flex flex-col gap-5">
       <div className="pr-8">
-        <p className="label">Site · {{ tunnel: "through a tunnel", direct: "from the internet", local: "on this network" }[site.access ?? "direct"]}</p>
+        <p className="label">Site ·{{ tunnel: "through a tunnel", direct: "from the internet", local: "on this network" }[site.access ?? "direct"]}</p>
         <h2 className="display mt-1 text-[20px] break-all">{site.host}</h2>
       </div>
       <div className="grid grid-cols-3 gap-2">
@@ -2595,13 +2599,13 @@ function SitePanel({
       <div>
         <p className="mb-2 text-[14px] font-medium">Every request passes</p>
         <ul className="-mx-2 flex flex-col">
-          {frontOf(site).map((id) => {
+          {passed.map((id) => {
             const n = site.routes.nodes.find((x) => x.id === id);
             if (!n) return null;
             return <Row key={id} label={stepLabel(n)} sub={n.state === "pass" ? "off · lets traffic through" : n.state === "block" ? "off · stops traffic" : "on"} onClick={() => onOpenStep(id)} />;
           })}
         </ul>
-        {!frontOf(site).length && <p className="mt-1 text-[12.5px] text-muted">Add HTTPS, a rate limit, a firewall… and it stands in front of every route.</p>}
+        {!passed.length && <p className="mt-1 text-[12.5px] text-muted">Add HTTPS, a rate limit, a firewall… and it stands in front of every route.</p>}
       </div>
       <div>
         <p className="mb-2 text-[14px] font-medium">Sends traffic to</p>

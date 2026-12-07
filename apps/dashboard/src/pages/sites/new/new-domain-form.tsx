@@ -120,13 +120,14 @@ export function NewSiteForm({ onAdded }: { onAdded?: () => void } = {}) {
     host: "",
     access: "tunnel",
     aliases: [],
-    cert: "auto",
+    // A new site is just the site: nothing is added unless it is picked.
+    cert: "none",
     target: "later",
     containers: [],
     placeholder: "soon",
-    firewall: "watch",
+    firewall: "off",
     login: "none",
-    hideErrors: true,
+    hideErrors: false,
   });
   const [rateOn, setRateOn] = useState(false);
   const [hostErr, setHostErr] = useState<string | null>(null);
@@ -388,7 +389,7 @@ export function NewSiteForm({ onAdded }: { onAdded?: () => void } = {}) {
                 <ul className="grid gap-2 text-[13px] sm:grid-cols-3">
                   {[
                     ["Real visitor IP", "From CF-Connecting-IP"],
-                    ["HTTPS kept", "Visitors on http are sent to https"],
+                    ["HTTPS", "The tunnel does it"],
                     ["Your address kept", "Leave httpHostHeader unset"],
                   ].map(([k, v]) => (
                     <li key={k} className="rounded-lg bg-bg px-3 py-2.5">
@@ -431,7 +432,7 @@ export function NewSiteForm({ onAdded }: { onAdded?: () => void } = {}) {
           </Section>
 
           {direct && (
-            <Section n={++n} icon={Lock} title="Certificate" hint="HTTPS for visitors. Ayana renews it before it runs out.">
+            <Section n={++n} icon={Lock} title="Certificate" hint="Optional. Picking one adds the HTTPS step; Ayana renews the certificate before it runs out.">
               <Choice<CertKind>
                 value={cert}
                 onChange={(v) => {
@@ -439,11 +440,11 @@ export function NewSiteForm({ onAdded }: { onAdded?: () => void } = {}) {
                   setCertErr(null);
                 }}
                 options={[
+                  { value: "none" as CertKind, label: "No HTTPS", hint: "Add it later" },
                   ...(kind === "wildcard" ? [] : [{ value: "auto" as CertKind, label: "Automatic", hint: publicName || !kind ? "Let’s Encrypt" : "Ayana’s own CA" }]),
                   ...(kind === "wildcard" || !publicName ? [] : [{ value: "internal" as CertKind, label: "Ayana’s CA", hint: "For testing" }]),
                   ...(publicName ? [{ value: "wildcard" as CertKind, label: "Wildcard", hint: "Cloudflare DNS" }] : []),
                   { value: "upload", label: "My own", hint: "Paste PEM files" },
-                  { value: "none", label: "Later", hint: "HTTP only for now" },
                 ]}
               />
               {cert === "auto" && kind && !publicName && (
@@ -658,7 +659,7 @@ export function NewSiteForm({ onAdded }: { onAdded?: () => void } = {}) {
             {targetErr && <p className="text-[13px] text-err">{targetErr}</p>}
           </Section>
 
-          <Section n={++n} icon={Shield} title="Protection" hint="Safe defaults. Fine-tune each check later on the site page.">
+          <Section n={++n} icon={Shield} title="Protection" hint="Optional. Nothing is added unless you pick it; each choice becomes a step on the map.">
             <Choice
               label="Firewall"
               value={d.firewall}
@@ -700,7 +701,7 @@ export function NewSiteForm({ onAdded }: { onAdded?: () => void } = {}) {
               ["Also answers", d.aliases.join(", ") || "Nothing else"],
               ["Reached", { tunnel: "Through a tunnel", direct: "From the internet", local: "On this network" }[access]],
               ...(direct
-                ? [["Certificate", { auto: publicName || !kind ? "Let’s Encrypt" : "Ayana’s own CA", internal: "Ayana’s own CA", wildcard: "Wildcard via Cloudflare", upload: "Your own", none: "None yet" }[cert]]]
+                ? [["Certificate", { auto: publicName || !kind ? "Let’s Encrypt" : "Ayana’s own CA", internal: "Ayana’s own CA", wildcard: "Wildcard via Cloudflare", upload: "Your own", none: "No HTTPS" }[cert]]]
                 : []),
               ["Traffic", targetSummary],
               ["Firewall", { off: "Off", watch: "Watching", block: "Blocking" }[d.firewall]],
