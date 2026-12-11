@@ -63,14 +63,14 @@ func diffState(cur, next config.EdgeState) []Change {
 		c, ok := curSites[d.ID]
 		switch {
 		case !ok:
-			out = append(out, Change{"site", d.ID, d.Host, "added"})
+			out = append(out, Change{"site", d.ID, d.Label(), "added"})
 		case !sameConfig(c, d):
-			out = append(out, Change{"site", d.ID, d.Host, "changed"})
+			out = append(out, Change{"site", d.ID, d.Label(), "changed"})
 		}
 	}
 	for _, d := range cur.Sites {
 		if !nextSites[d.ID] {
-			out = append(out, Change{"site", d.ID, d.Host, "removed"})
+			out = append(out, Change{"site", d.ID, d.Label(), "removed"})
 		}
 	}
 	curSvc := map[string]config.Service{}

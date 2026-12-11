@@ -38,7 +38,7 @@ export function SitesView() {
   const { domains } = useUiDomains();
 
   const list = useMemo(() => {
-    const found = domains.filter((d) => d.host.includes(q.trim().toLowerCase()));
+    const found = domains.filter((d) => d.host.toLowerCase().includes(q.trim().toLowerCase()));
     return [...found].sort((a, b) =>
       sort === "busiest" ? b.stats.rps - a.stats.rps : sort === "errors" ? b.stats.error_pct - a.stats.error_pct : a.host.localeCompare(b.host),
     );

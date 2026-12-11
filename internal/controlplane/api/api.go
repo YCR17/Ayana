@@ -354,6 +354,9 @@ func randomID(prefix string, n int) string {
 var slugRe = regexp.MustCompile(`[^a-z0-9]+`)
 
 func slug(host string) string {
+	if host == config.AnyHost {
+		return "other-sites" // "*" alone would leave no id at all
+	}
 	return strings.Trim(slugRe.ReplaceAllString(strings.ToLower(host), "-"), "-")
 }
 
@@ -505,7 +508,7 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, d config.Domain, s
 		s.fail(w, err)
 		return
 	}
-	s.record(r, saved.Host+": "+summary)
+	s.record(r, saved.Label()+": "+summary)
 	s.Log.Info("applied", "domain", saved.Host, "version", saved.Version, "summary", summary)
 	reply(w, status, public(saved))
 }
@@ -520,14 +523,14 @@ func (s *Server) createDomain(w http.ResponseWriter, r *http.Request) {
 		d.ID = slug(d.Host)
 	}
 	if _, err := s.Store.GetDomain(r.Context(), d.ID); err == nil {
-		reply(w, http.StatusConflict, apiError{Error: d.Host + " is already on this edge"})
+		reply(w, http.StatusConflict, apiError{Error: d.Label() + " is already on this edge"})
 		return
 	}
 	// A new site is just the site: no certificate, and so no HTTPS step, unless one was asked for.
 	if d.Cert.Mode == "" {
 		d.Cert.Mode = "none"
 	}
-	s.save(w, r, d, "Added "+d.Host, http.StatusCreated)
+	s.save(w, r, d, "Added "+d.Label(), http.StatusCreated)
 }
 
 type applyBody struct {
@@ -767,7 +770,7 @@ func (s *Server) deleteDomain(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	s.record(r, "Removed site "+d.Host)
+	s.record(r, "Removed site "+d.Label())
 	w.WriteHeader(http.StatusNoContent)
 }
 

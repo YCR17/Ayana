@@ -218,6 +218,9 @@ func (in *Ingress) document(sites []config.Domain) ([]byte, string, error) {
 	var strict []string // names that ask for TLS 1.3 only
 	local := []string{}
 	for _, d := range sites {
+		if d.CatchAll() {
+			continue // no name to get a certificate for
+		}
 		ns := names(d)
 		mode := d.CertMode()
 		if d.Pipeline.TLS.MinVersion == "1.3" && mode != "none" {
@@ -341,6 +344,9 @@ type Status struct {
 func (in *Ingress) Certificates(sites []config.Domain) []Status {
 	out := make([]Status, 0, len(sites))
 	for _, d := range sites {
+		if d.CatchAll() {
+			continue
+		}
 		s := Status{SiteID: d.ID, Host: d.Host, Mode: d.CertMode(), Names: names(d)}
 		switch {
 		case s.Mode == "none":

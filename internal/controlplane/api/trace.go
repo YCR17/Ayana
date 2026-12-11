@@ -48,6 +48,9 @@ func (s *Server) trace(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(host, "*.") {
 		host = "test" + host[1:] // a wildcard site answers any name under it
 	}
+	if d.CatchAll() {
+		host = "unlisted.invalid" // a name no site can have: .invalid is reserved
+	}
 
 	// A site with a certificate is visited over HTTPS: the test arrives that way too, or the
 	// edge would only answer with its redirect to HTTPS.

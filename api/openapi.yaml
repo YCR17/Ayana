@@ -8,6 +8,9 @@ info:
     Set AYANA_TOKEN to require "Authorization: Bearer <token>" (WebSocket: ?token=).
     The dashboard calls a domain a "site": its host may be a domain, *.wildcard, an IP or
     host:port, and "access" says how traffic reaches Ayana (tunnel | direct | local).
+    One site may have host "*" (the dashboard's "Other sites"): it takes the requests whose
+    host no other site answers on. It has no certificate, aliases or HTTPS step, and answers
+    421 unknown_host while its routes give a request no way on.
     Password and API-key hashes never leave the edge, in any response or backup. Neither do a
     site's private key (cert.key_pem) or DNS token (cert.dns_token): answers carry
     cert.has_key / cert.has_token instead, and a save without them keeps the stored ones.

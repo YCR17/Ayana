@@ -111,7 +111,20 @@ func Domain(d config.Domain, serviceIDs map[string]bool) []Problem {
 	var out []Problem
 	add := func(path, format string, a ...any) { out = append(out, Problem{path, fmt.Sprintf(format, a...)}) }
 
-	if !SiteAddress(d.Host) {
+	if d.CatchAll() {
+		// No name of its own, so nothing a certificate could be for.
+		if len(d.Aliases) > 0 {
+			add("aliases", "Other sites already takes every address that is not on the list")
+		}
+		if d.Cert.Mode != "" && d.Cert.Mode != "none" {
+			add("cert.mode", "Other sites has no certificate here: a tunnel or proxy in front does its HTTPS")
+		}
+		for i, n := range d.Routes.Nodes {
+			if n.Kind == config.NodeHTTPS {
+				add(fmt.Sprintf("routes.nodes[%d]", i), "Other sites can't have an HTTPS step: there is no name to get a certificate for")
+			}
+		}
+	} else if !SiteAddress(d.Host) {
 		add("host", "write a domain, *.wildcard, an IP or host:port, like shop.example.com or 10.0.0.5:8080")
 	}
 	for i, a := range d.Aliases {

@@ -8,7 +8,7 @@ import type { ApiNode } from "@/lib/api-types";
 import { api, apiEnabled, type ApiError } from "@/lib/api";
 import { useEdgeData } from "@/lib/edge-data";
 import { toApiPipeline } from "@/lib/adapt";
-import { addressKind, addressWord } from "@/lib/site-address";
+import { addressKind, addressWord, ANY_HOST } from "@/lib/site-address";
 import { cn, fmtMs, fmtPct, fmtRps } from "@/lib/format";
 import { StatTile } from "@/components/charts/kit";
 import { createEditorStore, EditorContext, useEditor } from "@/components/topology/store";
@@ -220,7 +220,7 @@ function Overview({ d }: { d: Domain }) {
   // An HTTPS step that is on has its own tile; any other step shows as it is, off or not.
   const steps = useMemo(() => (d.raw ? routeSteps(guardsAsSteps(d.raw)).filter((n) => !(n.kind === "https" && secure)) : []), [d.raw, secure]);
   const facts: [string, React.ReactNode][] = [
-    ["Address", kind ? addressWord[kind] : "—"],
+    ["Address", d.raw?.host === ANY_HOST ? "Every host not on the list" : kind ? addressWord[kind] : "—"],
     ["Reached", acc.word],
     ["Also answers", d.raw?.aliases?.length ? d.raw.aliases.join(", ") : "Nothing else"],
     ["Certificate", d.raw ? ({ auto: "Let’s Encrypt", wildcard: "Wildcard via DNS", upload: "Your own", none: d.raw.access === "tunnel" ? "Handled by the tunnel" : "None" }[secure || d.raw.access === "tunnel" ? d.raw.cert.mode : "none"] ?? d.raw.cert.mode) : "Let’s Encrypt"],
@@ -269,7 +269,7 @@ function Overview({ d }: { d: Domain }) {
       </section>
       {apiEnabled && !d.stats.series.some((v) => v > 0) && (
         <p className="mt-3 text-[13px] text-muted">
-          No requests in the last minute. They show up here as soon as one reaches {d.host} through the edge; if you sent some and nothing appears, check the DNS or tunnel that should lead here.
+          No requests in the last minute. They show up here as soon as one {d.raw?.host === ANY_HOST ? "for a host not on the list reaches the edge" : `reaches ${d.host} through the edge`}; if you sent some and nothing appears, check the DNS or tunnel that should lead here.
         </p>
       )}
 

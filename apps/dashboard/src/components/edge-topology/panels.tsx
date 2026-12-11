@@ -47,6 +47,7 @@ import type { ApiStepState, ApiAuth, ApiDomain, ApiEdge, ApiNode, ApiPipeline, A
 import { toUiDomain } from "@/lib/adapt";
 import { api, apiEnabled } from "@/lib/api";
 import { cn } from "@/lib/format";
+import { siteName } from "@/lib/site-address";
 import { Choice, ToggleRow } from "@/components/ui/form-bits";
 import { HttpsSettings } from "@/components/topology/https-settings";
 import { FRONT_CABLE, fedBySite, findStep, frontOf, httpsOn, matchLabel as matchLabelOf, offWays, passCable, ruleName, twoWay, pathsReaching, previewBodyRules, rewriteMiss, rewritePath, stepChoices, stepFamily, stepLabel, type StepChoice, type StepFamily } from "./model";
@@ -205,12 +206,12 @@ export function StepGrid({ onAdd, compact }: { onAdd: (choice: StepChoice) => vo
 const strip = (u?: string) => (u ?? "").replace(/^https?:\/\//, "");
 
 export function nodeName(site: ApiDomain, id: string, services: ApiService[]): string {
-  if (id === FRONT_CABLE) return site.host; // the site card, where every request comes in
+  if (id === FRONT_CABLE) return siteName(site.host); // the site card, where every request comes in
   const n = site.routes.nodes.find((x) => x.id === id);
   if (!n) return id;
   switch (n.kind) {
     case "router":
-      return site.host;
+      return siteName(site.host);
     case "upstream":
       return n.service_id ? (services.find((s) => s.id === n.service_id)?.name ?? n.service_id) : strip(n.address).split("/")[0];
     case "tunnel":
@@ -342,7 +343,7 @@ export function StepPanel({
     <div className="flex flex-col gap-6">
       <div>
         <button type="button" onClick={onBack} className="link text-[12.5px] text-muted">
-          ← {site.host}
+          ← {siteName(site.host)}
         </button>
         <p className="label mt-3">Step</p>
         <h2 className="display mt-1 text-[22px]">{stepTitle[node.kind] ?? node.kind}</h2>
@@ -1669,7 +1670,7 @@ function TunnelForm({ site, node, readOnly, onChange, f }: { site: ApiDomain; no
         <pre className="code text-[12px] whitespace-pre-wrap break-all">{cmd}</pre>
       </div>
       <p className="text-[12.5px] text-muted">
-        {match ? `Only requests with ${match.header}: ${match.value} go through the tunnel; everyone else keeps the everyday route.` : `${site.host} sends its traffic through this tunnel.`} Until the tunnel connects, those
+        {match ? `Only requests with ${match.header}: ${match.value} go through the tunnel; everyone else keeps the everyday route.` : `${siteName(site.host)} sends its traffic through this tunnel.`} Until the tunnel connects, those
         requests get 502 tunnel_not_connected.
       </p>
     </>
@@ -1729,7 +1730,7 @@ export function CablePanel({
     <div className="flex flex-col gap-6">
       <div>
         <button type="button" onClick={onBack} className="link text-[12.5px] text-muted">
-          ← {site.host}
+          ← {siteName(site.host)}
         </button>
         <p className="label mt-3">Cable</p>
         <h2 className="display mt-1 text-[20px] leading-snug break-all">
@@ -1747,7 +1748,7 @@ export function CablePanel({
       {to?.kind === "upstream" && (
         <div className="flex flex-col gap-4 border-t border-line pt-5">
           <p className="text-[14px] font-medium">
-            {name} on {site.host}
+            {name} on {siteName(site.host)}
             {svc?.breaker_open && <span className="ml-2 text-[12.5px] font-normal text-warn">cut off right now</span>}
           </p>
           <ToggleRow

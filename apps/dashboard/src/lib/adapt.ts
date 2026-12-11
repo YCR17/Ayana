@@ -3,6 +3,7 @@
 import type { ApiCertStatus, ApiDomain, ApiPipeline, ApiRecord, ApiService } from "./api-types";
 import { cacheDefaults, type Domain, type PipelineConfig, type RequestRecord, type Service, type Upstream } from "./types";
 import { analyse } from "@/components/edge-topology/model";
+import { siteName } from "./site-address";
 
 export function toUiService(s: ApiService): Service {
   return {
@@ -110,7 +111,7 @@ export function toUiDomain(d: ApiDomain, services: ApiService[], cert?: ApiCertS
 
   return {
     id: d.id,
-    host: d.host,
+    host: siteName(d.host), // for reading; `raw` keeps what the edge has
     ...tlsOf(cert),
     pipeline: fromUiPipeline(d.pipeline, d.response_sanitizer.length),
     strategy: upstreams.length > 1 ? "weighted" : "active",

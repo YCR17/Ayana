@@ -5,6 +5,7 @@ import { Link, useSearchParams } from "@/lib/nav";
 import { Background, BackgroundVariant, MiniMap, ReactFlow, ReactFlowProvider, useNodesInitialized, useReactFlow, type Connection, type Edge, type NodeChange } from "@xyflow/react";
 import {
   ArrowUpRight,
+  Asterisk,
   Check,
   ChevronDown,
   ChevronUp,
@@ -42,7 +43,8 @@ import {
 } from "lucide-react";
 import type { ApiDomain, ApiNode, ApiStepState } from "@/lib/api-types";
 import { api, apiEnabled, type ApiError } from "@/lib/api";
-import { applyChangeset, useEdgeState } from "@/lib/edge-ops";
+import { addOtherSites, applyChangeset, useEdgeState } from "@/lib/edge-ops";
+import { ANY_HOST, siteName } from "@/lib/site-address";
 import { cn, fmtMs, fmtPct, fmtRps } from "@/lib/format";
 import { MotionToggle } from "@/components/ui/motion-toggle";
 import {
@@ -91,6 +93,7 @@ import {
   unwire,
   updateStep,
   wire,
+  withoutHTTPS,
   type EdgeStatsMap,
   type Link as TopoLink,
   type StepChoice,
@@ -768,8 +771,22 @@ function Inner() {
     // Replay numbers are a view of the past, never part of what is saved.
     const real = edgeState.sites.find((s) => s.id === next.id);
     setPending((p) => ({ ...p, [next.id]: real ? { ...next, stats: real.stats } : next }));
-    setLog((l) => [...l, what]);
+    // Lines are written with the site's host in front: "*" reads as what it is called.
+    setLog((l) => [...l, next.host === ANY_HOST && what.startsWith(ANY_HOST) ? siteName(ANY_HOST) + what.slice(1) : what]);
     setProblems([]);
+  };
+
+  /** "Other sites" goes on the edge at once, like any new site, and onto the map where asked. */
+  const addRest = async (at: { x: number; y: number }) => {
+    try {
+      const id = await addOtherSites();
+      remember();
+      place(`site:${id}`, at);
+      setSelected({ kind: "site", id, at: `site:${id}` });
+      setFocus(`site:${id}`);
+    } catch (e) {
+      flash((e as ApiError).message);
+    }
   };
 
   /* Notes, groups, copy and paste, templates: all part of the layout, saved with it. */
@@ -804,13 +821,13 @@ function Inner() {
   const copyRoute = (siteId: string) => {
     const s = siteOf(siteId);
     if (!s) return;
-    setClip({ from: s.host, routes: JSON.parse(JSON.stringify(s.routes)) });
-    flash(`Copied the route of ${s.host}. Right-click another site to paste it.`);
+    setClip({ from: siteName(s.host), routes: JSON.parse(JSON.stringify(s.routes)) });
+    flash(`Copied the route of ${siteName(s.host)}. Right-click another site to paste it.`);
   };
   const pasteRoute = (siteId: string, routes: ApiDomain["routes"], from: string) => {
     const s = siteOf(siteId);
     if (!s) return;
-    stage({ ...s, routes: JSON.parse(JSON.stringify(routes)) }, `${s.host}: route from ${from}`);
+    stage({ ...s, routes: s.host === ANY_HOST ? withoutHTTPS(routes) : JSON.parse(JSON.stringify(routes)) }, `${s.host}: route from ${from}`);
   };
   const saveTemplate = (siteId: string, name: string) => {
     const s = siteOf(siteId);
@@ -2397,6 +2414,7 @@ function Inner() {
               onLeaveBlock: leaveBlock,
               onEditBlock: editBlock,
             }}
+            onAddRest={state.sites.some((s) => s.host === ANY_HOST) ? undefined : () => void addRest(menu.flow)}
             onPlace={(id) => (remember(), place(id, menu.flow))}
             onUnplace={(id) => (remember(), unplace(id), setSelected(null), setFocus(null))}
             onAddStep={(kind) => step(kind, menu.flow)}
@@ -2579,11 +2597,13 @@ function SitePanel({
   // The steps in front that the site's cable really leads through.
   const fed = fedBySite(site);
   const passed = frontOf(site).filter((id) => fed.has(id));
+  const rest = site.host === ANY_HOST;
   return (
     <div className="flex flex-col gap-5">
       <div className="pr-8">
-        <p className="label">Site ·{{ tunnel: "through a tunnel", direct: "from the internet", local: "on this network" }[site.access ?? "direct"]}</p>
-        <h2 className="display mt-1 text-[20px] break-all">{site.host}</h2>
+        <p className="label">{rest ? "Every host not on the list" : `Site ·${{ tunnel: "through a tunnel", direct: "from the internet", local: "on this network" }[site.access ?? "direct"]}`}</p>
+        <h2 className="display mt-1 text-[20px] break-all">{siteName(site.host)}</h2>
+        {rest && <p className="mt-1 text-[13px] text-muted">Requests no site answers for come here. Over HTTPS they only arrive through a tunnel or proxy that holds their certificate.</p>}
       </div>
       <div className="grid grid-cols-3 gap-2">
         <Stat label="req/s" value={fmtRps(site.stats?.rps ?? 0)} />
@@ -2605,7 +2625,7 @@ function SitePanel({
             return <Row key={id} label={stepLabel(n)} sub={n.state === "pass" ? "off · lets traffic through" : n.state === "block" ? "off · stops traffic" : "on"} onClick={() => onOpenStep(id)} />;
           })}
         </ul>
-        {!passed.length && <p className="mt-1 text-[12.5px] text-muted">Add HTTPS, a rate limit, a firewall… and it stands in front of every route.</p>}
+        {!passed.length && <p className="mt-1 text-[12.5px] text-muted">Add {rest ? "" : "HTTPS, "}a rate limit, a firewall… and it stands in front of every route.</p>}
       </div>
       <div>
         <p className="mb-2 text-[14px] font-medium">Sends traffic to</p>
@@ -2617,7 +2637,7 @@ function SitePanel({
             })}
           </ul>
         ) : (
-          <p className="text-[13px] text-muted">Nothing yet: visitors see the placeholder page.</p>
+          <p className="text-[13px] text-muted">{rest ? "Nothing yet: those hosts are refused (421 unknown_host)." : "Nothing yet: visitors see the placeholder page."}</p>
         )}
       </div>
       {!readOnly && (
@@ -2653,7 +2673,7 @@ function TargetPanel({
   onFocusSite: (id: string) => void;
   onForget?: () => void;
 }) {
-  const host = new Map(sites.map((s) => [s.id, s.host]));
+  const host = new Map(sites.map((s) => [s.id, siteName(s.host)]));
   const users = new Set(links.map((l) => l.site));
   const connectable = target.kind === "service" || target.kind === "address" || target.kind === "tunnel";
   // Where ayana link dials: the edge's plain-HTTP visitor port, as it was started.
@@ -2688,7 +2708,7 @@ function TargetPanel({
           <p className="text-[13px] text-muted">No site sends traffic here yet.</p>
         )}
       </div>
-      {!readOnly && connectable && <AddPicker label="Connect a site" options={sites.filter((s) => !users.has(s.id)).map((s) => ({ id: s.id, label: s.host }))} onPick={onLink} />}
+      {!readOnly && connectable && <AddPicker label="Connect a site" options={sites.filter((s) => !users.has(s.id)).map((s) => ({ id: s.id, label: siteName(s.host) }))} onPick={onLink} />}
       {target.kind === "tunnel" && target.tunnelId && (
         <div className="flex flex-col gap-2 text-[13px] text-muted">
           <p>{target.health === "healthy" ? "Requests that reach this tunnel go to the app connected to it." : "Connect this tunnel with the command below; until then its requests fail with 502."}</p>
@@ -2919,6 +2939,7 @@ function ContextMenu({
   tunnels,
   onTunnel,
   offMap,
+  onAddRest,
   onPlace,
   onUnplace,
   onAddStep,
@@ -2940,6 +2961,8 @@ function ContextMenu({
   onTunnel: (id: string, siteId?: string) => void;
   /** sites and destinations that exist but are not on the map */
   offMap: { sites: ApiDomain[]; targets: Target[] };
+  /** make "Other sites" here; absent once the edge has it */
+  onAddRest?: () => void;
   /** put one on the map (canvas id), where the menu was opened */
   onPlace: (canvasId: string) => void;
   /** take one off the map; it still exists on the edge */
@@ -3022,7 +3045,7 @@ function ContextMenu({
               <p className="label px-2.5 pt-1 pb-1">Add to map</p>
               <div className="max-h-[220px] overflow-y-auto">
                 {offMap.sites.map((s) => (
-                  <MenuItem key={s.id} icon={Globe} label={s.host} onClick={run(() => onPlace(`site:${s.id}`))} />
+                  <MenuItem key={s.id} icon={s.host === ANY_HOST ? Asterisk : Globe} label={siteName(s.host)} onClick={run(() => onPlace(`site:${s.id}`))} />
                 ))}
                 {offMap.targets.map((t) => (
                   <MenuItem key={t.key} icon={t.kind === "tunnel" ? Laptop : Server} label={t.kind === "tunnel" ? `Tunnel ${t.label}` : t.label} onClick={run(() => onPlace(`t:${t.key}`))} />
@@ -3032,6 +3055,7 @@ function ContextMenu({
             </>
           )}
           <MenuItem icon={Plus} label="Add a site" href="/sites/new" />
+          {onAddRest && <MenuItem icon={Asterisk} label="Add “Other sites” here" onClick={run(onAddRest)} />}
           <MenuItem icon={Server} label="Add a service" href="/services/new" />
           <div className="my-1.5 h-px bg-line" />
           <MenuItem icon={Maximize2} label="Fit to screen" onClick={run(onFit)} />
@@ -3050,7 +3074,7 @@ function ContextMenu({
           <div className="my-1.5 h-px bg-line" />
           <p className="label px-2.5 pt-1 pb-1">Route</p>
           <MenuItem icon={ClipboardCopy} label="Copy route" onClick={run(() => more.onCopyRoute(node.data.site!.id))} />
-          {more.clip && more.clip.from !== node.data.site!.host && (
+          {more.clip && more.clip.from !== siteName(node.data.site!.host) && (
             <MenuItem icon={ClipboardPaste} label={`Paste route of ${more.clip.from}`} onClick={run(() => more.onPasteRoute(node.data.site!.id))} />
           )}
           {more.templates.map((t) => (

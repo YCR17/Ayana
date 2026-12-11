@@ -29,12 +29,28 @@ func PublicName(addr string) bool {
 	return !strings.HasSuffix(h, ".localhost") && !strings.HasSuffix(h, ".local") && !strings.HasSuffix(h, ".internal") && !strings.HasSuffix(h, ".test")
 }
 
+// AnyHost is the address of the site that takes what no other site does: a request for a
+// host that is not on the list. The dashboard calls it "Other sites". There is at most one,
+// and it holds no certificate (there is no name to get one for).
+const AnyHost = "*"
+
+// CatchAll reports whether this is the site for hosts no other site answers on.
+func (d Domain) CatchAll() bool { return d.Host == AnyHost }
+
+// Label is what people read for the site: its address, or "Other sites".
+func (d Domain) Label() string {
+	if d.CatchAll() {
+		return "Other sites"
+	}
+	return d.Host
+}
+
 // Domain is everything Ayana knows about one host: its checks (pipeline), where its
 // traffic goes (routes), and how its error responses are cleaned (sanitizer).
 // JSON names match apps/dashboard/src/lib/types.ts.
 //
 // In the dashboard a Domain is called a Site: its Host is any address visitors reach it by,
-// a domain, a wildcard (*.example.com), an IP or host:port.
+// a domain, a wildcard (*.example.com), an IP or host:port; or "*" (AnyHost).
 type Domain struct {
 	ID          string          `json:"id"`
 	Host        string          `json:"host"`
@@ -616,7 +632,7 @@ func (d *Domain) Defaults() {
 		// picks the issuer per name: a public CA for public names, Ayana's own CA for IPs
 		// and LAN names. A wildcard needs the DNS challenge.
 		switch {
-		case d.Access != "direct":
+		case d.Access != "direct" || d.CatchAll():
 			d.Cert.Mode = "none"
 		case strings.HasPrefix(d.Host, "*."):
 			d.Cert.Mode = "wildcard"
@@ -664,7 +680,7 @@ func (d *Domain) Defaults() {
 	}
 	d.AsSteps()
 	// An HTTPS step on a site visitors reach directly asks for a certificate.
-	if d.Cert.Mode == "none" && d.Access != "tunnel" && !strings.HasPrefix(d.Host, "*.") && d.HTTPS() {
+	if d.Cert.Mode == "none" && d.Access != "tunnel" && !d.CatchAll() && !strings.HasPrefix(d.Host, "*.") && d.HTTPS() {
 		d.Cert.Mode = "auto"
 	}
 }

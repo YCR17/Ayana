@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
 import type { Edge, Node } from "@xyflow/react";
 import type { ApiAuth, ApiDomain, ApiEdge, ApiEdgeState, ApiNode, ApiRule, ApiService, ApiStepState } from "@/lib/api-types";
+// By path, with its extension: the tests load this file with node alone, which knows no "@/".
+import { ANY_HOST, siteName } from "../../lib/site-address.ts";
 
 /*
   The edge-wide topology: every site on the left, every place traffic ends on the right
@@ -124,7 +126,7 @@ export function analyse(state: ApiEdgeState, tunnels?: TunnelInfo): { targets: M
                 : n.kind === "mock"
                   ? `Fixed ${n.mock_status ?? 200}`
                   : `Redirect ${n.redirect_code ?? 301}`,
-          sub: n.kind === "upstream" ? (n.address ?? "") : n.kind === "redirect" ? strip(n.redirect_url ?? "") : `on ${site.host}`,
+          sub: n.kind === "upstream" ? (n.address ?? "") : n.kind === "redirect" ? strip(n.redirect_url ?? "") : `on ${siteName(site.host)}`,
           health: n.kind === "upstream" ? "unknown" : "healthy",
           address: n.address,
           tags: [],
@@ -221,7 +223,7 @@ export function filterMap(
   const term = q.trim().toLowerCase();
   if (!term && !tag) return { visibleSites: onMap.sites, visibleTargets: onMap.targets };
   const tHit = (t: Target) => (!tag || t.tags.includes(tag)) && (!term || t.label.toLowerCase().includes(term) || t.sub.toLowerCase().includes(term));
-  const sHit = new Set(!tag && term ? state.sites.filter((s) => onMap.sites.has(s.id) && s.host.includes(term)).map((s) => s.id) : []);
+  const sHit = new Set(!tag && term ? state.sites.filter((s) => onMap.sites.has(s.id) && siteName(s.host).toLowerCase().includes(term)).map((s) => s.id) : []);
   const vt = new Set([...targets.values()].filter((t) => onMap.targets.has(t.key) && tHit(t)).map((t) => t.key));
   const vs = new Set(sHit);
   // Which sites name which destination in their routes, reached or not.
@@ -1493,7 +1495,7 @@ export function connect(site: ApiDomain, t: Target): { site: ApiDomain } | { err
     return { site: d };
   }
   if (main.kind === "splitter") {
-    if (d.routes.edges.some((e) => e.from === main.id && targetKeyOf(d, d.routes.nodes.find((n) => n.id === e.to)!) === t.key)) return { error: `${site.host} already sends traffic to ${t.label}.` };
+    if (d.routes.edges.some((e) => e.from === main.id && targetKeyOf(d, d.routes.nodes.find((n) => n.id === e.to)!) === t.key)) return { error: `${siteName(site.host)} already sends traffic to ${t.label}.` };
     node.x = main.x + 240;
     node.y = Math.max(...d.routes.nodes.filter((n) => d.routes.edges.some((e) => e.from === main.id && e.to === n.id)).map((n) => n.y)) + 110;
     d.routes.nodes.push(node);
@@ -1502,7 +1504,7 @@ export function connect(site: ApiDomain, t: Target): { site: ApiDomain } | { err
     return { site: d };
   }
   if (main.kind === "upstream" || main.kind === "tunnel" || main.kind === "mock" || main.kind === "redirect") {
-    if (targetKeyOf(d, main) === t.key) return { error: `${site.host} already sends all its traffic to ${t.label}.` };
+    if (targetKeyOf(d, main) === t.key) return { error: `${siteName(site.host)} already sends all its traffic to ${t.label}.` };
     // Put a split where the single target was: old 50%, new 50%.
     const split: ApiNode = { id: uid("split"), kind: "splitter", x: main.x, y: main.y };
     main.x += 240;
@@ -1514,7 +1516,7 @@ export function connect(site: ApiDomain, t: Target): { site: ApiDomain } | { err
     d.routes.edges.push({ id: uid("e"), from: split.id, to: main.id, weight: 50 }, { id: uid("e"), from: split.id, to: node.id, weight: 50 });
     return { site: d };
   }
-  return { error: `${site.host} has a custom route here. Open its routes to connect ${t.label}.` };
+  return { error: `${siteName(site.host)} has a custom route here. Open its routes to connect ${t.label}.` };
 }
 
 /**
@@ -2076,6 +2078,7 @@ export function addStep(site: ApiDomain, choice: StepChoice): { site: ApiDomain;
 
   // HTTPS: one per site, first in line (it happens before anything is read).
   if (kind === "https") {
+    if (site.host === ANY_HOST) return { error: "Other sites can't have HTTPS: there is no name to get a certificate for." };
     if (d.routes.nodes.some((n) => n.kind === "https")) return { error: `${site.host} already has an HTTPS step.` };
     if (d.pipeline?.tls) d.pipeline.tls.as_step = true;
     putFirst(d, node);
@@ -2093,7 +2096,7 @@ export function addStep(site: ApiDomain, choice: StepChoice): { site: ApiDomain;
   }
 
   if (inFront.includes(kind)) {
-    if (main?.n.kind === kind && manyOut(kind)) return { error: `${site.host} already has ${stepWord[kind]} up front. Drag a cable from it to add a branch.` };
+    if (main?.n.kind === kind && manyOut(kind)) return { error: `${siteName(site.host)} already has ${stepWord[kind]} up front. Drag a cable from it to add a branch.` };
     d.routes.nodes.push(node);
     if (main) {
       main.e.to = node.id;
@@ -2343,6 +2346,25 @@ export function setStepState(site: ApiDomain, nodeId: string, state: ApiStepStat
 
 /** Ends can only be switched off by blocking: there is nothing after them to pass requests on to. */
 export const canPass = (k: ApiNode["kind"]) => !isEnd(k) && k !== "router";
+
+/**
+ * A route copied from another site, as Other sites can run it: without its HTTPS step, and with
+ * the cable that went through the step joined up, so the rest works as it did.
+ */
+export function withoutHTTPS(routes: ApiDomain["routes"]): ApiDomain["routes"] {
+  const r = JSON.parse(JSON.stringify(routes)) as ApiDomain["routes"];
+  const router = r.nodes.find((n) => n.kind === "router")?.id;
+  for (const h of r.nodes.filter((n) => n.kind === "https")) {
+    const next = r.edges.find((e) => e.from === h.id)?.to;
+    r.edges = r.edges.filter((e) => e.from !== h.id && (next || e.to !== h.id)).map((e) => (e.to === h.id ? { ...e, to: next! } : e));
+    if (r.entry === h.id) {
+      if (next && next !== router) r.entry = next;
+      else delete r.entry;
+    }
+    r.nodes = r.nodes.filter((n) => n.id !== h.id);
+  }
+  return r;
+}
 
 /**
  * Take one step out, and only that step, with the cables that came into it and went out of it.

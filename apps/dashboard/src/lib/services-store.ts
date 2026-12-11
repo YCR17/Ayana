@@ -7,6 +7,7 @@ import type { ApiService } from "./api-types";
 import { api, apiEnabled } from "./api";
 import { toUiService } from "./adapt";
 import { useEdgeData } from "./edge-data";
+import { siteName } from "./site-address";
 import { domains, services as seed } from "./mock";
 
 type Draft = Omit<Service, "id" | "health" | "p95_ms" | "rps" | "series">;
@@ -67,7 +68,7 @@ export function usedBy(s: { id: string; name: string }): { id: string; host: str
   if (apiEnabled) {
     const api = useEdgeData.getState();
     const ids = api.services.find((x) => x.id === s.id)?.used_by ?? [];
-    return api.domains.filter((d) => ids.includes(d.id)).map((d) => ({ id: d.id, host: d.host }));
+    return api.domains.filter((d) => ids.includes(d.id)).map((d) => ({ id: d.id, host: siteName(d.host) }));
   }
   return domains.filter((d) => d.upstreams.some((u) => u.id === s.name) || (s.name === "abc-shadow" && d.shadow_mirrors.length > 0));
 }

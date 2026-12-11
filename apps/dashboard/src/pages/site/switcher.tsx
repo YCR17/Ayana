@@ -27,7 +27,7 @@ export function DomainSwitcher({ id, host }: { id: string; host: string }) {
   }, [open]);
 
   const { domains } = useUiDomains();
-  const found = domains.filter((d) => d.host.includes(q.trim().toLowerCase())).slice(0, 8);
+  const found = domains.filter((d) => d.host.toLowerCase().includes(q.trim().toLowerCase())).slice(0, 8);
 
   return (
     <div ref={ref} className="relative min-w-0">

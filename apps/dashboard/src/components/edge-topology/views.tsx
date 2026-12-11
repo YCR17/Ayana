@@ -7,6 +7,7 @@ import { BaseEdge, EdgeLabelRenderer, getBezierPath, Handle, NodeResizer, Positi
 import {
   ArrowLeftRight,
   ArrowRight,
+  Asterisk,
   Ban,
   Blocks,
   Braces,
@@ -49,6 +50,7 @@ import {
 } from "lucide-react";
 import type { ApiNode, ApiRule, ApiStepState } from "@/lib/api-types";
 import { cn, fmtMs, fmtPct, fmtRps } from "@/lib/format";
+import { ANY_HOST, siteName } from "@/lib/site-address";
 import { forwards, httpsOn, ruleName, SITE_W, stepChoices, stepFamily, stepLabel, type Part, type StepChoice, type TopoEdge, type TopoNode, type WayHandle } from "./model";
 import { familyTone, matchIcon, stepIcon } from "./panels";
 
@@ -232,7 +234,9 @@ const cardHot = "border-ink shadow-[0_2px_4px_rgba(17,17,17,0.06),0_16px_34px_-8
 
 export const SiteNode = memo(function SiteNode({ data }: NodeProps<TopoNode>) {
   const s = data.site!;
-  const acc = accessMeta[s.access ?? "direct"] ?? accessMeta.direct;
+  // "Other sites" has no address and no one way in: it says what it takes instead.
+  const rest = s.host === ANY_HOST;
+  const acc = rest ? { icon: Asterisk, word: "Hosts not on the list" } : (accessMeta[s.access ?? "direct"] ?? accessMeta.direct);
   const err = (s.stats?.error_pct ?? 0) >= 2;
   const stopped = ["rate_limit", "geo_ip", "waf", "auth", "loop", "off"].reduce((a, k) => a + (s.stats?.checks?.[k] ?? 0), 0);
   return (
@@ -252,7 +256,7 @@ export const SiteNode = memo(function SiteNode({ data }: NodeProps<TopoNode>) {
           <acc.icon size={15} strokeWidth={1.7} />
         </span>
         <span className="min-w-0 flex-1">
-          <span className={cn("block truncate text-[14px] leading-tight font-semibold", err && "text-err")}>{s.host}</span>
+          <span className={cn("block truncate text-[14px] leading-tight font-semibold", err && "text-err")}>{siteName(s.host)}</span>
           <span className="flex items-center gap-1 truncate text-[11.5px] text-muted">
             {acc.word}
             {httpsOn(s) && (

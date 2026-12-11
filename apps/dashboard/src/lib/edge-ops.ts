@@ -16,6 +16,7 @@ import { domains as mockDomains, services as mockServices } from "./mock";
 import { toApiPipeline } from "./adapt";
 import { buildGraph, toRoutes } from "@/components/topology/graph";
 import { guardsAsSteps } from "@/components/edge-topology/model";
+import { ANY_HOST, siteName } from "./site-address";
 
 export const BACKUP_FORMAT = "ayana-backup/1";
 
@@ -125,10 +126,10 @@ export function diffState(cur: ApiEdgeState, next: ApiEdgeState): ApiChange[] {
   const ns = new Set(next.sites.map((d) => d.id));
   for (const d of next.sites) {
     const c = cs.get(d.id);
-    if (!c) out.push({ kind: "site", id: d.id, name: d.host, op: "added" });
-    else if (comparable(c) !== comparable(d)) out.push({ kind: "site", id: d.id, name: d.host, op: "changed" });
+    if (!c) out.push({ kind: "site", id: d.id, name: siteName(d.host), op: "added" });
+    else if (comparable(c) !== comparable(d)) out.push({ kind: "site", id: d.id, name: siteName(d.host), op: "changed" });
   }
-  for (const d of cur.sites) if (!ns.has(d.id)) out.push({ kind: "site", id: d.id, name: d.host, op: "removed" });
+  for (const d of cur.sites) if (!ns.has(d.id)) out.push({ kind: "site", id: d.id, name: siteName(d.host), op: "removed" });
   const cv = new Map(cur.services.map((s) => [s.id, s]));
   const nv = new Set(next.services.map((s) => s.id));
   for (const s of next.services) {
@@ -158,6 +159,32 @@ export async function applyChangeset(sites: ApiDomain[], summary: string): Promi
     sites: st.state.sites.map((d) => (byId.has(d.id) ? { ...byId.get(d.id)!, version: d.version + 1, updated_at: new Date().toISOString(), stats: d.stats } : d)),
   };
   st.replace(next, summary);
+}
+
+/** Put "Other sites" on the edge: it takes the hosts no site does, and has no route yet. */
+export async function addOtherSites(): Promise<string> {
+  if (apiEnabled) {
+    const made = await api.post<ApiDomain>("/v1/domains", { host: ANY_HOST });
+    await refresh();
+    return made.id;
+  }
+  const st = useSampleEdge.getState();
+  const like = st.state.sites[0];
+  const made: ApiDomain = {
+    id: "other-sites",
+    host: ANY_HOST,
+    access: "direct",
+    aliases: [],
+    cert: { mode: "none" },
+    pipeline: { ...clone(like.pipeline), tls: { ...like.pipeline.tls, as_step: true } },
+    routes: { nodes: [{ id: "router", kind: "router", x: 0, y: 0 }], edges: [] },
+    placeholder: { kind: "soon" },
+    response_sanitizer: [],
+    version: 1,
+    updated_at: new Date().toISOString(),
+  };
+  st.replace({ ...st.state, sites: [...st.state.sites, made] }, "Added Other sites");
+  return made.id;
 }
 
 export async function listSnapshots(): Promise<ApiEdgeSnapshot[]> {

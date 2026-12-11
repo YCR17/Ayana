@@ -5,6 +5,7 @@ import { Check, CircleSlash, Loader2, Play, Send, X } from "lucide-react";
 import type { ApiDomain, ApiNode, ApiService } from "@/lib/api-types";
 import { api, apiEnabled, type ApiError } from "@/lib/api";
 import { cn } from "@/lib/format";
+import { ANY_HOST, siteName } from "@/lib/site-address";
 import { BAN_PATHS, frontOf, httpsOn, oneWay, passWay, pathHits, rewritePath, ruleName, stepLabel, twoWay, type Trail } from "./model";
 
 /*
@@ -36,7 +37,7 @@ export function stepName(site: ApiDomain, id: string, services: ApiService[]): s
   if (!n) return id;
   switch (n.kind) {
     case "router":
-      return site.host;
+      return siteName(site.host);
     case "upstream":
       return services.find((s) => s.id === n.service_id)?.name ?? (n.address ?? "").replace(/^https?:\/\//, "");
     case "tunnel":
@@ -119,7 +120,9 @@ export function dryRun(site: ApiDomain, req: Req, services: ApiService[]): { edg
   const nodes = new Map(site.routes.nodes.map((n) => [n.id, n]));
   const outs = (id: string) => site.routes.edges.filter((e) => e.from === id);
   const router = site.routes.nodes.find((n) => n.kind === "router");
-  if (!router) return { edges, steps: [{ word: "No route yet", detail: `Visitors see the ${site.placeholder.kind === "404" ? "404" : site.placeholder.kind} page`, state: "end" }] };
+  // Where the routes give a request no way on: a site shows its page, "Other sites" refuses the host.
+  const nothing = site.host === ANY_HOST ? "The host is refused: 421" : `Visitors see the ${site.placeholder.kind === "404" ? "404" : site.placeholder.kind} page`;
+  if (!router) return { edges, steps: [{ word: "No route yet", detail: nothing, state: "end" }] };
 
   /**
    * A one-way step, on the routes or inside a condition: what it does to this request. false
@@ -360,14 +363,14 @@ export function dryRun(site: ApiDomain, req: Req, services: ApiService[]): { edg
       if (main) {
         edges.push(main.id);
         follow(main.to, 1);
-      } else steps.push({ word: "No everyday route", detail: `Visitors see the ${site.placeholder.kind === "404" ? "404" : site.placeholder.kind} page`, state: "end" });
+      } else steps.push({ word: "No everyday route", detail: nothing, state: "end" });
     }
   }
 
   // Every request passes the steps in front of the router first.
   const front = frontOf(site);
   // The site's cable into its first step in front was removed: nothing goes in.
-  if ((front.length || site.routes.entry) && site.routes.unplugged) steps.push({ word: "Not connected", detail: `no cable from ${site.host}: 502`, state: "stop" });
+  if ((front.length || site.routes.entry) && site.routes.unplugged) steps.push({ word: "Not connected", detail: `no cable from ${siteName(site.host)}: ${site.host === ANY_HOST ? 421 : 502}`, state: "stop" });
   else follow(site.routes.entry ?? front[0] ?? router.id);
   return { edges, steps };
 }
@@ -487,7 +490,7 @@ export function TestPanel({ site, services, onTrail }: { site: ApiDomain; servic
     <div className="flex flex-col gap-4">
       <div className="pr-8">
         <p className="label">Test request</p>
-        <h2 className="display mt-1 text-[20px] break-all">{site.host}</h2>
+        <h2 className="display mt-1 text-[20px] break-all">{siteName(site.host)}</h2>
       </div>
       <div className="grid grid-cols-[90px_1fr] gap-2">
         <select aria-label="Method" className="input" value={method} onChange={(e) => setMethod(e.target.value)}>

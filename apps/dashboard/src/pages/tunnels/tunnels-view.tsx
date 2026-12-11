@@ -6,6 +6,7 @@ import { Laptop, Loader2, Plus, Server, X } from "lucide-react";
 import { api, apiEnabled, type ApiError } from "@/lib/api";
 import type { ApiDomain } from "@/lib/api-types";
 import { useEdgeData } from "@/lib/edge-data";
+import { siteName } from "@/lib/site-address";
 import { domains as sampleDomains, tunnels as sampleTunnels } from "@/lib/mock";
 import { useSystem, type SystemInfo } from "@/lib/system";
 import { fmtInt } from "@/lib/format";
@@ -36,13 +37,13 @@ function stepsOf(domains: ApiDomain[]): Step[] {
       .filter((n) => n.kind === "tunnel" && n.tunnel_id)
       .map((n) => {
         const match = d.routes.edges.map((e) => (e.to === n.id ? byId.get(e.from) : undefined)).find((m) => m?.kind === "match");
-        return { siteId: d.id, host: d.host, header: match?.header || "", value: match?.value ?? "", tunnel: n.tunnel_id!.toLowerCase(), wired: reached.has(n.id) };
+        return { siteId: d.id, host: siteName(d.host), header: match?.header || "", value: match?.value ?? "", tunnel: n.tunnel_id!.toLowerCase(), wired: reached.has(n.id) };
       });
   });
 }
 
 const sampleSteps: Step[] = sampleDomains.flatMap((d) =>
-  (d.dev_overrides ?? []).map((o) => ({ siteId: d.id, host: d.host, header: o.header, value: o.value, tunnel: o.tunnel_id, wired: true })),
+  (d.dev_overrides ?? []).map((o) => ({ siteId: d.id, host: siteName(d.host), header: o.header, value: o.value, tunnel: o.tunnel_id, wired: true })),
 );
 const sampleLinked: Linked[] = sampleTunnels.map((t, i) => ({ id: t.id, who: t.developer, remote: "198.51.100.7:52114", since: new Date(Date.now() - (i + 1) * 1_800_000).toISOString(), requests: 120 * (i + 1) }));
 

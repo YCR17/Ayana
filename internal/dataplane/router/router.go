@@ -86,10 +86,11 @@ type limiterEntry struct {
 type table struct {
 	hosts     map[string]*site // exact address, with or without :port
 	wildcards map[string]*site // ".example.com" for *.example.com
+	rest      *site            // takes every other host (config.AnyHost); nil without one
 }
 
 // lookup finds the site for a request host: exact (with port), exact without port, then
-// the closest wildcard.
+// the closest wildcard, and last the site for every other host.
 func (t *table) lookup(host string) *site {
 	if s := t.hosts[host]; s != nil {
 		return s
@@ -111,7 +112,7 @@ func (t *table) lookup(host string) *site {
 		}
 		i += next + 1
 	}
-	return nil
+	return t.rest
 }
 
 type site struct {
@@ -235,6 +236,13 @@ func (rt *Router) Swap(domains []config.Domain, services []config.Service) {
 			if n.Drain > 0 && time.Duration(n.Drain)*time.Second > drain {
 				drain = time.Duration(n.Drain) * time.Second
 			}
+		}
+		if d.CatchAll() {
+			// With its cable removed it takes nothing: those hosts are unknown again.
+			if !s.unplugged {
+				t.rest = s
+			}
+			continue
 		}
 		for _, h := range append([]string{d.Host}, d.Aliases...) {
 			h = strings.ToLower(h)
@@ -420,13 +428,15 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s := rt.table.Load().lookup(host)
+	// A loopback name through a proxy is a tunnel rewriting Host, also when "Other sites"
+	// answers it: the site meant never sees its visitors.
+	if (s == nil || s.d.CatchAll()) && o.ViaProxy && edgeguard.IsLoopbackHost(host) {
+		rt.misMu.Lock()
+		rt.misrouted[host]++
+		rt.misMu.Unlock()
+	}
 	if s == nil {
-		if o.ViaProxy && edgeguard.IsLoopbackHost(host) {
-			rt.misMu.Lock()
-			rt.misrouted[host]++
-			rt.misMu.Unlock()
-		}
-		writeJSON(w, http.StatusMisdirectedRequest, map[string]string{"error": "unknown_host", "host": host, "ray_id": ray})
+		unknownHost(w, host, ray)
 		rec.Status, rec.LatencyMs = http.StatusMisdirectedRequest, ms(start)
 		rt.hub.Observe(*rec)
 		return
@@ -835,7 +845,18 @@ func singleJoin(a, b string) string {
 	return strings.TrimRight(a, "/") + "/" + strings.TrimLeft(b, "/")
 }
 
+// unknownHost is the answer for a host no site takes.
+func unknownHost(w http.ResponseWriter, host, ray string) {
+	writeJSON(w, http.StatusMisdirectedRequest, map[string]string{"error": "unknown_host", "host": host, "ray_id": ray})
+}
+
 func (rt *Router) placeholder(x *exchange) {
+	// "Other sites" with no way on for this request is no site at all: the host stays unknown,
+	// rather than a page saying some stranger's domain is being set up.
+	if x.site.d.CatchAll() {
+		unknownHost(x.w, x.origin.Host, x.rec.RayID)
+		return
+	}
 	ph := x.site.d.Placeholder
 	x.rec.Upstream = "placeholder"
 	switch ph.Kind {

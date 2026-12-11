@@ -1,3 +1,9 @@
+/** The address of the site that takes every host no other site does (pkg/config AnyHost). */
+export const ANY_HOST = "*";
+
+/** What people read for a site: its address, or "Other sites" (pkg/config Label). */
+export const siteName = (host: string) => (host === ANY_HOST ? "Other sites" : host);
+
 /** What kind of address a site answers on. Mirrors validate.SiteAddress in the engine. */
 export type AddressKind = "domain" | "wildcard" | "ip" | "hostport";
 
