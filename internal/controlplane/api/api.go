@@ -519,11 +519,29 @@ func (s *Server) createDomain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d.Host = strings.ToLower(strings.TrimSpace(d.Host))
-	if d.ID == "" {
-		d.ID = slug(d.Host)
+	sites, err := s.Store.ListDomains(r.Context())
+	if err != nil {
+		s.fail(w, err)
+		return
 	}
-	if _, err := s.Store.GetDomain(r.Context(), d.ID); err == nil {
-		reply(w, http.StatusConflict, apiError{Error: d.Label() + " is already on this edge"})
+	taken := map[string]bool{}
+	for _, x := range sites {
+		taken[x.ID] = true
+		if x.Host == d.Host {
+			reply(w, http.StatusConflict, apiError{Error: d.Label() + " is already on this edge"})
+			return
+		}
+	}
+	// A site keeps its id when its address changes, so the id this address would get may
+	// belong to a site that answers elsewhere now: the new one takes the next free one.
+	if d.ID == "" {
+		base := slug(d.Host)
+		d.ID = base
+		for n := 2; taken[d.ID]; n++ {
+			d.ID = base + "-" + strconv.Itoa(n)
+		}
+	} else if taken[d.ID] {
+		reply(w, http.StatusConflict, apiError{Error: "There is already a site with the id " + d.ID})
 		return
 	}
 	// A new site is just the site: no certificate, and so no HTTPS step, unless one was asked for.

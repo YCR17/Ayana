@@ -106,6 +106,7 @@ import { COPY_DASH, COPY_STROKE, OFF_DASH, OFF_STROKE, STEP_MIME, topoEdgeTypes,
 import { TagFilter } from "./tag-filter";
 import { Timeline, type Preview } from "./timeline";
 import { TestPanel, ThroughCable } from "./test-panel";
+import { EditSite } from "@/components/sites/edit-site";
 import { downloadPng, downloadSvg, mapSvg } from "./export";
 import { loadLayout, saveLayout, type RouteTemplate, type TopoBlock, type TopoGroup, type TopoLayout, type TopoNote, type TopoPort } from "@/lib/topo-layout";
 import { useSystem } from "@/lib/system";
@@ -311,6 +312,8 @@ function Inner() {
   // Replaying the last hour: the minute shown, or null for live.
   const [replay, setReplay] = useState<{ data: Traffic; at: number } | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
+  // The site whose address and settings are being edited, in a dialog.
+  const [editing, setEditing] = useState<string | null>(null);
   const canvas = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -774,6 +777,12 @@ function Inner() {
     // Lines are written with the site's host in front: "*" reads as what it is called.
     setLog((l) => [...l, next.host === ANY_HOST && what.startsWith(ANY_HOST) ? siteName(ANY_HOST) + what.slice(1) : what]);
     setProblems([]);
+  };
+
+  const editSite = (id: string) => {
+    // The dialog is not part of the map: in fullscreen it would open out of sight.
+    if (document.fullscreenElement) void document.exitFullscreen();
+    setEditing(id);
   };
 
   /** "Other sites" goes on the edge at once, like any new site, and onto the map where asked. */
@@ -1887,6 +1896,7 @@ function Inner() {
         links={links.filter((l) => l.site === selSite.id)}
         targets={targets}
         readOnly={readOnly}
+        onEdit={() => editSite(selSite.id)}
         onAddStep={(kind) => addTo(selSite, kind)}
         onOpenStep={(nodeId) => {
           const at = `in:${selSite.id}:${nodeId}`;
@@ -2388,6 +2398,7 @@ function Inner() {
             onTunnel={(id, siteId) => pickTunnel(id, siteId, menu.flow)}
             offMap={offMap}
             more={{
+              onEditSite: editSite,
               onTest: (siteId) => {
                 setHistory(false);
                 setSelected({ kind: "test", site: siteId, at: `site:${siteId}` });
@@ -2457,6 +2468,17 @@ function Inner() {
             onTidy={tidy}
             onFullscreen={toggleFull}
             full={full}
+          />
+        )}
+
+        {editing && !readOnly && siteOf(editing) && (
+          <EditSite
+            site={siteOf(editing)!}
+            others={state.sites.filter((s) => s.id !== editing)}
+            onClose={() => setEditing(null)}
+            onSave={(next) => stage(next, `${next.host}: site settings`)}
+            sub="Goes live when you press Save on the map."
+            saveWord="Done"
           />
         )}
 
@@ -2575,6 +2597,7 @@ function SitePanel({
   links,
   targets,
   readOnly,
+  onEdit,
   onAddStep,
   onOpenStep,
   onLink,
@@ -2585,6 +2608,7 @@ function SitePanel({
   links: TopoLink[];
   targets: Map<string, Target>;
   readOnly: boolean;
+  onEdit: () => void;
   onAddStep: (choice: StepChoice) => void;
   onOpenStep: (nodeId: string) => void;
   onLink: (key: string) => void;
@@ -2647,9 +2671,16 @@ function SitePanel({
           onPick={onLink}
         />
       )}
-      <Link href={`/sites/${site.id}`} className="btn btn--secondary self-start">
-        Site page
-      </Link>
+      <div className="flex gap-2">
+        {!readOnly && !rest && (
+          <button type="button" className="btn btn--secondary" onClick={onEdit}>
+            <Pencil size={14} /> Edit site
+          </button>
+        )}
+        <Link href={`/sites/${site.id}`} className="btn btn--secondary">
+          Site page
+        </Link>
+      </div>
     </div>
   );
 }
@@ -2883,6 +2914,7 @@ function NameForm({ placeholder, button, initial = "", onSubmit }: { placeholder
 
 /** What the right-click menu can do beyond adding and removing: tests, routes, groups, notes. */
 type MenuMore = {
+  onEditSite: (siteId: string) => void;
   onTest: (siteId: string) => void;
   onCopyRoute: (siteId: string) => void;
   clip: { from: string } | null;
@@ -3066,6 +3098,7 @@ function ContextMenu({
       {node?.data.role === "site" && (
         <>
           <MenuItem icon={Eye} label="Details" onClick={run(() => onOpen(node))} />
+          {node.data.site!.host !== ANY_HOST && <MenuItem icon={Pencil} label="Edit site" onClick={run(() => more.onEditSite(node.data.site!.id))} />}
           <MenuItem icon={Send} label="Send a test request" onClick={run(() => more.onTest(node.data.site!.id))} />
           <div className="my-1.5 h-px bg-line" />
           {steps}

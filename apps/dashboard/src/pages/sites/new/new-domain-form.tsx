@@ -9,7 +9,7 @@ import { api, apiEnabled, type ApiError } from "@/lib/api";
 import type { ApiDomain, ApiEdge, ApiNode } from "@/lib/api-types";
 import { urlPattern, usedBy, useServices } from "@/lib/services-store";
 import { useAddedDomains, type AccessKind, type CertKind, type NewDomain, type TargetKind } from "@/lib/added-domains";
-import { addressKind, addressWord, isNamed } from "@/lib/site-address";
+import { addressKind, addressWord, isNamed, isPublicName } from "@/lib/site-address";
 import { cn } from "@/lib/format";
 import { ChipInput, Choice, ToggleRow } from "@/components/ui/form-bits";
 import { FormSection } from "@/components/ui/form-section";
@@ -155,8 +155,7 @@ export function NewSiteForm({ onAdded }: { onAdded?: () => void } = {}) {
   // DNS only makes sense for a name reached straight from the internet; a certificate for
   // anything reached directly (an IP or LAN name gets one from Ayana's own CA).
   const needsDns = direct && isNamed(kind);
-  const bare = host.replace(/^\*\./, "").replace(/:\d+$/, "");
-  const publicName = isNamed(kind) && bare.includes(".") && !/\.(localhost|local|internal|test)$/.test(bare);
+  const publicName = isPublicName(host);
   const cert: CertKind = !direct
     ? "none"
     : kind === "wildcard" && (d.cert === "auto" || d.cert === "internal")

@@ -2,9 +2,10 @@
 
 import { useContext, useEffect, useMemo, useState } from "react";
 import { Link } from "@/lib/nav";
-import { ArrowRight, Check, Cloud, Globe, Lock, Network, Server, Users, Waypoints, type LucideIcon } from "lucide-react";
+import { ArrowRight, Check, Cloud, Globe, Lock, Network, Pencil, Server, Users, Waypoints, type LucideIcon } from "lucide-react";
 import type { Domain, PipelineSlotId } from "@/lib/types";
-import type { ApiNode } from "@/lib/api-types";
+import type { ApiDomain, ApiNode } from "@/lib/api-types";
+import { EditSite } from "@/components/sites/edit-site";
 import { api, apiEnabled, type ApiError } from "@/lib/api";
 import { useEdgeData } from "@/lib/edge-data";
 import { toApiPipeline } from "@/lib/adapt";
@@ -211,6 +212,9 @@ function Destinations({ d }: { d: Domain }) {
 }
 
 function Overview({ d }: { d: Domain }) {
+  const [editing, setEditing] = useState(false);
+  // Settings changed on a step and not saved yet would be written over the edit, or it over them.
+  const dirty = useEditor((s) => s.changes.length > 0);
   const acc = access[d.raw?.access ?? "direct"] ?? access.direct;
   const kind = addressKind(d.host);
   const err = d.stats.error_pct >= 2;
@@ -284,7 +288,14 @@ function Overview({ d }: { d: Domain }) {
           <Destinations d={d} />
         </section>
         <section className="tile" aria-label="Address">
-          <h2 className="mb-4 text-[15px] font-medium">Address</h2>
+          <div className="mb-4 flex items-center justify-between gap-4">
+            <h2 className="text-[15px] font-medium">Address</h2>
+            {d.raw && d.raw.host !== ANY_HOST && (
+              <button type="button" className="btn btn--secondary btn--sm" disabled={dirty} title={dirty ? "Save or discard your changes first" : undefined} onClick={() => setEditing(true)}>
+                <Pencil size={14} /> Edit
+              </button>
+            )}
+          </div>
           <dl className="flex flex-col gap-3 text-[13.5px]">
             {facts.map(([k, v]) => (
               <div key={k} className="grid grid-cols-[110px_minmax(0,1fr)] gap-3">
@@ -295,8 +306,19 @@ function Overview({ d }: { d: Domain }) {
           </dl>
         </section>
       </div>
+      {editing && d.raw && <EditAddress site={d.raw} onClose={() => setEditing(false)} />}
     </div>
   );
+}
+
+/** The edit dialog on the site's own page: saved at once, as the site's next version. */
+function EditAddress({ site, onClose }: { site: ApiDomain; onClose: () => void }) {
+  const sites = useEdgeData((s) => s.domains);
+  const save = async (next: ApiDomain) => {
+    await api.put(`/v1/domains/${site.id}`, { config: next, summary: next.host === site.host ? "Site settings" : `Address: ${site.host} → ${next.host}` });
+    await useEdgeData.getState().refresh();
+  };
+  return <EditSite site={site} others={sites.filter((s) => s.id !== site.id)} onClose={onClose} onSave={save} />;
 }
 
 /** The site page: its path, its checks (edited in place) and where its traffic goes. */

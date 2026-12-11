@@ -459,26 +459,50 @@ export function LiveInspector({ host, domainId }: { host: string; domainId: stri
       </div>
 
       <Tile title="Latest" className="mt-4">
-        <ul>
-          {rows.slice(0, 8).map((x) => (
-            <li key={x.ray_id}>
-              <button
-                type="button"
-                onClick={() => setSelected(x.ray_id)}
-                className="grid w-full grid-cols-[44px_minmax(0,1fr)_auto] items-center gap-4 rounded-lg px-2 py-2.5 text-left transition-colors duration-150 hover:bg-bg md:grid-cols-[72px_44px_minmax(0,1fr)_120px_72px]"
-              >
-                <span className="num hidden text-[13px] text-muted md:block">{x.time.slice(0, 8)}</span>
-                <span className={cn("num font-medium", statusColor(x.status))}>{x.status}</span>
-                <span className="truncate">
-                  <span className="mr-2 text-[12px] font-medium text-muted">{x.method}</span>
-                  {x.path}
-                </span>
-                <span className="hidden truncate text-[13px] text-muted md:block">{x.waf ? "Firewall" : x.upstream}</span>
-                <span className="num text-right text-[13px] text-ink-2">{fmtMs(x.latency_ms)}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
+        {/* Every column stays on a narrow screen: the table scrolls inside its card. */}
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[900px] table-fixed text-left">
+            <thead>
+              <tr className="text-[12px] text-muted">
+                <th className="w-[92px] px-2 pb-2 font-normal">Time</th>
+                <th className="w-[62px] px-2 pb-2 font-normal">Status</th>
+                <th className="w-[21%] px-2 pb-2 font-normal">Domain</th>
+                <th className="px-2 pb-2 font-normal">Request</th>
+                <th className="w-[190px] px-2 pb-2 font-normal">Visitor</th>
+                <th className="w-[140px] px-2 pb-2 font-normal">Served by</th>
+                <th className="w-[80px] px-2 pb-2 text-right font-normal">Took</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.slice(0, 20).map((x) => (
+                <tr key={x.ray_id} onClick={() => setSelected(x.ray_id)} className="cursor-pointer border-t border-line align-top transition-colors duration-150 hover:bg-bg">
+                  <td className="num px-2 py-2.5 text-[13px] text-muted">{x.time.slice(0, 8)}</td>
+                  <td className={cn("num px-2 py-2.5 font-medium", statusColor(x.status))}>{x.status}</td>
+                  <td className="truncate px-2 py-2.5" title={x.host}>
+                    {x.host}
+                  </td>
+                  <td className="px-2 py-2.5">
+                    {/* the row's click, reachable by keyboard */}
+                    <button type="button" className="block w-full truncate text-left" title={x.path}>
+                      <span className="mr-2 text-[12px] font-medium text-muted">{x.method}</span>
+                      {x.path}
+                    </button>
+                  </td>
+                  <td className="px-2 py-2.5">
+                    <span className="num block truncate text-[13px]">{x.client_ip || "—"}</span>
+                    <span className="block truncate text-[12px] text-muted">
+                      {[x.country, (x.scheme ?? "http").toUpperCase(), x.via_proxy ? (x.cf_ray ? "Cloudflare" : "Proxy") : ""].filter(Boolean).join(" · ")}
+                    </span>
+                  </td>
+                  <td className="truncate px-2 py-2.5 text-[13px] text-muted" title={x.waf ? "Firewall" : x.upstream}>
+                    {x.waf ? "Firewall" : x.upstream}
+                  </td>
+                  <td className="num px-2 py-2.5 text-right text-[13px] text-ink-2">{fmtMs(x.latency_ms)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </Tile>
 
       <Modal

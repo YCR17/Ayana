@@ -44,3 +44,9 @@ export const addressWord: Record<AddressKind, string> = {
 
 /** True when the address is a public name that DNS and a certificate can be issued for. */
 export const isNamed = (k: AddressKind | null) => k === "domain" || k === "wildcard";
+
+/** A name a public CA could sign: dotted, not an IP, not a LAN name (pkg/config PublicName). */
+export function isPublicName(host: string): boolean {
+  const bare = host.replace(/^\*\./, "").replace(/:\d+$/, "");
+  return isNamed(addressKind(host)) && bare.includes(".") && !/\.(localhost|local|internal|test)$/.test(bare);
+}
