@@ -1,6 +1,8 @@
 package upstream
 
 import (
+	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -27,6 +29,53 @@ func TestBreakerTripsAndRecovers(t *testing.T) {
 	b.report(later, false, 50, 15*time.Second)
 	if !b.allow(later) {
 		t.Fatal("a good probe should close the breaker")
+	}
+}
+
+// A port that takes the connection and hangs up without a word, as a WebSocket-only listener
+// does with a plain GET: the HTTP check calls it down, the port-only check calls it healthy.
+func TestPortOnlyHealthCheck(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+	u, _ := url.Parse("http://" + ln.Addr().String())
+
+	p := NewPool()
+	defer p.Close()
+	p.Sync([]Spec{
+		{Key: "http", URL: u, HealthPath: "/healthz", Interval: time.Hour, Timeout: time.Second},
+		{Key: "tcp", URL: u, HealthPath: "/healthz", HealthTCP: true, Interval: time.Hour, Timeout: time.Second},
+	}, time.Second)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for (p.Get("http").Health() == Unknown || p.Get("tcp").Health() == Unknown) && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if h := p.Get("http").Health(); h != Down {
+		t.Fatalf("plain HTTP on a socket that hangs up: want down, got %v", h)
+	}
+	if h := p.Get("tcp").Health(); h != Healthy {
+		t.Fatalf("port only: want healthy, got %v", h)
+	}
+	if !p.Get("tcp").Available(time.Now()) {
+		t.Fatal("a port-only service that connects must take traffic")
+	}
+
+	// Nothing listening any more: down.
+	ln.Close()
+	if _, err := ProbeTCP(context.Background(), u, time.Second); err == nil {
+		t.Fatal("a closed port must fail the port check")
 	}
 }
 

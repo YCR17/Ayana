@@ -37,6 +37,7 @@ type Spec struct {
 	Name          string
 	URL           *url.URL
 	HealthPath    string
+	HealthTCP     bool // only dial the port; send no HTTP request
 	Interval      time.Duration
 	Timeout       time.Duration
 	SkipTLSVerify bool
@@ -259,6 +260,14 @@ func (p *Pool) retire(key string, t *Target, drain time.Duration) {
 func check(ctx context.Context, t *Target) {
 	probe := func() {
 		spec := t.Spec
+		if spec.HealthTCP {
+			if _, err := ProbeTCP(ctx, spec.URL, spec.Timeout); err != nil {
+				t.health.Store(int32(Down))
+			} else {
+				t.health.Store(int32(Healthy))
+			}
+			return
+		}
 		u := *spec.URL
 		u.Path = strings.TrimRight(u.Path, "/") + spec.HealthPath
 		cctx, cancel := context.WithTimeout(ctx, spec.Timeout)
@@ -293,6 +302,28 @@ func check(ctx context.Context, t *Target) {
 			probe()
 		}
 	}
+}
+
+// ProbeTCP opens a connection to the address's host and port and closes it again, saying
+// nothing: for services that do not answer a plain HTTP request. A missing port is the
+// scheme's own (80, or 443 for https).
+func ProbeTCP(ctx context.Context, u *url.URL, timeout time.Duration) (time.Duration, error) {
+	port := u.Port()
+	if port == "" {
+		port = "80"
+		if u.Scheme == "https" {
+			port = "443"
+		}
+	}
+	cctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	start := time.Now()
+	c, err := (&net.Dialer{}).DialContext(cctx, "tcp", net.JoinHostPort(u.Hostname(), port))
+	if err != nil {
+		return time.Since(start), err
+	}
+	_ = c.Close()
+	return time.Since(start), nil
 }
 
 // Probe tries an address once, for the dashboard's "Test connection" button.

@@ -45,6 +45,40 @@ func TestServiceTestIsReal(t *testing.T) {
 	}
 }
 
+// ws:// and wss:// are written as http:// and https://, and the port-only test sends no HTTP.
+func TestServiceTestWebSocketAddressAndPortOnly(t *testing.T) {
+	e := newEnv(t, "")
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }))
+	defer up.Close()
+
+	_, body := e.do("POST", "/v1/services/test", map[string]any{"url": "ws" + strings.TrimPrefix(up.URL, "http"), "health_path": "/", "timeout_s": 2})
+	if body["ok"] != true || body["status"].(float64) != 204 {
+		t.Fatalf("ws:// address: %v", body)
+	}
+
+	// A socket that hangs up on HTTP: the plain test fails, the port-only one passes.
+	ln, _ := net.Listen("tcp", "127.0.0.1:0")
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+	addr := "ws://" + ln.Addr().String()
+	_, body = e.do("POST", "/v1/services/test", map[string]any{"url": addr, "health_path": "/", "timeout_s": 2})
+	if body["ok"] != false {
+		t.Fatalf("plain HTTP to a hang-up socket must fail: %v", body)
+	}
+	_, body = e.do("POST", "/v1/services/test", map[string]any{"url": addr, "health_tcp": true, "timeout_s": 2})
+	if body["ok"] != true || body["tcp"] != true {
+		t.Fatalf("port only: %v", body)
+	}
+}
+
 // Behind the dashboard's forwarding (and Traefik), each person keeps their own IP for the
 // wrong-password limit and the session list; a stranger's headers are ignored.
 func TestClientIPThroughDashboard(t *testing.T) {

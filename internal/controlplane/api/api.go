@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -1068,6 +1069,7 @@ func (s *Server) testService(w http.ResponseWriter, r *http.Request) {
 		HealthPath    string `json:"health_path"`
 		TimeoutS      int    `json:"timeout_s"`
 		SkipTLSVerify bool   `json:"skip_tls_verify"`
+		TCP           bool   `json:"health_tcp"`
 	}
 	if !decode(w, r, &b) {
 		return
@@ -1076,8 +1078,23 @@ func (s *Server) testService(w http.ResponseWriter, r *http.Request) {
 		b.TimeoutS = 3
 	}
 	// "localhost:9876" means http://localhost:9876, as it does everywhere else in Ayana.
-	if b.URL = strings.TrimSpace(b.URL); !strings.Contains(b.URL, "://") {
+	if b.URL = config.HTTPAddress(strings.TrimSpace(b.URL)); !strings.Contains(b.URL, "://") {
 		b.URL = "http://" + b.URL
+	}
+	if b.TCP {
+		// Port only: nothing is sent, so there is no status, only whether it connected.
+		u, perr := url.Parse(b.URL)
+		if perr != nil || u.Hostname() == "" {
+			reply(w, 200, map[string]any{"ok": false, "status": 0, "ms": 0, "tcp": true, "error": "invalid address"})
+			return
+		}
+		took, err := upstream.ProbeTCP(r.Context(), u, time.Duration(b.TimeoutS)*time.Second)
+		res := map[string]any{"ok": err == nil, "status": 0, "ms": took.Milliseconds(), "tcp": true}
+		if err != nil {
+			res["error"] = err.Error()
+		}
+		reply(w, 200, res)
+		return
 	}
 	if b.HealthPath == "" {
 		b.HealthPath = "/"

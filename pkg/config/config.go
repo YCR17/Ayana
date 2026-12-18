@@ -536,6 +536,7 @@ type Service struct {
 	Name          string    `json:"name"`
 	URL           string    `json:"url"`
 	HealthPath    string    `json:"health_path"`
+	HealthTCP     bool      `json:"health_tcp,omitempty"` // dial the port only, no HTTP: for WebSocket-only listeners and raw sockets
 	IntervalS     int       `json:"interval_s"`
 	TimeoutS      int       `json:"timeout_s"`
 	SkipTLSVerify bool      `json:"skip_tls_verify"`
@@ -959,8 +960,23 @@ func orEmpty(s *[]string) {
 	}
 }
 
+// HTTPAddress turns a WebSocket address into the HTTP one that carries it: ws:// is http://
+// and wss:// is https://, since a WebSocket is an HTTP request that upgrades. Anything else
+// comes back as written.
+func HTTPAddress(raw string) string {
+	t := strings.TrimSpace(raw)
+	switch {
+	case len(t) >= 6 && strings.EqualFold(t[:6], "wss://"):
+		return "https://" + t[6:]
+	case len(t) >= 5 && strings.EqualFold(t[:5], "ws://"):
+		return "http://" + t[5:]
+	}
+	return raw
+}
+
 // Defaults fills a service's empty health-check fields.
 func (s *Service) Defaults() {
+	s.URL = HTTPAddress(s.URL)
 	if s.HealthPath == "" {
 		s.HealthPath = "/healthz"
 	}

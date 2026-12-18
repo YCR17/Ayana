@@ -11,6 +11,7 @@ export function toUiService(s: ApiService): Service {
     name: s.name,
     url: s.url,
     health_path: s.health_path,
+    health_tcp: s.health_tcp,
     interval_s: s.interval_s,
     timeout_s: s.timeout_s,
     skip_tls_verify: s.skip_tls_verify,

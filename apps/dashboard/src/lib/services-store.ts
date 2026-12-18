@@ -77,9 +77,12 @@ export function usedBy(s: { id: string; name: string }): { id: string; host: str
  * A service's address: a URL or host:port. Host names may have underscores: Docker container
  * names and network aliases often do (ycr17_home:80), and the engine accepts them.
  */
-export const urlPattern = /^(https?:\/\/)?([a-z0-9._-]+|\[[0-9a-f:]+\])(:\d{1,5})?(\/.*)?$/i;
+export const urlPattern = /^((https?|wss?):\/\/)?([a-z0-9._-]+|\[[0-9a-f:]+\])(:\d{1,5})?(\/.*)?$/i;
 
+/** ws:// and wss:// are accepted too: a WebSocket is an HTTP request that upgrades, so they are kept as http:// and https://. */
 export function normalizeUrl(raw: string) {
   const t = raw.trim();
+  if (/^wss:\/\//i.test(t)) return `https://${t.slice(6)}`;
+  if (/^ws:\/\//i.test(t)) return `http://${t.slice(5)}`;
   return /^https?:\/\//i.test(t) ? t : `http://${t}`;
 }

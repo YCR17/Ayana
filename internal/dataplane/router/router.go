@@ -342,7 +342,7 @@ func compile(g config.RouteGraph, svc map[string]config.Service, specs map[strin
 				n.name = s.Name
 				if u, err := url.Parse(s.URL); err == nil {
 					specs[n.key] = upstream.Spec{
-						Key: n.key, Name: s.Name, URL: u, HealthPath: s.HealthPath,
+						Key: n.key, Name: s.Name, URL: u, HealthPath: s.HealthPath, HealthTCP: s.HealthTCP,
 						Interval: time.Duration(s.IntervalS) * time.Second, Timeout: time.Duration(s.TimeoutS) * time.Second,
 						SkipTLSVerify: s.SkipTLSVerify, HostHeader: s.HostHeader,
 					}

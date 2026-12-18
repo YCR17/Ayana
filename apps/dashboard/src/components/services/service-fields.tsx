@@ -13,6 +13,7 @@ export const emptyService: ServiceDraft = {
   name: "",
   url: "",
   health_path: "/healthz",
+  health_tcp: false,
   interval_s: 10,
   timeout_s: 3,
   skip_tls_verify: false,
@@ -25,8 +26,8 @@ export function validateService(d: ServiceDraft, taken: string[]): Record<string
   const e: Record<string, string> = {};
   if (!/^[a-z0-9][a-z0-9-_.]{1,40}$/i.test(d.name)) e.name = "Use 2 to 40 letters, digits, dashes or dots";
   else if (taken.includes(d.name)) e.name = `${d.name} already exists`;
-  if (!urlPattern.test(d.url.trim())) e.url = "Write a URL or host:port, like http://10.0.0.5:8080";
-  if (!d.health_path.startsWith("/")) e.health_path = "Paths start with /";
+  if (!urlPattern.test(d.url.trim())) e.url = "Write a URL or host:port, like http://10.0.0.5:8080 or wss://10.0.0.5:8080";
+  if (!d.health_tcp && !d.health_path.startsWith("/")) e.health_path = "Paths start with /";
   if (d.interval_s < 1 || d.interval_s > 300) e.interval_s = "From 1 to 300 seconds";
   if (d.timeout_s < 1 || d.timeout_s >= d.interval_s) e.timeout_s = "At least 1 s, and shorter than the interval";
   return e;
@@ -57,7 +58,7 @@ function Field({ id, label, d, set, errors, bg = "bg-bg", ...props }: Props & { 
 }
 
 /** `self`: the address leads back to this Ayana edge (it answered the probe with 508). */
-type Probe = { ok: boolean; status: number; ms: number; error?: string; self?: boolean };
+type Probe = { ok: boolean; status: number; ms: number; error?: string; self?: boolean; tcp?: boolean };
 
 /** What a failed connection means, in words; the raw error stays underneath. */
 function why(err: string, timeout: number): string {
@@ -68,6 +69,7 @@ function why(err: string, timeout: number): string {
   if (e.includes("certificate") || e.includes("x509")) return "Its HTTPS certificate is not trusted; turn on self-signed certificates below if it is yours";
   if (e.includes("unreachable") || e.includes("no route")) return "The network can’t reach that address";
   if (e.includes("malformed http") || e.includes("server gave http response to https")) return "It answers, but not over the protocol in the address (http vs https)";
+  if (e === "eof" || e.endsWith(": eof")) return "It is there, but closed the connection without answering plain HTTP. A WebSocket-only port does that: check the port only, under Health check";
   return "The connection failed";
 }
 
@@ -86,6 +88,7 @@ function TestConnection({ d }: { d: ServiceDraft }) {
       const r = await api.post<Probe>("/v1/services/test", {
         url: normalizeUrl(d.url),
         health_path: d.health_path || "/",
+        health_tcp: !!d.health_tcp,
         timeout_s: d.timeout_s || 3,
         skip_tls_verify: d.skip_tls_verify,
       });
@@ -109,7 +112,7 @@ function TestConnection({ d }: { d: ServiceDraft }) {
       {state === "done" && err && <p className="text-[13px] text-err">{err}</p>}
       {state === "done" && res && res.ok && (
         <p className="flex items-center gap-1.5 text-[13px] text-ok">
-          <Check size={14} /> {target} answered {res.status} in {res.ms} ms
+          <Check size={14} /> {res.tcp ? `The port accepted a connection in ${res.ms} ms` : `${target} answered ${res.status} in ${res.ms} ms`}
         </p>
       )}
       {state === "done" && res?.self && (
@@ -144,7 +147,7 @@ export function BasicFields(p: Props) {
     <>
       <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)]">
         <Field {...p} id="name" label="Name" placeholder="backend-abc" autoComplete="off" />
-        <Field {...p} id="url" label="Address" placeholder="http://10.0.0.5:8080 or api.internal:8080" autoComplete="off" />
+        <Field {...p} id="url" label="Address" placeholder="http://10.0.0.5:8080, wss://… or api.internal:8080" autoComplete="off" />
       </div>
       <TestConnection d={p.d} />
     </>
@@ -153,10 +156,13 @@ export function BasicFields(p: Props) {
 
 export function HealthFields(p: Props) {
   return (
-    <div className="grid gap-4 sm:grid-cols-3">
-      <Field {...p} id="health_path" label="Path" placeholder="/healthz" />
-      <Field {...p} id="interval_s" label="Every (seconds)" inputMode="numeric" />
-      <Field {...p} id="timeout_s" label="Give up after (seconds)" inputMode="numeric" />
+    <div className="flex flex-col gap-4">
+      <ToggleRow label="Check the port only" hint="For WebSocket-only ports and other services that do not answer plain HTTP." checked={!!p.d.health_tcp} onChange={(v) => p.set({ health_tcp: v })} />
+      <div className={`grid gap-4 ${p.d.health_tcp ? "sm:grid-cols-2" : "sm:grid-cols-3"}`}>
+        {!p.d.health_tcp && <Field {...p} id="health_path" label="Path" placeholder="/healthz" />}
+        <Field {...p} id="interval_s" label="Every (seconds)" inputMode="numeric" />
+        <Field {...p} id="timeout_s" label="Give up after (seconds)" inputMode="numeric" />
+      </div>
     </div>
   );
 }

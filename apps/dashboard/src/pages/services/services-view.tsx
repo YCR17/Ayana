@@ -21,7 +21,7 @@ const pill = {
 } as const;
 
 function toDraft(s: Service): ServiceDraft {
-  return { name: s.name, url: s.url, health_path: s.health_path, interval_s: s.interval_s, timeout_s: s.timeout_s, skip_tls_verify: s.skip_tls_verify, host_header: s.host_header ?? "", tags: s.tags, notes: s.notes ?? "" };
+  return { name: s.name, url: s.url, health_path: s.health_path, health_tcp: s.health_tcp ?? false, interval_s: s.interval_s, timeout_s: s.timeout_s, skip_tls_verify: s.skip_tls_verify, host_header: s.host_header ?? "", tags: s.tags, notes: s.notes ?? "" };
 }
 
 function Editor({ s, onClose }: { s: Service; onClose: () => void }) {

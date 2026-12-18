@@ -66,7 +66,7 @@ paths:
     put: { summary: Update a service }
     delete: { summary: Remove a service; 409 while a site still routes to it }
   /v1/services/test:
-    post: { summary: "Try an address once {url, health_path, timeout_s, skip_tls_verify}" }
+    post: { summary: "Try an address once {url, health_path, health_tcp, timeout_s, skip_tls_verify}; ws:// and wss:// mean http:// and https://; health_tcp only dials the port" }
 
   /v1/changeset:
     post: { summary: "Apply several sites (and services) at once {summary, sites[], services[]}: all land or none (422 with problems)" }

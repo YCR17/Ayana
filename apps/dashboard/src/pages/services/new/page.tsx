@@ -88,7 +88,7 @@ function NewServiceForm({ onAdded }: { onAdded: () => void }) {
           title={d.name.trim() || "your service"}
           rows={[
             ["Address", addr ?? "Not set yet"],
-            ["Health check", `${d.health_path} every ${d.interval_s} s`],
+            ["Health check", `${d.health_tcp ? "Port only" : d.health_path} every ${d.interval_s} s`],
             ["Gives up after", `${d.timeout_s} s`],
             ["Host header", d.host_header?.trim() || "Visitor’s"],
             ["Tags", d.tags.length ? d.tags.map((t) => `#${t}`).join(" ") : "None"],

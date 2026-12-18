@@ -126,6 +126,8 @@ export interface Service {
   name: string;
   url: string;
   health_path: string;
+  /** Only check that the port accepts a connection; no HTTP request (WebSocket-only ports). */
+  health_tcp?: boolean;
   interval_s: number;
   timeout_s: number;
   skip_tls_verify: boolean;
