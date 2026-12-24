@@ -674,7 +674,7 @@ func routes(g config.RouteGraph, serviceIDs map[string]bool) []Problem {
 					add(path+".set_query", "a parameter needs a name")
 				}
 			}
-		case config.NodePort, config.NodeHTTPS, config.NodeSwitch:
+		case config.NodePort, config.NodeHTTPS, config.NodeSwitch, config.NodeTap, config.NodeBotCheck:
 		case config.NodeFailover:
 		case config.NodeMirror:
 			if n.SampleRatePct < 0 || n.SampleRatePct > 100 {
