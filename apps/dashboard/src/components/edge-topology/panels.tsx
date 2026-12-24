@@ -25,6 +25,8 @@ import {
   Layers,
   Link2,
   Ticket,
+  UserCheck,
+  BadgeCheck,
   Webhook,
   Lock,
   Minimize2,
@@ -113,6 +115,8 @@ export const stepGroups: { title: string; items: StepItem[] }[] = [
       { choice: "login", icon: KeyRound, word: "Login", hint: "People, API keys or a JWT" },
       { choice: "geo", icon: Globe, word: "Countries", hint: "Keep some out, or let only some in" },
       { choice: "allow", icon: Network, word: "Only addresses", hint: "Your office or VPN, nobody else" },
+      { choice: "forward_auth", icon: UserCheck, word: "Sign-in server", hint: "Authelia, Authentik or your own" },
+      { choice: "client_cert", icon: BadgeCheck, word: "Client certificate", hint: "Only devices you gave one to" },
       { choice: "signed", icon: Ticket, word: "Signed links", hint: "Links that stop working" },
       { choice: "webhook", icon: Webhook, word: "Webhook check", hint: "GitHub, Stripe, Midtrans" },
       { choice: "cache", icon: Database, word: "Cache", hint: "Keep answers for a while" },
@@ -177,6 +181,8 @@ export const stepIcon: Record<string, LucideIcon> = {
   signed: Ticket,
   webhook: Webhook,
   queue: Layers,
+  forward_auth: UserCheck,
+  client_cert: BadgeCheck,
 };
 /** A family's colours: the icon tile, and its name in the key. */
 export const familyTone: Record<StepFamily, { tile: string; dot: string; word: string }> = {
@@ -275,6 +281,8 @@ const stepTitle: Record<string, string> = {
   allow: "Only these addresses",
   query: "Query",
   queue: "Queue",
+  forward_auth: "Sign-in server",
+  client_cert: "Client certificate",
   signed: "Signed links",
   webhook: "Webhook check",
   condition: "Condition",
@@ -1018,6 +1026,8 @@ const moreForms: Record<string, true> = {
   compress: true,
   allow: true,
   queue: true,
+  forward_auth: true,
+  client_cert: true,
   query: true,
   signed: true,
   webhook: true,
@@ -1597,6 +1607,21 @@ function StepForm({
             ))}
           </div>
           {note(<>A request with a bigger body gets a 413 and never reaches {next}. Uploads sent in pieces are cut off at the limit.</>)}
+        </>
+      );
+    case "forward_auth":
+      return (
+        <>
+          <Field id={`${f}-au`} label="Ask this address" value={node.address ?? ""} readOnly={readOnly} onCommit={(v) => onChange({ address: v.trim() }, `sign-in server ${v.trim()}`)} />
+          <LinesField id={`${f}-ah`} label="Pass on from its answer (one a line)" value={node.copy_headers ?? []} readOnly={readOnly} placeholder={"Remote-User\nRemote-Email"} onCommit={(v) => onChange({ copy_headers: v }, "sign-in headers")} />
+          {note(<>It gets the visitor’s cookies. A 2xx lets the request on to {next}; anything else, such as its sign-in page, goes back to the visitor.</>)}
+        </>
+      );
+    case "client_cert":
+      return (
+        <>
+          <LinesField id={`${f}-ca`} label="Certificate of your CA (PEM)" rows={6} value={node.ca_pem?.trim().split("\n") ?? []} readOnly={readOnly} placeholder={"-----BEGIN CERTIFICATE-----\n…"} onCommit={(v) => onChange({ ca_pem: v.join("\n") }, "client certificate CA")} />
+          {note(<>Needs HTTPS on this site, served by Ayana (not behind a tunnel or another proxy). {next} gets the caller’s name in X-Ayana-Client-Cert.</>)}
         </>
       );
     case "signed":

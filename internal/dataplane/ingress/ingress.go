@@ -268,6 +268,27 @@ func (in *Ingress) document(sites []config.Domain) ([]byte, string, error) {
 	}
 
 	conn := []any{}
+	// Sites with a client-certificate step ask the browser for one; the step checks it. Their
+	// policies come first: the first that matches a name is the one used.
+	var ask13, ask []string
+	for _, d := range sites {
+		if d.CatchAll() || !wantsClientCert(d) {
+			continue
+		}
+		if d.Pipeline.TLS.MinVersion == "1.3" {
+			ask13 = append(ask13, names(d)...)
+		} else {
+			ask = append(ask, names(d)...)
+		}
+	}
+	for _, p := range []struct {
+		sni []string
+		min string
+	}{{ask13, "tls1.3"}, {ask, "tls1.2"}} {
+		if len(p.sni) > 0 {
+			conn = append(conn, obj{"match": obj{"sni": p.sni}, "protocol_min": p.min, "client_authentication": obj{"mode": "request"}})
+		}
+	}
 	if len(strict) > 0 {
 		conn = append(conn, obj{"match": obj{"sni": strict}, "protocol_min": "tls1.3"})
 	}
@@ -308,12 +329,22 @@ func (in *Ingress) document(sites []config.Domain) ([]byte, string, error) {
 			}}},
 		},
 	}
+	if len(ask13)+len(ask) > 0 {
+		// Caddy would otherwise refuse a Host that differs from the TLS name for every site once
+		// one asks for certificates. The step itself checks the certificate, so nothing gets past.
+		doc["apps"].(obj)["http"].(obj)["servers"].(obj)["https"].(obj)["strict_sni_host"] = false
+	}
 	b, err := json.Marshal(doc)
 	if err != nil {
 		return nil, "", err
 	}
 	h := sha256.Sum256(b)
 	return b, hex.EncodeToString(h[:]), nil
+}
+
+func wantsClientCert(d config.Domain) (yes bool) {
+	config.EachNode(d.Routes.Nodes, func(n *config.Node) { yes = yes || n.Kind == config.NodeClientCert })
+	return yes
 }
 
 func port(addr string) (int, error) {

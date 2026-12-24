@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"crypto/x509"
 	"encoding/hex"
 	"hash/fnv"
 	"io"
@@ -90,6 +91,11 @@ func prepare(n *node, p prep) {
 		}
 	case config.NodeMaintenance, config.NodeAllow:
 		n.ips = edgeguard.ParseIPList(c.AllowIPs)
+	case config.NodeClientCert:
+		pool := x509.NewCertPool()
+		if pool.AppendCertsFromPEM([]byte(c.CAPEM)) {
+			n.roots = pool
+		}
 	case config.NodeQueue:
 		n.slots = make(chan struct{}, max(c.MaxActive, 1))
 	case config.NodeSwitch:
@@ -545,6 +551,12 @@ func (rt *Router) step(x *exchange, n *node, retryable bool) bool {
 
 	case config.NodeQueue:
 		return rt.queueStep(x, n, retryable) // more.go
+
+	case config.NodeForwardAuth:
+		return rt.forwardAuthStep(x, n, retryable) // identity.go
+
+	case config.NodeClientCert:
+		return rt.clientCertStep(x, n, retryable)
 
 	case config.NodeSigned:
 		return rt.signedStep(x, n, retryable) // signed.go

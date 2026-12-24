@@ -11,6 +11,8 @@ export type ApiNodeKind =
   | "signed"
   | "webhook"
   | "queue"
+  | "forward_auth"
+  | "client_cert"
   | "static"
   | "match"
   | "upstream"
@@ -178,6 +180,10 @@ export interface ApiNode {
   rules?: ApiRule[];
   /** split, balance switched off and letting traffic through: the cable everything takes (empty: the biggest share, the first) */
   pass_to?: string;
+  /** forward_auth: headers of the sign-in server's answer passed on to the service */
+  copy_headers?: string[];
+  /** client_cert: the CA (PEM) a caller's certificate must come from */
+  ca_pem?: string;
   /** static: the file manager folder served, and whether unknown addresses get index.html */
   folder?: string;
   spa?: boolean;

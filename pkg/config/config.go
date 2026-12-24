@@ -245,6 +245,10 @@ const (
 	NodeQueue NodeKind = "queue"
 	// answers with the files of a folder in the file manager
 	NodeStatic NodeKind = "static"
+	// asks your own sign-in server first; only a 2xx goes on
+	NodeForwardAuth NodeKind = "forward_auth"
+	// only callers with a certificate signed by the step's CA
+	NodeClientCert NodeKind = "client_cert"
 	// only calls a webhook sender really signed
 	NodeWebhook NodeKind = "webhook"
 
@@ -440,6 +444,11 @@ type Node struct {
 	// split, balance switched off and passing: the cable every request takes (its edge id;
 	// empty: a split's biggest share, a balancer's first cable)
 	PassTo string `json:"pass_to,omitempty"`
+	// forward_auth: asks Address; these headers of its answer go on to the service
+	CopyHeaders []string `json:"copy_headers,omitempty"`
+	// client_cert: the certificate authority (PEM) that must have signed the caller's
+	CAPEM string `json:"ca_pem,omitempty"`
+
 	// static: the folder to serve, and whether addresses with no file of their own get
 	// index.html (a single-page app)
 	Folder string `json:"folder,omitempty"`

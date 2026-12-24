@@ -1,6 +1,7 @@
 package router
 
 import (
+	"crypto/x509"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -147,6 +148,7 @@ type node struct {
 	active  atomic.Int64       // waiting room: visitors inside now
 	slots   chan struct{}      // queue: one place per request let through at once
 	times   []*node            // switch: its scheduled exits, each a window (key is the cable)
+	roots   *x509.CertPool     // client certificates: the CA a caller's must come from
 	loginMu sync.Mutex         // login: pairs that passed lately
 	logins  map[string]time.Time
 	rules   []bodyRule        // body rewrite (body.go)
@@ -661,7 +663,8 @@ func (rt *Router) walk(x *exchange, n *node, retryable bool) (failed bool) {
 		config.NodeLimit, config.NodeLogin, config.NodeCache, config.NodeMaintenance, config.NodeWaitroom,
 		config.NodeFirewall, config.NodeGeo, config.NodeClean,
 		config.NodeBan, config.NodeCORS, config.NodeBodyLimit, config.NodeCompress,
-		config.NodeAllow, config.NodeQuery, config.NodeSigned, config.NodeWebhook, config.NodeQueue:
+		config.NodeAllow, config.NodeQuery, config.NodeSigned, config.NodeWebhook, config.NodeQueue,
+		config.NodeForwardAuth, config.NodeClientCert:
 		return rt.step(x, n, retryable) // steps.go
 	}
 	rt.fail(x, http.StatusBadGateway, "no_route")

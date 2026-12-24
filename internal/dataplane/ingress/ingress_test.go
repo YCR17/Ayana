@@ -2,11 +2,15 @@ package ingress
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"io"
 	"log/slog"
+	"math/big"
 	"net"
 	"net/http"
 	"strings"
@@ -24,6 +28,20 @@ func freeAddr(t *testing.T) string {
 	}
 	defer ln.Close()
 	return ln.Addr().String()
+}
+
+func selfSigned(t *testing.T) *tls.Certificate {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Error(err)
+		return &tls.Certificate{}
+	}
+	tpl := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
+	if err != nil {
+		t.Error(err)
+	}
+	return &tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
 }
 
 func site(id, host, mode string) config.Domain {
@@ -84,14 +102,24 @@ func TestHTTPSWithLocalCA(t *testing.T) {
 	}
 	httpAddr, httpsAddr := freeAddr(t), freeAddr(t)
 	var gotTLS bool
+	var shown int // certificates the visitor showed
+	// A client-certificate step on the site: Caddy must ask the visitor for one.
+	app := func() config.Domain {
+		d := site("app", "app.localhost", "auto")
+		d.Routes.Nodes = append(d.Routes.Nodes, config.Node{ID: "cc", Kind: config.NodeClientCert})
+		return d
+	}
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotTLS = r.TLS != nil
+		if r.TLS != nil {
+			shown = len(r.TLS.PeerCertificates)
+		}
 		io.WriteString(w, "hello over "+r.Proto)
 	})
 	in := New(Config{HTTPAddr: httpAddr, HTTPSAddr: httpsAddr, DataDir: t.TempDir(), Log: slog.New(slog.NewTextHandler(io.Discard, nil))}, h)
 	t.Cleanup(func() { _ = in.Stop() })
 
-	if err := in.Apply([]config.Domain{site("app", "app.localhost", "auto")}); err != nil {
+	if err := in.Apply([]config.Domain{app()}); err != nil {
 		t.Fatal(err)
 	}
 	if !in.Running() {
@@ -119,7 +147,9 @@ func TestHTTPSWithLocalCA(t *testing.T) {
 		t.Fatal("the local CA root is not PEM")
 	}
 	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
-		TLSClientConfig:   &tls.Config{RootCAs: pool},
+		TLSClientConfig: &tls.Config{RootCAs: pool, GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+			return selfSigned(t), nil
+		}},
 		ForceAttemptHTTP2: true,
 		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
 			var d net.Dialer
@@ -134,6 +164,9 @@ func TestHTTPSWithLocalCA(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != 200 || !strings.HasPrefix(string(body), "hello over HTTP/2") || !gotTLS {
 		t.Fatalf("https answer: %d %q tls=%v", resp.StatusCode, body, gotTLS)
+	}
+	if shown != 1 {
+		t.Errorf("the visitor's certificate reaches the handler: %d", shown)
 	}
 	if resp.Header.Get("Alt-Svc") == "" {
 		t.Error("HTTP/3 should be advertised")
@@ -150,7 +183,7 @@ func TestHTTPSWithLocalCA(t *testing.T) {
 		return r.TLS.PeerCertificates[0].SerialNumber.String()
 	}
 	before := serial()
-	sites := []config.Domain{site("app", "app.localhost", "auto")}
+	sites := []config.Domain{app()}
 	if err := in.Renew(context.Background(), sites, "app"); err != nil {
 		t.Fatalf("renew: %v", err)
 	}

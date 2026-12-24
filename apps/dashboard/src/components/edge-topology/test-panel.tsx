@@ -192,6 +192,12 @@ export function dryRun(site: ApiDomain, req: Req, services: ApiService[]): { edg
       case "queue":
         steps.push({ word: stepLabel(n), detail: "waits for a place when it is full; 503 if none comes", state: "info" });
         return true;
+      case "forward_auth":
+        steps.push({ word: stepLabel(n), detail: "your sign-in server is asked first; only its yes passes", state: "info" });
+        return true;
+      case "client_cert":
+        steps.push({ word: stepLabel(n), detail: "only callers with a certificate from your CA pass; others get 403", state: "info" });
+        return true;
       case "signed":
         steps.push({ word: stepLabel(n), detail: "only a signed link that has not run out passes; others get 403", state: "info" });
         return true;

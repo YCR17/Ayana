@@ -116,7 +116,7 @@ func dropCookie(r *http.Request, name string) {
 }
 
 // ownHeaders are what only this edge may say to a service; a visitor's copies are dropped.
-var ownHeaders = []string{"X-Ayana-Caught", "X-Ayana-Ban-Step"}
+var ownHeaders = []string{"X-Ayana-Caught", "X-Ayana-Ban-Step", ClientCertHeader}
 
 func dropOwnHeaders(h http.Header) {
 	for _, k := range ownHeaders {

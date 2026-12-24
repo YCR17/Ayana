@@ -242,7 +242,8 @@ func oneWay(k config.NodeKind) bool {
 		config.NodeLimit, config.NodeLogin, config.NodeCache, config.NodeMaintenance, config.NodeWaitroom,
 		config.NodeFirewall, config.NodeGeo, config.NodeClean, config.NodePort,
 		config.NodeCORS, config.NodeBodyLimit, config.NodeCompress, config.NodeHTTPS,
-		config.NodeAllow, config.NodeQuery, config.NodeSigned, config.NodeWebhook, config.NodeQueue:
+		config.NodeAllow, config.NodeQuery, config.NodeSigned, config.NodeWebhook, config.NodeQueue,
+		config.NodeForwardAuth, config.NodeClientCert:
 		return true
 	}
 	return false
@@ -605,6 +606,14 @@ func routes(g config.RouteGraph, serviceIDs map[string]bool) []Problem {
 				add(path+".allow_ips", "list at least one address: nobody would get in")
 			}
 			addIPs(path+".allow_ips", n.AllowIPs)
+		case config.NodeForwardAuth:
+			if u, err := url.Parse(n.Address); err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+				add(path+".address", "write the full http:// or https:// address to ask")
+			}
+		case config.NodeClientCert:
+			if !x509.NewCertPool().AppendCertsFromPEM([]byte(n.CAPEM)) {
+				add(path+".ca_pem", "paste the certificate of your CA, in PEM (-----BEGIN CERTIFICATE-----)")
+			}
 		case config.NodeStatic:
 			if c, err := files.Clean(n.Folder); err != nil || c == "" {
 				add(path+".folder", "pick a folder from Files")
@@ -829,7 +838,8 @@ func routes(g config.RouteGraph, serviceIDs map[string]bool) []Problem {
 			config.NodeLimit, config.NodeLogin, config.NodeCache, config.NodeMaintenance, config.NodeWaitroom,
 			config.NodeFirewall, config.NodeGeo, config.NodeClean, config.NodePort,
 			config.NodeCORS, config.NodeBodyLimit, config.NodeCompress, config.NodeHTTPS,
-			config.NodeAllow, config.NodeQuery, config.NodeSigned, config.NodeWebhook, config.NodeQueue:
+			config.NodeAllow, config.NodeQuery, config.NodeSigned, config.NodeWebhook, config.NodeQueue,
+			config.NodeForwardAuth, config.NodeClientCert:
 			if len(es) > 1 {
 				add("routes", "%s %q can send to one step only", n.Kind, id)
 			}
