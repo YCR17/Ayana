@@ -237,6 +237,9 @@ const (
 	NodeBodyLimit NodeKind = "body_limit" // a request body bigger than this is refused (413)
 	NodeCompress  NodeKind = "compress"   // gzip text answers for visitors that accept it
 
+	NodeAllow NodeKind = "allow" // only the listed addresses go on; everyone else gets 403
+	NodeQuery NodeKind = "query" // set and remove query parameters
+
 	// A switch is worked by hand: it has as many cables out as you like, and every request
 	// takes the one picked (Node.Active).
 	NodeSwitch NodeKind = "switch"
@@ -420,6 +423,9 @@ type Node struct {
 	// split, balance switched off and passing: the cable every request takes (its edge id;
 	// empty: a split's biggest share, a balancer's first cable)
 	PassTo string `json:"pass_to,omitempty"`
+	// query: parameters to set, and to remove (a name ending in * is a prefix, like utm_*)
+	SetQuery    map[string]string `json:"set_query,omitempty"`
+	RemoveQuery []string          `json:"remove_query,omitempty"`
 	// switch: the cable every request takes (its edge id). Empty: none picked, requests go nowhere.
 	Active string `json:"active,omitempty"`
 	// maintenance: addresses that still get through; limit, login, firewall: addresses they let

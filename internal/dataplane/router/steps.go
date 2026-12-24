@@ -88,7 +88,7 @@ func prepare(n *node, p prep) {
 				}
 			}
 		}
-	case config.NodeMaintenance:
+	case config.NodeMaintenance, config.NodeAllow:
 		n.ips = edgeguard.ParseIPList(c.AllowIPs)
 	case config.NodeBan:
 		prepareBan(n, p) // bans.go
@@ -509,6 +509,12 @@ func (rt *Router) step(x *exchange, n *node, retryable bool) bool {
 
 	case config.NodeCompress:
 		return rt.compress(x, n, retryable)
+
+	case config.NodeAllow:
+		return rt.allowStep(x, n, retryable) // more.go
+
+	case config.NodeQuery:
+		return rt.queryStep(x, n, retryable)
 
 	case config.NodeCache:
 		return rt.cacheStep(x, n, retryable)

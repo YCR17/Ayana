@@ -93,6 +93,7 @@ export const stepGroups: { title: string; items: StepItem[] }[] = [
     items: [
       { choice: "rewrite", icon: Replace, word: "Rewrite path", hint: "/api/users becomes /users" },
       { choice: "headers", icon: Heading, word: "Headers", hint: "Set or remove, both ways" },
+      { choice: "query", icon: Search, word: "Query", hint: "Set or drop URL parameters" },
       { choice: "body_rewrite", icon: FileCode, word: "Rewrite body", hint: "Find and replace in pages, text or regex" },
     ],
   },
@@ -104,6 +105,7 @@ export const stepGroups: { title: string; items: StepItem[] }[] = [
       { choice: "limit", icon: Gauge, word: "Rate limit", hint: "So many a second per visitor or key" },
       { choice: "login", icon: KeyRound, word: "Login", hint: "People, API keys or a JWT" },
       { choice: "geo", icon: Globe, word: "Countries", hint: "Keep some out, or let only some in" },
+      { choice: "allow", icon: Network, word: "Only addresses", hint: "Your office or VPN, nobody else" },
       { choice: "cache", icon: Database, word: "Cache", hint: "Keep answers for a while" },
       { choice: "clean", icon: EyeOff, word: "Clean errors", hint: "Hide stack traces and secrets" },
       { choice: "ban", icon: Ban, word: "Ban", hint: "Decoy paths and repeat offenders, with a cable for the caught" },
@@ -158,6 +160,8 @@ export const stepIcon: Record<string, LucideIcon> = {
   cors: Link2,
   body_limit: Ruler,
   compress: Minimize2,
+  allow: Network,
+  query: Search,
 };
 /** A family's colours: the icon tile, and its name in the key. */
 export const familyTone: Record<StepFamily, { tile: string; dot: string; word: string }> = {
@@ -252,6 +256,8 @@ const stepTitle: Record<string, string> = {
   cors: "CORS",
   body_limit: "Size limit",
   compress: "Compress",
+  allow: "Only these addresses",
+  query: "Query",
   condition: "Condition",
 };
 
@@ -988,6 +994,8 @@ const moreForms: Record<string, true> = {
   cors: true,
   body_limit: true,
   compress: true,
+  allow: true,
+  query: true,
 };
 
 const emptyAuth = (kind: ApiAuth["kind"], was?: ApiAuth): ApiAuth => ({
@@ -1558,6 +1566,21 @@ function StepForm({
             ))}
           </div>
           {note(<>A request with a bigger body gets a 413 and never reaches {next}. Uploads sent in pieces are cut off at the limit.</>)}
+        </>
+      );
+    case "allow":
+      return (
+        <>
+          <LinesField id={`${f}-only`} label="Addresses that may pass (one a line)" rows={4} value={node.allow_ips ?? []} readOnly={readOnly} placeholder={"203.0.113.7\n10.0.0.0/8"} onCommit={(v) => onChange({ allow_ips: v }, "address list")} />
+          {note(<>Everyone else gets a 403 and never reaches {next}.</>)}
+        </>
+      );
+    case "query":
+      return (
+        <>
+          <LinesField id={`${f}-qr`} label="Remove (end with * for a prefix)" rows={3} value={node.remove_query ?? []} readOnly={readOnly} placeholder={"utm_*\nfbclid"} onCommit={(v) => onChange({ remove_query: v }, "query: removed")} />
+          <PairsField id={`${f}-qs`} label="Set" value={node.set_query ?? {}} readOnly={readOnly} placeholder="version: 2" onCommit={(v) => onChange({ set_query: v }, "query: set")} />
+          {note(<>Then on to {next}. Visitors still see the address they asked for.</>)}
         </>
       );
     case "compress":

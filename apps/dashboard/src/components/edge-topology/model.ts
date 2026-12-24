@@ -1604,11 +1604,15 @@ export type StepKind =
   | "cors"
   | "body_limit"
   | "compress"
+  | "allow"
+  | "query"
   | "condition"
   | "https";
 
 export const stepDefaults: Record<StepKind, Partial<ApiNode>> = {
   https: {},
+  allow: { allow_ips: ["192.168.0.0/16"] },
+  query: { remove_query: ["utm_*"] },
   ban: { ban_minutes: 30, ban_strikes: 0, ban_tarpit_sec: 0 },
   cors: { cors_origins: ["https://app.example.com"], cors_credentials: false },
   body_limit: { max_body_kb: 1024 },
@@ -1666,6 +1670,8 @@ export const stepWord: Record<StepKind, string> = {
   cors: "a CORS step",
   body_limit: "a size limit",
   compress: "a compression step",
+  allow: "an address list",
+  query: "a query step",
   condition: "a condition",
 };
 
@@ -1706,6 +1712,8 @@ export type StepChoice =
   | "cors"
   | "body_limit"
   | "compress"
+  | "allow"
+  | "query"
   | "secure_headers"
   | "condition"
   | "https";
@@ -1726,6 +1734,8 @@ export const stepChoices: Record<StepChoice, { kind: StepKind; props: Partial<Ap
   cors: { kind: "cors", props: {} },
   body_limit: { kind: "body_limit", props: {} },
   compress: { kind: "compress", props: {} },
+  allow: { kind: "allow", props: {} },
+  query: { kind: "query", props: {} },
   condition: { kind: "condition", props: {} },
   firewall: { kind: "firewall", props: {} },
   geo: { kind: "geo", props: {} },
@@ -1882,6 +1892,14 @@ export function stepLabel(n: ApiNode): string {
       return `Body ≤ ${sizeText(n.max_body_kb ?? 0)}`;
     case "compress":
       return "Compress";
+    case "allow": {
+      const k = n.allow_ips?.length ?? 0;
+      return `Only ${k === 1 ? n.allow_ips![0] : `${k} addresses`}`;
+    }
+    case "query": {
+      const k = Object.keys(n.set_query ?? {}).length + (n.remove_query?.length ?? 0);
+      return `Query · ${k}`;
+    }
     case "https":
       return "HTTPS";
     case "port":
@@ -1918,7 +1936,9 @@ export function stepFamily(kind: ApiNode["kind"]): StepFamily {
     case "rewrite":
     case "headers":
     case "body_rewrite":
+    case "query":
       return "change";
+    case "allow":
     case "limit":
     case "login":
     case "cache":
@@ -1942,13 +1962,13 @@ export function stepFamily(kind: ApiNode["kind"]): StepFamily {
 }
 
 /** Steps put in front of the everyday route when added (they pass traffic on). */
-const inFront: StepKind[] = ["splitter", "switch","chaos", "rewrite", "headers", "body_rewrite", "failover", "balance", "retry", "limit", "login", "cache", "maintenance", "waitroom", "firewall", "geo", "clean", "ban", "cors", "body_limit", "compress", "condition", "https"];
+const inFront: StepKind[] = ["splitter", "switch","chaos", "rewrite", "headers", "body_rewrite", "failover", "balance", "retry", "limit", "login", "cache", "maintenance", "waitroom", "firewall", "geo", "clean", "ban", "cors", "body_limit", "compress", "allow", "query", "condition", "https"];
 /** Steps added from a site's menu in front of the router, for every request of the site. */
-const siteWide: StepKind[] = ["limit", "login", "cache", "firewall", "geo", "clean", "cors", "body_limit", "compress", "https"];
+const siteWide: StepKind[] = ["limit", "login", "cache", "firewall", "geo", "clean", "cors", "body_limit", "compress", "allow", "query", "https"];
 export const isSiteWide = (k: StepKind) => siteWide.includes(k);
 /** One-way steps: one cable out; only these may stand in front of the router (validate.go oneWay). */
 export const oneWay = (k: ApiNode["kind"]) =>
-  ["chaos", "rewrite", "headers", "body_rewrite", "retry", "limit", "login", "cache", "maintenance", "waitroom", "firewall", "geo", "clean", "port", "cors", "body_limit", "compress", "https"].includes(k);
+  ["chaos", "rewrite", "headers", "body_rewrite", "retry", "limit", "login", "cache", "maintenance", "waitroom", "firewall", "geo", "clean", "port", "cors", "body_limit", "compress", "allow", "query", "https"].includes(k);
 
 /** A new port step: a group block's way in or out on the map (it passes requests on untouched). */
 export function addPort(site: ApiDomain): { site: ApiDomain; nodeId: string } {

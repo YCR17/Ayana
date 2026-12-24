@@ -652,7 +652,8 @@ func (rt *Router) walk(x *exchange, n *node, retryable bool) (failed bool) {
 	case config.NodeRewrite, config.NodeHeaders, config.NodeBodyRewrite, config.NodeFailover, config.NodeBalance, config.NodeRetry,
 		config.NodeLimit, config.NodeLogin, config.NodeCache, config.NodeMaintenance, config.NodeWaitroom,
 		config.NodeFirewall, config.NodeGeo, config.NodeClean,
-		config.NodeBan, config.NodeCORS, config.NodeBodyLimit, config.NodeCompress:
+		config.NodeBan, config.NodeCORS, config.NodeBodyLimit, config.NodeCompress,
+		config.NodeAllow, config.NodeQuery:
 		return rt.step(x, n, retryable) // steps.go
 	}
 	rt.fail(x, http.StatusBadGateway, "no_route")

@@ -189,6 +189,12 @@ export function dryRun(site: ApiDomain, req: Req, services: ApiService[]): { edg
       case "body_limit":
         steps.push({ word: stepLabel(n), detail: "a bigger request body is turned away: 413", state: "info" });
         return true;
+      case "allow":
+        steps.push({ word: stepLabel(n), detail: "only listed addresses pass; others get 403", state: "info" });
+        return true;
+      case "query":
+        steps.push({ word: stepLabel(n), detail: "query parameters set and removed", state: "info" });
+        return true;
       case "compress":
         steps.push({ word: stepLabel(n), detail: "text answers are gzipped for browsers that accept it", state: "info" });
         return true;

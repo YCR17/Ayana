@@ -130,6 +130,8 @@ const doChoices: { choice: StepChoice; icon: LucideIcon; word: string }[] = [
   { choice: "cache", icon: Database, word: "Cache" },
   { choice: "clean", icon: EyeOff, word: "Clean errors" },
   { choice: "body_limit", icon: Ruler, word: "Size limit" },
+  { choice: "allow", icon: Network, word: "Only addresses" },
+  { choice: "query", icon: Search, word: "Query" },
   { choice: "cors", icon: Link2, word: "CORS" },
   { choice: "secure_headers", icon: Lock, word: "Secure headers" },
   { choice: "compress", icon: Minimize2, word: "Compress" },

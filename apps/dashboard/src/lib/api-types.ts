@@ -6,6 +6,8 @@ export type ApiNodeKind =
   | "router"
   | "splitter"
   | "switch"
+  | "allow"
+  | "query"
   | "match"
   | "upstream"
   | "mirror"
@@ -170,6 +172,9 @@ export interface ApiNode {
   rules?: ApiRule[];
   /** split, balance switched off and letting traffic through: the cable everything takes (empty: the biggest share, the first) */
   pass_to?: string;
+  /** query: parameters to set and remove */
+  set_query?: Record<string, string>;
+  remove_query?: string[];
   /** switch: the cable every request takes (its edge id); empty: none picked */
   active?: string;
   /** maintenance: who still gets through; limit, login, firewall: who skips the check */
