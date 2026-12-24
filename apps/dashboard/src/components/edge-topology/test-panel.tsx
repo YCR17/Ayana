@@ -192,6 +192,15 @@ export function dryRun(site: ApiDomain, req: Req, services: ApiService[]): { edg
       case "queue":
         steps.push({ word: stepLabel(n), detail: "waits for a place when it is full; 503 if none comes", state: "info" });
         return true;
+      case "tap":
+        steps.push({ word: stepLabel(n), detail: "recorded when you have asked it to; nothing changes", state: "info" });
+        return true;
+      case "alert":
+        steps.push({ word: stepLabel(n), detail: "speaks up when answers go wrong; nothing changes", state: "info" });
+        return true;
+      case "bot_check":
+        steps.push({ word: stepLabel(n), detail: "scripts are asked to pass a browser check first", state: "info" });
+        return true;
       case "forward_auth":
         steps.push({ word: stepLabel(n), detail: "your sign-in server is asked first; only its yes passes", state: "info" });
         return true;

@@ -27,6 +27,9 @@ import {
   Ticket,
   UserCheck,
   BadgeCheck,
+  BellRing,
+  Bot,
+  Bug,
   Webhook,
   Lock,
   Minimize2,
@@ -61,6 +64,7 @@ import { FRONT_CABLE, fedBySite, findStep, frontOf, httpsOn, matchLabel as match
 import { SignedForm, WebhookForm } from "./signed-forms";
 import { SwitchTimes } from "./switch-times";
 import { StaticForm } from "./static-form";
+import { AlertForm, TapForm } from "./observe-forms";
 
 type StepItem = { choice: StepChoice; icon: LucideIcon; word: string; hint: string };
 
@@ -119,6 +123,9 @@ export const stepGroups: { title: string; items: StepItem[] }[] = [
       { choice: "client_cert", icon: BadgeCheck, word: "Client certificate", hint: "Only devices you gave one to" },
       { choice: "signed", icon: Ticket, word: "Signed links", hint: "Links that stop working" },
       { choice: "webhook", icon: Webhook, word: "Webhook check", hint: "GitHub, Stripe, Midtrans" },
+      { choice: "bot_check", icon: Bot, word: "Bot check", hint: "Scripts must pass a browser check" },
+      { choice: "tap", icon: Bug, word: "Tap", hint: "Record requests while you debug" },
+      { choice: "alert", icon: BellRing, word: "Alert", hint: "Telegram, Discord or a webhook" },
       { choice: "cache", icon: Database, word: "Cache", hint: "Keep answers for a while" },
       { choice: "clean", icon: EyeOff, word: "Clean errors", hint: "Hide stack traces and secrets" },
       { choice: "ban", icon: Ban, word: "Ban", hint: "Decoy paths and repeat offenders, with a cable for the caught" },
@@ -183,6 +190,9 @@ export const stepIcon: Record<string, LucideIcon> = {
   queue: Layers,
   forward_auth: UserCheck,
   client_cert: BadgeCheck,
+  tap: Bug,
+  alert: BellRing,
+  bot_check: Bot,
 };
 /** A family's colours: the icon tile, and its name in the key. */
 export const familyTone: Record<StepFamily, { tile: string; dot: string; word: string }> = {
@@ -283,6 +293,9 @@ const stepTitle: Record<string, string> = {
   queue: "Queue",
   forward_auth: "Sign-in server",
   client_cert: "Client certificate",
+  tap: "Tap",
+  alert: "Alert",
+  bot_check: "Bot check",
   signed: "Signed links",
   webhook: "Webhook check",
   condition: "Condition",
@@ -1028,6 +1041,9 @@ const moreForms: Record<string, true> = {
   queue: true,
   forward_auth: true,
   client_cert: true,
+  tap: true,
+  alert: true,
+  bot_check: true,
   query: true,
   signed: true,
   webhook: true,
@@ -1607,6 +1623,18 @@ function StepForm({
             ))}
           </div>
           {note(<>A request with a bigger body gets a 413 and never reaches {next}. Uploads sent in pieces are cut off at the limit.</>)}
+        </>
+      );
+    case "tap":
+      return <TapForm siteId={site?.id} node={node} />;
+    case "alert":
+      return <AlertForm siteId={site?.id} node={node} f={f} readOnly={readOnly} onChange={onChange} />;
+    case "bot_check":
+      return (
+        <>
+          <ToggleRow label="Check every visitor" hint="Off: only those that look like scripts" checked={!!node.challenge_all} onChange={(v) => !readOnly && onChange({ challenge_all: v }, `check every visitor ${v ? "on" : "off"}`)} />
+          <ToggleRow label="Let search engines by" hint="Known by name only, which a bot can fake" checked={!!node.allow_crawlers} onChange={(v) => !readOnly && onChange({ allow_crawlers: v }, `search engines ${v ? "by" : "checked"}`)} />
+          {note(<>The check is a moment of work in the browser, then a pass for 12 hours. Programs without a browser can’t reach {next}: leave APIs and webhooks out of it.</>)}
         </>
       );
     case "forward_auth":

@@ -249,6 +249,12 @@ const (
 	NodeForwardAuth NodeKind = "forward_auth"
 	// only callers with a certificate signed by the step's CA
 	NodeClientCert NodeKind = "client_cert"
+	// records requests for a few minutes, for debugging; changes nothing
+	NodeTap NodeKind = "tap"
+	// says when answers go wrong; changes nothing
+	NodeAlert NodeKind = "alert"
+	// a browser check for visitors that look like scripts
+	NodeBotCheck NodeKind = "bot_check"
 	// only calls a webhook sender really signed
 	NodeWebhook NodeKind = "webhook"
 
@@ -448,6 +454,15 @@ type Node struct {
 	CopyHeaders []string `json:"copy_headers,omitempty"`
 	// client_cert: the certificate authority (PEM) that must have signed the caller's
 	CAPEM string `json:"ca_pem,omitempty"`
+
+	// alert: where to say it (AlertVia "" or "webhook", "discord", "telegram"), at what share
+	// of failed answers (percent, 20 when 0); telegram keeps its bot token in Secret
+	AlertVia     string `json:"alert_via,omitempty"`
+	ChatID       string `json:"chat_id,omitempty"`
+	ErrorPercent int    `json:"error_percent,omitempty"`
+	// bot_check: ask every visitor, not only those that look like scripts; let search engines by
+	ChallengeAll  bool `json:"challenge_all,omitempty"`
+	AllowCrawlers bool `json:"allow_crawlers,omitempty"`
 
 	// static: the folder to serve, and whether addresses with no file of their own get
 	// index.html (a single-page app)

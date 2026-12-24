@@ -12,6 +12,9 @@ export type ApiNodeKind =
   | "webhook"
   | "queue"
   | "forward_auth"
+  | "tap"
+  | "alert"
+  | "bot_check"
   | "client_cert"
   | "static"
   | "match"
@@ -184,6 +187,13 @@ export interface ApiNode {
   copy_headers?: string[];
   /** client_cert: the CA (PEM) a caller's certificate must come from */
   ca_pem?: string;
+  /** alert: where to say it, the telegram chat, and the share of failed answers (percent) */
+  alert_via?: "webhook" | "discord" | "telegram";
+  chat_id?: string;
+  error_percent?: number;
+  /** bot_check: ask every visitor, not only scripts; let search engines by */
+  challenge_all?: boolean;
+  allow_crawlers?: boolean;
   /** static: the file manager folder served, and whether unknown addresses get index.html */
   folder?: string;
   spa?: boolean;

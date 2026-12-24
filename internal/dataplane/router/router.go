@@ -1,10 +1,10 @@
 package router
 
 import (
-	"crypto/x509"
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -56,6 +56,7 @@ type Router struct {
 	misrouted map[string]int64 // loopback hosts seen through a proxy: a tunnel rewriting Host
 
 	files *files.Store // static-files steps serve from here (static.go)
+	watch watchers     // what tap and alert steps remember (observe.go)
 
 	ext extensions // GeoIP and developers' local tunnels: extensions.go
 }
@@ -664,7 +665,7 @@ func (rt *Router) walk(x *exchange, n *node, retryable bool) (failed bool) {
 		config.NodeFirewall, config.NodeGeo, config.NodeClean,
 		config.NodeBan, config.NodeCORS, config.NodeBodyLimit, config.NodeCompress,
 		config.NodeAllow, config.NodeQuery, config.NodeSigned, config.NodeWebhook, config.NodeQueue,
-		config.NodeForwardAuth, config.NodeClientCert:
+		config.NodeForwardAuth, config.NodeClientCert, config.NodeTap, config.NodeAlert, config.NodeBotCheck:
 		return rt.step(x, n, retryable) // steps.go
 	}
 	rt.fail(x, http.StatusBadGateway, "no_route")

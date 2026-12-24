@@ -1254,6 +1254,7 @@ function stepWarning(site: ApiDomain, n: ApiNode): string | undefined {
   if (n.kind === "static" && !n.folder) return "pick a folder";
   if (n.kind === "forward_auth" && !n.address) return "write the address to ask";
   if (n.kind === "client_cert" && !n.ca_pem) return "paste your CA";
+  if (n.kind === "alert" && (n.alert_via === "telegram" ? !(n.has_secret || n.secret) || !n.chat_id : !n.address)) return "say where to send";
   if ((n.kind === "signed" || n.kind === "webhook") && !n.has_secret && !n.secret) return "set the key";
   if (n.kind === "geo" && n.geo?.mode === "allow" && !n.geo.block_countries.length) return "lets nobody in: list countries";
   if (n.kind === "condition") {
@@ -1619,6 +1620,9 @@ export type StepKind =
   | "queue"
   | "forward_auth"
   | "client_cert"
+  | "tap"
+  | "alert"
+  | "bot_check"
   | "condition"
   | "https";
 
@@ -1627,6 +1631,9 @@ export const stepDefaults: Record<StepKind, Partial<ApiNode>> = {
   queue: { max_active: 50, timeout_ms: 2000 },
   forward_auth: { copy_headers: ["Remote-User", "Remote-Email"] },
   client_cert: {},
+  tap: {},
+  alert: { alert_via: "webhook", error_percent: 20 },
+  bot_check: { allow_crawlers: true },
   signed: {},
   webhook: { scheme: "github" },
   allow: { allow_ips: ["192.168.0.0/16"] },
@@ -1697,6 +1704,9 @@ export const stepWord: Record<StepKind, string> = {
   queue: "a queue",
   forward_auth: "a sign-in server check",
   client_cert: "a client certificate check",
+  tap: "a tap",
+  alert: "an alert",
+  bot_check: "a bot check",
   condition: "a condition",
 };
 
@@ -1745,6 +1755,9 @@ export type StepChoice =
   | "queue"
   | "forward_auth"
   | "client_cert"
+  | "tap"
+  | "alert"
+  | "bot_check"
   | "secure_headers"
   | "condition"
   | "https";
@@ -1772,6 +1785,9 @@ export const stepChoices: Record<StepChoice, { kind: StepKind; props: Partial<Ap
   queue: { kind: "queue", props: {} },
   forward_auth: { kind: "forward_auth", props: {} },
   client_cert: { kind: "client_cert", props: {} },
+  tap: { kind: "tap", props: {} },
+  alert: { kind: "alert", props: {} },
+  bot_check: { kind: "bot_check", props: {} },
   condition: { kind: "condition", props: {} },
   firewall: { kind: "firewall", props: {} },
   geo: { kind: "geo", props: {} },
@@ -1941,6 +1957,12 @@ export function stepLabel(n: ApiNode): string {
     }
     case "queue":
       return `Queue · ${n.max_active ?? 0}`;
+    case "tap":
+      return "Tap";
+    case "alert":
+      return `Alert · ${{ webhook: "webhook", discord: "Discord", telegram: "Telegram" }[n.alert_via ?? "webhook"]}`;
+    case "bot_check":
+      return "Bot check";
     case "forward_auth":
       return "Sign-in server";
     case "client_cert":
@@ -1992,6 +2014,9 @@ export function stepFamily(kind: ApiNode["kind"]): StepFamily {
     case "webhook":
     case "forward_auth":
     case "client_cert":
+    case "tap":
+    case "alert":
+    case "bot_check":
     case "queue":
     case "limit":
     case "login":
@@ -2016,13 +2041,13 @@ export function stepFamily(kind: ApiNode["kind"]): StepFamily {
 }
 
 /** Steps put in front of the everyday route when added (they pass traffic on). */
-const inFront: StepKind[] = ["splitter", "switch","chaos", "rewrite", "headers", "body_rewrite", "failover", "balance", "retry", "limit", "login", "cache", "maintenance", "waitroom", "firewall", "geo", "clean", "ban", "cors", "body_limit", "compress", "allow", "query", "signed", "webhook", "queue", "forward_auth", "client_cert", "condition", "https"];
+const inFront: StepKind[] = ["splitter", "switch","chaos", "rewrite", "headers", "body_rewrite", "failover", "balance", "retry", "limit", "login", "cache", "maintenance", "waitroom", "firewall", "geo", "clean", "ban", "cors", "body_limit", "compress", "allow", "query", "signed", "webhook", "queue", "forward_auth", "client_cert", "tap", "alert", "bot_check", "condition", "https"];
 /** Steps added from a site's menu in front of the router, for every request of the site. */
-const siteWide: StepKind[] = ["limit", "login", "cache", "firewall", "geo", "clean", "cors", "body_limit", "compress", "allow", "query", "signed", "webhook", "queue", "forward_auth", "client_cert", "https"];
+const siteWide: StepKind[] = ["limit", "login", "cache", "firewall", "geo", "clean", "cors", "body_limit", "compress", "allow", "query", "signed", "webhook", "queue", "forward_auth", "client_cert", "tap", "alert", "bot_check", "https"];
 export const isSiteWide = (k: StepKind) => siteWide.includes(k);
 /** One-way steps: one cable out; only these may stand in front of the router (validate.go oneWay). */
 export const oneWay = (k: ApiNode["kind"]) =>
-  ["chaos", "rewrite", "headers", "body_rewrite", "retry", "limit", "login", "cache", "maintenance", "waitroom", "firewall", "geo", "clean", "port", "cors", "body_limit", "compress", "allow", "query", "signed", "webhook", "queue", "forward_auth", "client_cert", "https"].includes(k);
+  ["chaos", "rewrite", "headers", "body_rewrite", "retry", "limit", "login", "cache", "maintenance", "waitroom", "firewall", "geo", "clean", "port", "cors", "body_limit", "compress", "allow", "query", "signed", "webhook", "queue", "forward_auth", "client_cert", "tap", "alert", "bot_check", "https"].includes(k);
 
 /** A new port step: a group block's way in or out on the map (it passes requests on untouched). */
 export function addPort(site: ApiDomain): { site: ApiDomain; nodeId: string } {

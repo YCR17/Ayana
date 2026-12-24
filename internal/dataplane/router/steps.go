@@ -552,6 +552,15 @@ func (rt *Router) step(x *exchange, n *node, retryable bool) bool {
 	case config.NodeQueue:
 		return rt.queueStep(x, n, retryable) // more.go
 
+	case config.NodeTap:
+		return rt.tapStep(x, n, retryable) // observe.go
+
+	case config.NodeAlert:
+		return rt.alertStep(x, n, retryable)
+
+	case config.NodeBotCheck:
+		return rt.botStep(x, n, retryable) // botcheck.go
+
 	case config.NodeForwardAuth:
 		return rt.forwardAuthStep(x, n, retryable) // identity.go
 
