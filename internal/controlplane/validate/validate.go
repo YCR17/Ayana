@@ -871,6 +871,9 @@ func routes(g config.RouteGraph, serviceIDs map[string]bool) []Problem {
 				seen[e.Branch] = true
 			}
 		case config.NodeSplitter:
+			if c := nodes[id].Canary; c != "" && (len(es) != 2 || es[0].ID != c && es[1].ID != c) {
+				add("routes", "the canary of split %q needs exactly two branches: the old and the new", id)
+			}
 			sum := 0
 			for _, e := range es {
 				if e.Weight == nil {

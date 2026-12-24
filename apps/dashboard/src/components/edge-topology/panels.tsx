@@ -65,6 +65,7 @@ import { SignedForm, WebhookForm } from "./signed-forms";
 import { SwitchTimes } from "./switch-times";
 import { StaticForm } from "./static-form";
 import { AlertForm, TapForm } from "./observe-forms";
+import { CanaryForm } from "./canary-form";
 
 type StepItem = { choice: StepChoice; icon: LucideIcon; word: string; hint: string };
 
@@ -475,10 +476,19 @@ export function StepPanel({
       {node.kind === "splitter" && (
         <div className="flex flex-col gap-4">
           {outs.length === 0 && <p className="text-[13px] text-muted">No branches yet. Drag from the split’s dot to a service.</p>}
-          {outs.map((e) => (
+          {outs.length === 2 && (
+            <ToggleRow
+              label="Canary that ramps by itself"
+              hint="More to the new version while it behaves"
+              checked={!!node.canary}
+              onChange={(v) => !readOnly && onChange({ canary: v ? [...outs].sort((a, b) => (a.weight ?? 0) - (b.weight ?? 0))[0].id : undefined }, `canary ${v ? "on" : "off"}`)}
+            />
+          )}
+          {node.canary && <CanaryForm siteId={site.id} node={node} f={f} exits={outs.map((e) => ({ id: e.id, name: nodeName(site, e.to, services) }))} readOnly={readOnly} onChange={onChange} />}
+          {!node.canary && outs.map((e) => (
             <Slider key={e.id + (e.weight ?? 0)} id={`${f}-${e.id}`} label={nodeName(site, e.to, services)} value={e.weight ?? 0} readOnly={readOnly} onCommit={(w) => onEdgeWeight(e.id, w)} />
           ))}
-          {outs.length > 0 && <p className="text-[12.5px] text-muted">The other branches share what is left. Drag from the split to add one.</p>}
+          {!node.canary && outs.length > 0 && <p className="text-[12.5px] text-muted">The other branches share what is left. Drag from the split to add one.</p>}
           <Choice
             label="Keep a visitor on the same branch"
             value={node.sticky_by ?? ""}

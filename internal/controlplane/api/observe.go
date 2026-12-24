@@ -70,6 +70,24 @@ func (s *Server) stopTap(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// canary is where a split's canary stands; POST starts it over.
+func (s *Server) canary(w http.ResponseWriter, r *http.Request) {
+	n, ok := s.stepOf(w, r, config.NodeSplitter)
+	if !ok {
+		return
+	}
+	if n.Canary == "" {
+		reply(w, http.StatusNotFound, apiError{Error: "This split runs no canary"})
+		return
+	}
+	id := r.PathValue("id")
+	if r.Method == http.MethodPost {
+		s.Router.RestartCanary(id, n.ID, n.Canary)
+		s.Log.Info("canary restarted", "site", id, "step", n.ID)
+	}
+	reply(w, http.StatusOK, s.Router.Canary(id, n.ID, n.Canary))
+}
+
 // testAlert sends one message with the step's saved settings.
 func (s *Server) testAlert(w http.ResponseWriter, r *http.Request) {
 	n, ok := s.stepOf(w, r, config.NodeAlert)

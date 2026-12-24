@@ -675,6 +675,9 @@ func (rt *Router) walk(x *exchange, n *node, retryable bool) (failed bool) {
 // split picks a branch by weight among available targets; on a retryable failure it tries
 // the next branch once (passive retry).
 func (rt *Router) split(x *exchange, n *node, retryable bool) bool {
+	if n.cfg.Canary != "" {
+		return rt.canary(x, n, retryable) // canary.go
+	}
 	now := time.Now()
 	var cands []*link
 	total := 0

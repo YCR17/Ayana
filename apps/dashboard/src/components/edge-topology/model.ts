@@ -1027,7 +1027,7 @@ function layoutInner(state: ApiEdgeState, opts: Parameters<typeof layout>[1]): {
                   ? "caught"
                   : "";
         const parts = [
-          src?.kind === "splitter" ? `${e.weight ?? 0}%` : src?.kind === "switch" ? (e.name ?? "") : order === 0 ? "main" : order > 0 ? `backup ${order}` : branchWord,
+          src?.kind === "splitter" ? (src.canary ? (src.canary === e.id ? "new" : "old") : `${e.weight ?? 0}%`) :src?.kind === "switch" ? (e.name ?? "") : order === 0 ? "main" : order > 0 ? `backup ${order}` : branchWord,
           r > 0 ? `${guess ? "≈ " : ""}${fmtRate(r)}` : "",
           eErr >= 5 ? `${eErr.toFixed(0)}% err` : "",
         ].filter(Boolean);
@@ -1882,7 +1882,7 @@ const ttlText = (s: number) => (s >= 3600 && s % 3600 === 0 ? `${s / 3600} h` : 
 export function stepLabel(n: ApiNode): string {
   switch (n.kind) {
     case "splitter":
-      return "Split";
+      return n.canary ? "Canary" : "Split";
     case "switch":
       return "Switch";
     case "match":
@@ -2149,6 +2149,7 @@ export function propsOf(n: ApiNode): Partial<ApiNode> {
   delete p.y;
   delete p.active; // names one of its cables, which a loose step does not take along
   delete p.schedule; // so do its times
+  delete p.canary; // and its new version
   return p;
 }
 
@@ -2856,6 +2857,8 @@ function rebalance(d: ApiDomain) {
     }
     if (n.kind !== "splitter") continue;
     const outs = d.routes.edges.filter((e) => e.from === n.id);
+    // A canary is between an old and a new version: with a branch gone or added it is a plain split.
+    if (n.canary && (outs.length !== 2 || !outs.some((e) => e.id === n.canary))) delete n.canary;
     const sum = outs.reduce((a, e) => a + (e.weight ?? 0), 0);
     if (!outs.length || sum === 100) continue;
     if (sum === 0) {

@@ -194,6 +194,11 @@ export interface ApiNode {
   /** bot_check: ask every visitor, not only scripts; let search engines by */
   challenge_all?: boolean;
   allow_crawlers?: boolean;
+  /** splitter: the cable to the new version, ramped by itself; its limits */
+  canary?: string;
+  canary_minutes?: number;
+  canary_errors?: number;
+  canary_ms?: number;
   /** static: the file manager folder served, and whether unknown addresses get index.html */
   folder?: string;
   spa?: boolean;

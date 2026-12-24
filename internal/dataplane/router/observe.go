@@ -45,11 +45,12 @@ type tapState struct {
 	entries []TapEntry
 }
 
-// watchers is what the tap and alert steps remember, keyed "site/step".
+// watchers is what tap, alert and canary steps remember, keyed "site/step".
 type watchers struct {
-	mu     sync.Mutex
-	taps   map[string]*tapState
-	alerts map[string]*alertState
+	mu       sync.Mutex
+	taps     map[string]*tapState
+	alerts   map[string]*alertState
+	canaries map[string]*canaryState // keyed "site/step/cable"
 }
 
 // StartTap records what passes a tap step for a while (at most 30 minutes), from empty.

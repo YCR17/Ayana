@@ -199,6 +199,8 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("POST /v1/domains/{id}/steps/{node}/tap", s.startTap)
 	m.HandleFunc("DELETE /v1/domains/{id}/steps/{node}/tap", s.stopTap)
 	m.HandleFunc("POST /v1/domains/{id}/steps/{node}/alert-test", s.testAlert)
+	m.HandleFunc("GET /v1/domains/{id}/steps/{node}/canary", s.canary)
+	m.HandleFunc("POST /v1/domains/{id}/steps/{node}/canary", s.canary)
 	m.HandleFunc("GET /v1/domains/{id}/bans", s.bans)
 	m.HandleFunc("DELETE /v1/domains/{id}/bans/{node}", s.unban)
 	m.HandleFunc("GET /v1/requests/{ray}", s.getRequest)

@@ -464,6 +464,14 @@ type Node struct {
 	ChallengeAll  bool `json:"challenge_all,omitempty"`
 	AllowCrawlers bool `json:"allow_crawlers,omitempty"`
 
+	// splitter: the cable to the new version turns it into a canary that ramps by itself,
+	// a level every CanaryMinutes (10 when 0), and goes back when more than CanaryErrors
+	// percent fail (5 when 0) or answers take over CanaryMs on average (0: not looked at)
+	Canary        string `json:"canary,omitempty"`
+	CanaryMinutes int    `json:"canary_minutes,omitempty"`
+	CanaryErrors  int    `json:"canary_errors,omitempty"`
+	CanaryMs      int    `json:"canary_ms,omitempty"`
+
 	// static: the folder to serve, and whether addresses with no file of their own get
 	// index.html (a single-page app)
 	Folder string `json:"folder,omitempty"`
