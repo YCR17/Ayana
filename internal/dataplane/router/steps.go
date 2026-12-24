@@ -516,6 +516,12 @@ func (rt *Router) step(x *exchange, n *node, retryable bool) bool {
 	case config.NodeQuery:
 		return rt.queryStep(x, n, retryable)
 
+	case config.NodeSigned:
+		return rt.signedStep(x, n, retryable) // signed.go
+
+	case config.NodeWebhook:
+		return rt.webhookStep(x, n, retryable)
+
 	case config.NodeCache:
 		return rt.cacheStep(x, n, retryable)
 

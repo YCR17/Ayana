@@ -241,7 +241,7 @@ func oneWay(k config.NodeKind) bool {
 		config.NodeLimit, config.NodeLogin, config.NodeCache, config.NodeMaintenance, config.NodeWaitroom,
 		config.NodeFirewall, config.NodeGeo, config.NodeClean, config.NodePort,
 		config.NodeCORS, config.NodeBodyLimit, config.NodeCompress, config.NodeHTTPS,
-		config.NodeAllow, config.NodeQuery:
+		config.NodeAllow, config.NodeQuery, config.NodeSigned, config.NodeWebhook:
 		return true
 	}
 	return false
@@ -601,6 +601,23 @@ func routes(g config.RouteGraph, serviceIDs map[string]bool) []Problem {
 				add(path+".allow_ips", "list at least one address: nobody would get in")
 			}
 			addIPs(path+".allow_ips", n.AllowIPs)
+		case config.NodeSigned, config.NodeWebhook:
+			if n.Secret == "" && !n.HasSecret {
+				add(path+".secret", "set the key")
+			} else if n.Kind == config.NodeSigned && n.Secret != "" && len(n.Secret) < 16 {
+				add(path+".secret", "use at least 16 characters")
+			}
+			if n.Kind == config.NodeWebhook {
+				switch n.Scheme {
+				case "github", "stripe", "midtrans":
+				case "hmac":
+					if strings.TrimSpace(n.SigHeader) == "" {
+						add(path+".signature_header", "name the header that carries the signature")
+					}
+				default:
+					add(path+".scheme", "pick GitHub, Stripe, Midtrans or a plain HMAC")
+				}
+			}
 		case config.NodeQuery:
 			for k := range n.SetQuery {
 				if strings.TrimSpace(k) == "" {
@@ -774,7 +791,7 @@ func routes(g config.RouteGraph, serviceIDs map[string]bool) []Problem {
 			config.NodeLimit, config.NodeLogin, config.NodeCache, config.NodeMaintenance, config.NodeWaitroom,
 			config.NodeFirewall, config.NodeGeo, config.NodeClean, config.NodePort,
 			config.NodeCORS, config.NodeBodyLimit, config.NodeCompress, config.NodeHTTPS,
-			config.NodeAllow, config.NodeQuery:
+			config.NodeAllow, config.NodeQuery, config.NodeSigned, config.NodeWebhook:
 			if len(es) > 1 {
 				add("routes", "%s %q can send to one step only", n.Kind, id)
 			}

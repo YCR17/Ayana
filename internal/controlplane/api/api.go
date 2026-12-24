@@ -192,6 +192,7 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("POST /v1/domains/{id}/waf/exclusions", s.addExclusion)
 	m.HandleFunc("GET /v1/domains/{id}/cache", s.cacheStats)
 	m.HandleFunc("POST /v1/domains/{id}/cache/purge", s.purgeCache)
+	m.HandleFunc("POST /v1/domains/{id}/steps/{node}/link", s.signLink)
 	m.HandleFunc("GET /v1/domains/{id}/bans", s.bans)
 	m.HandleFunc("DELETE /v1/domains/{id}/bans/{node}", s.unban)
 	m.HandleFunc("GET /v1/requests/{ray}", s.getRequest)
@@ -613,6 +614,8 @@ func publicNodes(ns []config.Node) []config.Node {
 	for i, n := range ns {
 		n.HasLogin = n.LoginHash != ""
 		n.LoginHash, n.LoginPassword = "", ""
+		n.HasSecret = n.Secret != ""
+		n.Secret = ""
 		if n.Auth != nil {
 			for _, u := range n.Auth.Users {
 				n.HasLogin = n.HasLogin || u.Hash != ""
@@ -673,6 +676,20 @@ func keepSecrets(next *config.Domain, cur config.Domain) {
 			next.Pipeline.Auth.APIKeys[i].Hash = keys[k.ID]
 		}
 	}
+	// A step sent back without a new key keeps the one it has.
+	stored := map[string]string{}
+	config.EachNode(cur.Routes.Nodes, func(n *config.Node) {
+		if n.Secret != "" {
+			stored[n.ID] = n.Secret
+		}
+	})
+	config.EachNode(next.Routes.Nodes, func(n *config.Node) {
+		if n.Secret == "" {
+			n.Secret = stored[n.ID]
+		}
+		n.HasSecret = n.Secret != ""
+	})
+
 	// A login step sent back without a new password keeps its hash, while its user is the same.
 	// Steps inside conditions too.
 	logins := map[string]config.Node{}

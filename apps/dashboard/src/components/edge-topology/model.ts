@@ -1248,6 +1248,7 @@ function stepWarning(site: ApiDomain, n: ApiNode): string | undefined {
     if (n.auth.kind === "api_key" && !n.auth.api_keys.length) return "make a key";
     if (n.auth.kind === "jwt" && !n.auth.jwt?.jwks_url) return "add the JWKS URL";
   } else if (n.kind === "login" && !n.has_login && !n.login_password) return "set a password";
+  if ((n.kind === "signed" || n.kind === "webhook") && !n.has_secret && !n.secret) return "set the key";
   if (n.kind === "geo" && n.geo?.mode === "allow" && !n.geo.block_countries.length) return "lets nobody in: list countries";
   if (n.kind === "condition") {
     if (!n.rules?.length) return "add a rule";
@@ -1606,11 +1607,15 @@ export type StepKind =
   | "compress"
   | "allow"
   | "query"
+  | "signed"
+  | "webhook"
   | "condition"
   | "https";
 
 export const stepDefaults: Record<StepKind, Partial<ApiNode>> = {
   https: {},
+  signed: {},
+  webhook: { scheme: "github" },
   allow: { allow_ips: ["192.168.0.0/16"] },
   query: { remove_query: ["utm_*"] },
   ban: { ban_minutes: 30, ban_strikes: 0, ban_tarpit_sec: 0 },
@@ -1672,6 +1677,8 @@ export const stepWord: Record<StepKind, string> = {
   compress: "a compression step",
   allow: "an address list",
   query: "a query step",
+  signed: "a signed-links step",
+  webhook: "a webhook check",
   condition: "a condition",
 };
 
@@ -1714,6 +1721,8 @@ export type StepChoice =
   | "compress"
   | "allow"
   | "query"
+  | "signed"
+  | "webhook"
   | "secure_headers"
   | "condition"
   | "https";
@@ -1736,6 +1745,8 @@ export const stepChoices: Record<StepChoice, { kind: StepKind; props: Partial<Ap
   compress: { kind: "compress", props: {} },
   allow: { kind: "allow", props: {} },
   query: { kind: "query", props: {} },
+  signed: { kind: "signed", props: {} },
+  webhook: { kind: "webhook", props: {} },
   condition: { kind: "condition", props: {} },
   firewall: { kind: "firewall", props: {} },
   geo: { kind: "geo", props: {} },
@@ -1900,6 +1911,10 @@ export function stepLabel(n: ApiNode): string {
       const k = Object.keys(n.set_query ?? {}).length + (n.remove_query?.length ?? 0);
       return `Query · ${k}`;
     }
+    case "signed":
+      return "Signed links";
+    case "webhook":
+      return `Webhook · ${{ github: "GitHub", stripe: "Stripe", midtrans: "Midtrans", hmac: "HMAC" }[n.scheme ?? "hmac"]}`;
     case "https":
       return "HTTPS";
     case "port":
@@ -1939,6 +1954,8 @@ export function stepFamily(kind: ApiNode["kind"]): StepFamily {
     case "query":
       return "change";
     case "allow":
+    case "signed":
+    case "webhook":
     case "limit":
     case "login":
     case "cache":
@@ -1962,13 +1979,13 @@ export function stepFamily(kind: ApiNode["kind"]): StepFamily {
 }
 
 /** Steps put in front of the everyday route when added (they pass traffic on). */
-const inFront: StepKind[] = ["splitter", "switch","chaos", "rewrite", "headers", "body_rewrite", "failover", "balance", "retry", "limit", "login", "cache", "maintenance", "waitroom", "firewall", "geo", "clean", "ban", "cors", "body_limit", "compress", "allow", "query", "condition", "https"];
+const inFront: StepKind[] = ["splitter", "switch","chaos", "rewrite", "headers", "body_rewrite", "failover", "balance", "retry", "limit", "login", "cache", "maintenance", "waitroom", "firewall", "geo", "clean", "ban", "cors", "body_limit", "compress", "allow", "query", "signed", "webhook", "condition", "https"];
 /** Steps added from a site's menu in front of the router, for every request of the site. */
-const siteWide: StepKind[] = ["limit", "login", "cache", "firewall", "geo", "clean", "cors", "body_limit", "compress", "allow", "query", "https"];
+const siteWide: StepKind[] = ["limit", "login", "cache", "firewall", "geo", "clean", "cors", "body_limit", "compress", "allow", "query", "signed", "webhook", "https"];
 export const isSiteWide = (k: StepKind) => siteWide.includes(k);
 /** One-way steps: one cable out; only these may stand in front of the router (validate.go oneWay). */
 export const oneWay = (k: ApiNode["kind"]) =>
-  ["chaos", "rewrite", "headers", "body_rewrite", "retry", "limit", "login", "cache", "maintenance", "waitroom", "firewall", "geo", "clean", "port", "cors", "body_limit", "compress", "allow", "query", "https"].includes(k);
+  ["chaos", "rewrite", "headers", "body_rewrite", "retry", "limit", "login", "cache", "maintenance", "waitroom", "firewall", "geo", "clean", "port", "cors", "body_limit", "compress", "allow", "query", "signed", "webhook", "https"].includes(k);
 
 /** A new port step: a group block's way in or out on the map (it passes requests on untouched). */
 export function addPort(site: ApiDomain): { site: ApiDomain; nodeId: string } {

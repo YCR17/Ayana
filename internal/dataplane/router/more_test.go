@@ -1,9 +1,17 @@
 package router
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"crypto/sha512"
+	"encoding/hex"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"ayana/pkg/config"
 )
@@ -27,6 +35,79 @@ func TestAllowOnly(t *testing.T) {
 	}
 	if rec := from(rt, "198.51.100.1", "/"); rec.Code != http.StatusForbidden {
 		t.Fatalf("any other is turned away: %d", rec.Code)
+	}
+}
+
+func TestSignedLinks(t *testing.T) {
+	rt := one(t, config.Node{Kind: config.NodeSigned, Secret: "0123456789abcdef"}, ok)
+	code := func(target string) int { return from(rt, "192.0.2.1", target).Code }
+	if got := code("/f/a.zip?" + config.SignedQuery("0123456789abcdef", "/f/a.zip", time.Hour)); got != 200 {
+		t.Fatalf("a signed link: %d", got)
+	}
+	for name, target := range map[string]string{
+		"no signature": "/f/a.zip",
+		"another path": "/f/b.zip?" + config.SignedQuery("0123456789abcdef", "/f/a.zip", time.Hour),
+		"another key":  "/f/a.zip?" + config.SignedQuery("something-else-here", "/f/a.zip", time.Hour),
+		"ran out":      "/f/a.zip?" + config.SignedQuery("0123456789abcdef", "/f/a.zip", -time.Minute),
+	} {
+		if got := code(target); got != http.StatusForbidden {
+			t.Errorf("%s: %d", name, got)
+		}
+	}
+}
+
+func TestWebhookSignatures(t *testing.T) {
+	const key = "whsec_test"
+	body := []byte(`{"a":1}`)
+	now := time.Now()
+	sum := func(s string) string {
+		m := hmac.New(sha256.New, []byte(key))
+		m.Write([]byte(s))
+		return hex.EncodeToString(m.Sum(nil))
+	}
+	ts := strconv.FormatInt(now.Unix(), 10)
+	mid := sha512.Sum512([]byte("o1" + "200" + "10.00" + key))
+	for name, c := range map[string]struct {
+		node config.Node
+		h    http.Header
+		body []byte
+	}{
+		"github":   {config.Node{Scheme: "github"}, http.Header{"X-Hub-Signature-256": {"sha256=" + sum(string(body))}}, body},
+		"stripe":   {config.Node{Scheme: "stripe"}, http.Header{"Stripe-Signature": {"t=" + ts + ",v1=" + sum(ts+"."+string(body))}}, body},
+		"hmac":     {config.Node{Scheme: "hmac", SigHeader: "X-Sig"}, http.Header{"X-Sig": {sum(string(body))}}, body},
+		"midtrans": {config.Node{Scheme: "midtrans"}, http.Header{}, []byte(`{"order_id":"o1","status_code":"200","gross_amount":"10.00","signature_key":"` + hex.EncodeToString(mid[:]) + `"}`)},
+	} {
+		c.node.Secret = key
+		if !webhookSigned(c.node, c.h, c.body, now) {
+			t.Errorf("%s: a signed call is refused", name)
+		}
+		c.node.Secret = "another"
+		if webhookSigned(c.node, c.h, c.body, now) {
+			t.Errorf("%s: a call signed with another key gets in", name)
+		}
+	}
+}
+
+func TestWebhookStep(t *testing.T) {
+	rt := one(t, config.Node{Kind: config.NodeWebhook, Scheme: "hmac", SigHeader: "X-Sig", Secret: "k"},
+		func(w http.ResponseWriter, r *http.Request) { _, _ = io.Copy(w, r.Body) })
+	m := hmac.New(sha256.New, []byte("k"))
+	m.Write([]byte("payload"))
+	send := func(sig string, size int64) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", "http://shop.example.com/hook", strings.NewReader("payload"))
+		req.ContentLength = size
+		req.Header.Set("X-Sig", sig)
+		rec := httptest.NewRecorder()
+		rt.ServeHTTP(rec, req)
+		return rec
+	}
+	for _, size := range []int64{7, -1} { // a known size, and a body sent in pieces
+		if rec := send(hex.EncodeToString(m.Sum(nil)), size); rec.Code != 200 || rec.Body.String() != "payload" {
+			t.Fatalf("size %d: the service gets the same bytes: %d %q", size, rec.Code, rec.Body)
+		}
+	}
+	if rec := send("00", 7); rec.Code != http.StatusForbidden {
+		t.Fatalf("a bad signature: %d", rec.Code)
 	}
 }
 

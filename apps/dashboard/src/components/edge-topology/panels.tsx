@@ -22,6 +22,8 @@ import {
   KeyRound,
   LifeBuoy,
   Link2,
+  Ticket,
+  Webhook,
   Lock,
   Minimize2,
   Network,
@@ -52,6 +54,7 @@ import { siteName } from "@/lib/site-address";
 import { Choice, ToggleRow } from "@/components/ui/form-bits";
 import { HttpsSettings } from "@/components/topology/https-settings";
 import { FRONT_CABLE, fedBySite, findStep, frontOf, httpsOn, matchLabel as matchLabelOf, offWays, passCable, ruleName, twoWay, pathsReaching, previewBodyRules, rewriteMiss, rewritePath, stepChoices, stepFamily, stepLabel, type StepChoice, type StepFamily } from "./model";
+import { SignedForm, WebhookForm } from "./signed-forms";
 
 type StepItem = { choice: StepChoice; icon: LucideIcon; word: string; hint: string };
 
@@ -106,6 +109,8 @@ export const stepGroups: { title: string; items: StepItem[] }[] = [
       { choice: "login", icon: KeyRound, word: "Login", hint: "People, API keys or a JWT" },
       { choice: "geo", icon: Globe, word: "Countries", hint: "Keep some out, or let only some in" },
       { choice: "allow", icon: Network, word: "Only addresses", hint: "Your office or VPN, nobody else" },
+      { choice: "signed", icon: Ticket, word: "Signed links", hint: "Links that stop working" },
+      { choice: "webhook", icon: Webhook, word: "Webhook check", hint: "GitHub, Stripe, Midtrans" },
       { choice: "cache", icon: Database, word: "Cache", hint: "Keep answers for a while" },
       { choice: "clean", icon: EyeOff, word: "Clean errors", hint: "Hide stack traces and secrets" },
       { choice: "ban", icon: Ban, word: "Ban", hint: "Decoy paths and repeat offenders, with a cable for the caught" },
@@ -162,6 +167,8 @@ export const stepIcon: Record<string, LucideIcon> = {
   compress: Minimize2,
   allow: Network,
   query: Search,
+  signed: Ticket,
+  webhook: Webhook,
 };
 /** A family's colours: the icon tile, and its name in the key. */
 export const familyTone: Record<StepFamily, { tile: string; dot: string; word: string }> = {
@@ -258,6 +265,8 @@ const stepTitle: Record<string, string> = {
   compress: "Compress",
   allow: "Only these addresses",
   query: "Query",
+  signed: "Signed links",
+  webhook: "Webhook check",
   condition: "Condition",
 };
 
@@ -996,6 +1005,8 @@ const moreForms: Record<string, true> = {
   compress: true,
   allow: true,
   query: true,
+  signed: true,
+  webhook: true,
 };
 
 const emptyAuth = (kind: ApiAuth["kind"], was?: ApiAuth): ApiAuth => ({
@@ -1568,6 +1579,10 @@ function StepForm({
           {note(<>A request with a bigger body gets a 413 and never reaches {next}. Uploads sent in pieces are cut off at the limit.</>)}
         </>
       );
+    case "signed":
+      return <SignedForm siteId={site?.id} node={node} f={f} readOnly={readOnly} onChange={onChange} />;
+    case "webhook":
+      return <WebhookForm node={node} f={f} readOnly={readOnly} onChange={onChange} />;
     case "allow":
       return (
         <>

@@ -8,6 +8,8 @@ export type ApiNodeKind =
   | "switch"
   | "allow"
   | "query"
+  | "signed"
+  | "webhook"
   | "match"
   | "upstream"
   | "mirror"
@@ -172,6 +174,12 @@ export interface ApiNode {
   rules?: ApiRule[];
   /** split, balance switched off and letting traffic through: the cable everything takes (empty: the biggest share, the first) */
   pass_to?: string;
+  /** signed and webhook: the shared key; write-only, has_secret says one is stored */
+  secret?: string;
+  has_secret?: boolean;
+  /** webhook: how the sender signs, and for "hmac" the header that carries the signature */
+  scheme?: "github" | "stripe" | "midtrans" | "hmac";
+  signature_header?: string;
   /** query: parameters to set and remove */
   set_query?: Record<string, string>;
   remove_query?: string[];

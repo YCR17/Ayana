@@ -239,6 +239,10 @@ const (
 
 	NodeAllow NodeKind = "allow" // only the listed addresses go on; everyone else gets 403
 	NodeQuery NodeKind = "query" // set and remove query parameters
+	// only links signed with the step's key, before they expire
+	NodeSigned NodeKind = "signed"
+	// only calls a webhook sender really signed
+	NodeWebhook NodeKind = "webhook"
 
 	// A switch is worked by hand: it has as many cables out as you like, and every request
 	// takes the one picked (Node.Active).
@@ -423,6 +427,14 @@ type Node struct {
 	// split, balance switched off and passing: the cable every request takes (its edge id;
 	// empty: a split's biggest share, a balancer's first cable)
 	PassTo string `json:"pass_to,omitempty"`
+	// signed and webhook: the shared key. Write-only: the API never sends it back.
+	Secret    string `json:"secret,omitempty"`
+	HasSecret bool   `json:"has_secret,omitempty"`
+	// webhook: how the sender signs ("github", "stripe", "midtrans" or "hmac"), and for "hmac"
+	// the header that carries the signature
+	Scheme    string `json:"scheme,omitempty"`
+	SigHeader string `json:"signature_header,omitempty"`
+
 	// query: parameters to set, and to remove (a name ending in * is a prefix, like utm_*)
 	SetQuery    map[string]string `json:"set_query,omitempty"`
 	RemoveQuery []string          `json:"remove_query,omitempty"`

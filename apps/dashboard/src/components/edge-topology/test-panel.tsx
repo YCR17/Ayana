@@ -189,6 +189,12 @@ export function dryRun(site: ApiDomain, req: Req, services: ApiService[]): { edg
       case "body_limit":
         steps.push({ word: stepLabel(n), detail: "a bigger request body is turned away: 413", state: "info" });
         return true;
+      case "signed":
+        steps.push({ word: stepLabel(n), detail: "only a signed link that has not run out passes; others get 403", state: "info" });
+        return true;
+      case "webhook":
+        steps.push({ word: stepLabel(n), detail: "only a call the sender signed passes; others get 403", state: "info" });
+        return true;
       case "allow":
         steps.push({ word: stepLabel(n), detail: "only listed addresses pass; others get 403", state: "info" });
         return true;
