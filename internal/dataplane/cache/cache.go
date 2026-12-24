@@ -15,6 +15,8 @@ type Entry struct {
 	Body    []byte
 	Stored  time.Time
 	Expires time.Time
+	// Stale is how long past Expires the answer is still held, to stand in when the service fails.
+	Stale time.Duration
 
 	site, key, uri string
 	size           int64
@@ -64,7 +66,8 @@ func (s *Store) countersFor(site string) *counters {
 	return c
 }
 
-// Get returns a fresh entry. An expired one is dropped.
+// Get returns a fresh entry. An expired one is dropped, unless it is still held to stand in
+// for a failing service (Stale).
 func (s *Store) Get(key string) (*Entry, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -72,11 +75,25 @@ func (s *Store) Get(key string) (*Entry, bool) {
 	if !ok {
 		return nil, false
 	}
-	if !s.now().Before(e.Expires) {
-		s.remove(e)
+	if now := s.now(); !now.Before(e.Expires) {
+		if !now.Before(e.Expires.Add(e.Stale)) {
+			s.remove(e)
+		}
 		return nil, false
 	}
 	s.lru.MoveToFront(e.elem)
+	return e, true
+}
+
+// Stale returns an answer that may stand in for a failing service: fresh, or expired no longer
+// ago than its Stale.
+func (s *Store) Stale(key string) (*Entry, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e, ok := s.items[key]
+	if !ok || e.Stale <= 0 || !s.now().Before(e.Expires.Add(e.Stale)) {
+		return nil, false
+	}
 	return e, true
 }
 

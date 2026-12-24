@@ -10,6 +10,7 @@ export type ApiNodeKind =
   | "query"
   | "signed"
   | "webhook"
+  | "queue"
   | "match"
   | "upstream"
   | "mirror"
@@ -166,6 +167,8 @@ export interface ApiNode {
   cache_paths?: string[];
   /** identical GETs at once share one call to the service */
   cache_coalesce?: boolean;
+  /** seconds past its time an answer may still stand in for a failing service */
+  cache_stale_s?: number;
   waf?: ApiWafSettings;
   geo?: ApiGeoSettings;
   /** clean: what it masks in answers its rules clean (the rules are the site's response_sanitizer) */

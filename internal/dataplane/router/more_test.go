@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -108,6 +109,55 @@ func TestWebhookStep(t *testing.T) {
 	}
 	if rec := send("00", 7); rec.Code != http.StatusForbidden {
 		t.Fatalf("a bad signature: %d", rec.Code)
+	}
+}
+
+func TestQueue(t *testing.T) {
+	enter, leave := make(chan struct{}), make(chan struct{})
+	rt := one(t, config.Node{Kind: config.NodeQueue, MaxActive: 1, TimeoutMs: 20}, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/q" {
+			return // the health check
+		}
+		enter <- struct{}{}
+		<-leave
+	})
+	first := make(chan int)
+	go func() { first <- from(rt, "192.0.2.1", "/q").Code }()
+	<-enter
+	if got := from(rt, "192.0.2.2", "/q").Code; got != http.StatusServiceUnavailable {
+		t.Fatalf("no place after waiting: %d", got)
+	}
+	close(leave)
+	if got := <-first; got != 200 {
+		t.Fatalf("the one inside: %d", got)
+	}
+	go func() { <-enter }()
+	if got := from(rt, "192.0.2.3", "/q").Code; got != 200 {
+		t.Fatalf("the place is free again: %d", got)
+	}
+}
+
+func TestStaleAnswerWhenTheServiceFails(t *testing.T) {
+	var down atomic.Bool
+	rt := one(t, config.Node{Kind: config.NodeCache, CacheTTLS: 1, CacheStaleS: 3600}, func(w http.ResponseWriter, _ *http.Request) {
+		if down.Load() {
+			w.Header().Set("X-Broken", "yes")
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		_, _ = w.Write([]byte("good"))
+	})
+	if got := from(rt, "192.0.2.1", "/p").Body.String(); got != "good" {
+		t.Fatalf("first answer: %q", got)
+	}
+	down.Store(true)
+	time.Sleep(1100 * time.Millisecond)
+	rec := from(rt, "192.0.2.1", "/p")
+	if rec.Code != 200 || rec.Body.String() != "good" || rec.Header().Get("Ayana-Cache") != "STALE" || rec.Header().Get("X-Broken") != "" {
+		t.Fatalf("the older answer stands in: %d %q %v", rec.Code, rec.Body, rec.Header())
+	}
+	if got := from(rt, "192.0.2.1", "/never-seen").Code; got != http.StatusBadGateway {
+		t.Fatalf("nothing to stand in: %d", got)
 	}
 }
 

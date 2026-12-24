@@ -241,7 +241,7 @@ func oneWay(k config.NodeKind) bool {
 		config.NodeLimit, config.NodeLogin, config.NodeCache, config.NodeMaintenance, config.NodeWaitroom,
 		config.NodeFirewall, config.NodeGeo, config.NodeClean, config.NodePort,
 		config.NodeCORS, config.NodeBodyLimit, config.NodeCompress, config.NodeHTTPS,
-		config.NodeAllow, config.NodeQuery, config.NodeSigned, config.NodeWebhook:
+		config.NodeAllow, config.NodeQuery, config.NodeSigned, config.NodeWebhook, config.NodeQueue:
 		return true
 	}
 	return false
@@ -485,6 +485,9 @@ func routes(g config.RouteGraph, serviceIDs map[string]bool) []Problem {
 				add(path+".login_password", "use at least 8 characters")
 			}
 		case config.NodeCache:
+			if n.CacheStaleS < 0 || n.CacheStaleS > 86400*7 {
+				add(path+".cache_stale_s", "use up to 7 days (0 = off)")
+			}
 			if n.CacheTTLS < 1 || n.CacheTTLS > 86400*7 {
 				add(path+".cache_ttl_s", "use 1 second to 7 days")
 			}
@@ -601,6 +604,13 @@ func routes(g config.RouteGraph, serviceIDs map[string]bool) []Problem {
 				add(path+".allow_ips", "list at least one address: nobody would get in")
 			}
 			addIPs(path+".allow_ips", n.AllowIPs)
+		case config.NodeQueue:
+			if n.MaxActive < 1 || n.MaxActive > 100000 {
+				add(path+".max_active", "use 1 to 100000")
+			}
+			if n.TimeoutMs < 0 || n.TimeoutMs > 60000 {
+				add(path+".timeout_ms", "wait at most 60 seconds")
+			}
 		case config.NodeSigned, config.NodeWebhook:
 			if n.Secret == "" && !n.HasSecret {
 				add(path+".secret", "set the key")
@@ -791,7 +801,7 @@ func routes(g config.RouteGraph, serviceIDs map[string]bool) []Problem {
 			config.NodeLimit, config.NodeLogin, config.NodeCache, config.NodeMaintenance, config.NodeWaitroom,
 			config.NodeFirewall, config.NodeGeo, config.NodeClean, config.NodePort,
 			config.NodeCORS, config.NodeBodyLimit, config.NodeCompress, config.NodeHTTPS,
-			config.NodeAllow, config.NodeQuery, config.NodeSigned, config.NodeWebhook:
+			config.NodeAllow, config.NodeQuery, config.NodeSigned, config.NodeWebhook, config.NodeQueue:
 			if len(es) > 1 {
 				add("routes", "%s %q can send to one step only", n.Kind, id)
 			}

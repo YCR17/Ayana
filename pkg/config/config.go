@@ -241,6 +241,8 @@ const (
 	NodeQuery NodeKind = "query" // set and remove query parameters
 	// only links signed with the step's key, before they expire
 	NodeSigned NodeKind = "signed"
+	// at most MaxActive requests at once; more wait up to TimeoutMs
+	NodeQueue NodeKind = "queue"
 	// only calls a webhook sender really signed
 	NodeWebhook NodeKind = "webhook"
 
@@ -397,6 +399,7 @@ type Node struct {
 	CacheMaxKB    int      `json:"cache_max_kb,omitempty"`   // bigger answers pass uncached (0 = 512)
 	CachePaths    []string `json:"cache_paths,omitempty"`    // path prefixes; empty = every GET/HEAD
 	CacheCoalesce bool     `json:"cache_coalesce,omitempty"` // identical GETs at once share one call
+	CacheStaleS   int      `json:"cache_stale_s,omitempty"`  // when the service fails, an answer this old past its time still goes out
 	// firewall, countries, clean errors (Enabled in these is not used: the step is the switch)
 	WAF     *WAF     `json:"waf,omitempty"`
 	Geo     *GeoIP   `json:"geo,omitempty"`

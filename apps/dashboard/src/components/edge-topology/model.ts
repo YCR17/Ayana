@@ -1609,11 +1609,13 @@ export type StepKind =
   | "query"
   | "signed"
   | "webhook"
+  | "queue"
   | "condition"
   | "https";
 
 export const stepDefaults: Record<StepKind, Partial<ApiNode>> = {
   https: {},
+  queue: { max_active: 50, timeout_ms: 2000 },
   signed: {},
   webhook: { scheme: "github" },
   allow: { allow_ips: ["192.168.0.0/16"] },
@@ -1679,6 +1681,7 @@ export const stepWord: Record<StepKind, string> = {
   query: "a query step",
   signed: "a signed-links step",
   webhook: "a webhook check",
+  queue: "a queue",
   condition: "a condition",
 };
 
@@ -1723,6 +1726,7 @@ export type StepChoice =
   | "query"
   | "signed"
   | "webhook"
+  | "queue"
   | "secure_headers"
   | "condition"
   | "https";
@@ -1747,6 +1751,7 @@ export const stepChoices: Record<StepChoice, { kind: StepKind; props: Partial<Ap
   query: { kind: "query", props: {} },
   signed: { kind: "signed", props: {} },
   webhook: { kind: "webhook", props: {} },
+  queue: { kind: "queue", props: {} },
   condition: { kind: "condition", props: {} },
   firewall: { kind: "firewall", props: {} },
   geo: { kind: "geo", props: {} },
@@ -1911,6 +1916,8 @@ export function stepLabel(n: ApiNode): string {
       const k = Object.keys(n.set_query ?? {}).length + (n.remove_query?.length ?? 0);
       return `Query · ${k}`;
     }
+    case "queue":
+      return `Queue · ${n.max_active ?? 0}`;
     case "signed":
       return "Signed links";
     case "webhook":
@@ -1956,6 +1963,7 @@ export function stepFamily(kind: ApiNode["kind"]): StepFamily {
     case "allow":
     case "signed":
     case "webhook":
+    case "queue":
     case "limit":
     case "login":
     case "cache":
@@ -1979,13 +1987,13 @@ export function stepFamily(kind: ApiNode["kind"]): StepFamily {
 }
 
 /** Steps put in front of the everyday route when added (they pass traffic on). */
-const inFront: StepKind[] = ["splitter", "switch","chaos", "rewrite", "headers", "body_rewrite", "failover", "balance", "retry", "limit", "login", "cache", "maintenance", "waitroom", "firewall", "geo", "clean", "ban", "cors", "body_limit", "compress", "allow", "query", "signed", "webhook", "condition", "https"];
+const inFront: StepKind[] = ["splitter", "switch","chaos", "rewrite", "headers", "body_rewrite", "failover", "balance", "retry", "limit", "login", "cache", "maintenance", "waitroom", "firewall", "geo", "clean", "ban", "cors", "body_limit", "compress", "allow", "query", "signed", "webhook", "queue", "condition", "https"];
 /** Steps added from a site's menu in front of the router, for every request of the site. */
-const siteWide: StepKind[] = ["limit", "login", "cache", "firewall", "geo", "clean", "cors", "body_limit", "compress", "allow", "query", "signed", "webhook", "https"];
+const siteWide: StepKind[] = ["limit", "login", "cache", "firewall", "geo", "clean", "cors", "body_limit", "compress", "allow", "query", "signed", "webhook", "queue", "https"];
 export const isSiteWide = (k: StepKind) => siteWide.includes(k);
 /** One-way steps: one cable out; only these may stand in front of the router (validate.go oneWay). */
 export const oneWay = (k: ApiNode["kind"]) =>
-  ["chaos", "rewrite", "headers", "body_rewrite", "retry", "limit", "login", "cache", "maintenance", "waitroom", "firewall", "geo", "clean", "port", "cors", "body_limit", "compress", "allow", "query", "signed", "webhook", "https"].includes(k);
+  ["chaos", "rewrite", "headers", "body_rewrite", "retry", "limit", "login", "cache", "maintenance", "waitroom", "firewall", "geo", "clean", "port", "cors", "body_limit", "compress", "allow", "query", "signed", "webhook", "queue", "https"].includes(k);
 
 /** A new port step: a group block's way in or out on the map (it passes requests on untouched). */
 export function addPort(site: ApiDomain): { site: ApiDomain; nodeId: string } {

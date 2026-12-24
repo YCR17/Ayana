@@ -21,6 +21,7 @@ import {
   Hourglass,
   KeyRound,
   LifeBuoy,
+  Layers,
   Link2,
   Ticket,
   Webhook,
@@ -116,6 +117,7 @@ export const stepGroups: { title: string; items: StepItem[] }[] = [
       { choice: "ban", icon: Ban, word: "Ban", hint: "Decoy paths and repeat offenders, with a cable for the caught" },
       { choice: "body_limit", icon: Ruler, word: "Size limit", hint: "Turn away too-big request bodies" },
       { choice: "waitroom", icon: Hourglass, word: "Waiting room", hint: "At most N at once" },
+      { choice: "queue", icon: Layers, word: "Queue", hint: "Spare a slow service: a few at a time" },
       { choice: "maintenance", icon: Construction, word: "Maintenance", hint: "A page, you still get in" },
     ],
   },
@@ -169,6 +171,7 @@ export const stepIcon: Record<string, LucideIcon> = {
   query: Search,
   signed: Ticket,
   webhook: Webhook,
+  queue: Layers,
 };
 /** A family's colours: the icon tile, and its name in the key. */
 export const familyTone: Record<StepFamily, { tile: string; dot: string; word: string }> = {
@@ -265,6 +268,7 @@ const stepTitle: Record<string, string> = {
   compress: "Compress",
   allow: "Only these addresses",
   query: "Query",
+  queue: "Queue",
   signed: "Signed links",
   webhook: "Webhook check",
   condition: "Condition",
@@ -1004,6 +1008,7 @@ const moreForms: Record<string, true> = {
   body_limit: true,
   compress: true,
   allow: true,
+  queue: true,
   query: true,
   signed: true,
   webhook: true,
@@ -1478,6 +1483,12 @@ function StepForm({
             checked={!!node.cache_coalesce}
             onChange={(v) => !readOnly && onChange({ cache_coalesce: v || undefined }, `cache shares calls ${v ? "on" : "off"}`)}
           />
+          <ToggleRow
+            label="Show the last answer when the service fails"
+            hint="For up to a day after it ran out"
+            checked={!!node.cache_stale_s}
+            onChange={(v) => !readOnly && onChange({ cache_stale_s: v ? 86400 : undefined }, `cache covers failures ${v ? "on" : "off"}`)}
+          />
           {note(<>GET answers from {next} are kept and given again without asking. Never for visitors with a cookie or a login, never answers that set a cookie.</>)}
         </>
       );
@@ -1583,6 +1594,14 @@ function StepForm({
       return <SignedForm siteId={site?.id} node={node} f={f} readOnly={readOnly} onChange={onChange} />;
     case "webhook":
       return <WebhookForm node={node} f={f} readOnly={readOnly} onChange={onChange} />;
+    case "queue":
+      return (
+        <>
+          <Field id={`${f}-qm`} label="At most, at once" type="number" unit="requests" value={node.max_active ?? 50} readOnly={readOnly} onCommit={(v) => onChange({ max_active: Math.max(1, num(v, 50)) }, `queue ${v}`)} />
+          <Field id={`${f}-qw`} label="The next one waits at most" type="number" unit="ms" value={node.timeout_ms ?? 0} readOnly={readOnly} onCommit={(v) => onChange({ timeout_ms: Math.max(0, Math.min(60000, num(v, 2000))) }, `queue waits ${v} ms`)} />
+          {note(<>{next} never has more than that many requests at once. Whoever waits too long gets a 503.</>)}
+        </>
+      );
     case "allow":
       return (
         <>

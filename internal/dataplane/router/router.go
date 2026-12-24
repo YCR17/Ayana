@@ -142,6 +142,7 @@ type node struct {
 	fw      coraza.WAF         // firewall: nil when it could not be built (FirewallErrors says why)
 	rr      atomic.Uint64      // balance: round robin
 	active  atomic.Int64       // waiting room: visitors inside now
+	slots   chan struct{}      // queue: one place per request let through at once
 	loginMu sync.Mutex         // login: pairs that passed lately
 	logins  map[string]time.Time
 	rules   []bodyRule        // body rewrite (body.go)
@@ -653,7 +654,7 @@ func (rt *Router) walk(x *exchange, n *node, retryable bool) (failed bool) {
 		config.NodeLimit, config.NodeLogin, config.NodeCache, config.NodeMaintenance, config.NodeWaitroom,
 		config.NodeFirewall, config.NodeGeo, config.NodeClean,
 		config.NodeBan, config.NodeCORS, config.NodeBodyLimit, config.NodeCompress,
-		config.NodeAllow, config.NodeQuery, config.NodeSigned, config.NodeWebhook:
+		config.NodeAllow, config.NodeQuery, config.NodeSigned, config.NodeWebhook, config.NodeQueue:
 		return rt.step(x, n, retryable) // steps.go
 	}
 	rt.fail(x, http.StatusBadGateway, "no_route")

@@ -90,6 +90,8 @@ func prepare(n *node, p prep) {
 		}
 	case config.NodeMaintenance, config.NodeAllow:
 		n.ips = edgeguard.ParseIPList(c.AllowIPs)
+	case config.NodeQueue:
+		n.slots = make(chan struct{}, max(c.MaxActive, 1))
 	case config.NodeBan:
 		prepareBan(n, p) // bans.go
 	case config.NodeCORS:
@@ -516,6 +518,9 @@ func (rt *Router) step(x *exchange, n *node, retryable bool) bool {
 	case config.NodeQuery:
 		return rt.queryStep(x, n, retryable)
 
+	case config.NodeQueue:
+		return rt.queueStep(x, n, retryable) // more.go
+
 	case config.NodeSigned:
 		return rt.signedStep(x, n, retryable) // signed.go
 
@@ -782,11 +787,26 @@ func (rt *Router) cacheStep(x *exchange, n *node, retryable bool) bool {
 	capture := cache.NewRecorder(origW, limit)
 	capture.On = x.r.Method == http.MethodGet
 	x.w = capture
+	// With an older answer at hand, a failure is held back so that answer can go out instead.
+	var guard *staleGuard
+	old, held := rt.cache.Stale(key)
+	if held && x.r.Header.Get("Upgrade") == "" {
+		guard = &staleGuard{ResponseWriter: capture, head: origW.Header().Clone()}
+		x.w = guard
+	}
 	failed := rt.next(x, n, retryable)
 	x.w = origW
+	if guard != nil && guard.failed && !failed {
+		rt.replay(x, old, "STALE")
+		if lead {
+			rt.cache.Finish(key, old)
+		}
+		return false
+	}
 	var e *cache.Entry
 	if !failed {
 		if e = capture.Entry(); e != nil {
+			e.Stale = time.Duration(c.CacheStaleS) * time.Second
 			rt.cache.Put(siteID, key, x.r.URL.RequestURI(), e, time.Duration(c.CacheTTLS)*time.Second)
 		}
 	}
