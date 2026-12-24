@@ -570,6 +570,9 @@ func (rt *Router) walk(x *exchange, n *node, retryable bool) (failed bool) {
 	case config.NodeSplitter:
 		return rt.split(x, n, retryable)
 
+	case config.NodeSwitch:
+		return rt.follow(x, activeOf(n), retryable) // steps.go
+
 	case config.NodeMatch:
 		// In the middle of a route: matching requests take the plain cable, the rest "else".
 		return rt.matchStep(x, n, retryable) // steps.go

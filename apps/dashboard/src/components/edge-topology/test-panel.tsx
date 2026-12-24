@@ -244,6 +244,13 @@ export function dryRun(site: ApiDomain, req: Req, services: ApiService[]): { edg
         edges.push(rest.id);
         return follow(rest.to, depth + 1);
       }
+      case "switch": {
+        const to = next.find((e) => e.id === n.active);
+        if (!to) return void steps.push({ word: "Switch", detail: "no exit picked: 502", state: "stop" });
+        steps.push({ word: "Switch", detail: `set to ${to.name || stepName(site, to.to, services)}`, state: "info" });
+        edges.push(to.id);
+        return follow(to.to, depth + 1);
+      }
       case "splitter": {
         const total = next.reduce((a, e) => a + (e.weight ?? 0), 0) || 1;
         steps.push({ word: "Split", detail: next.map((e) => `${Math.round(((e.weight ?? 0) / total) * 100)}% → ${stepName(site, e.to, services)}`).join(" · "), state: "info" });

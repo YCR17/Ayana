@@ -61,6 +61,25 @@ func TestWeightsMustAddUp(t *testing.T) {
 	}
 }
 
+func TestSwitchExits(t *testing.T) {
+	d := base()
+	d.Routes.Nodes[1] = config.Node{ID: "split", Kind: config.NodeSwitch, Active: "e3"}
+	d.Routes.Edges[1] = config.Edge{ID: "e2", From: "split", To: "a", Name: "blue"}
+	d.Routes.Edges[2] = config.Edge{ID: "e3", From: "split", To: "b"}
+	if ps := Domain(d, services); len(ps) != 0 {
+		t.Fatalf("want no problems, got %v", ps)
+	}
+	d.Routes.Nodes[1].Active = "e1" // the cable into the switch, not one out of it
+	if ps := Domain(d, services); !has(ps, "not one of its own cables") {
+		t.Fatalf("want an active problem, got %v", ps)
+	}
+	d.Routes.Nodes[1].Active = ""
+	d.Routes.Edges[0].Name = "in"
+	if ps := Domain(d, services); !has(ps, "only a switch names its cables") {
+		t.Fatalf("want a name problem, got %v", ps)
+	}
+}
+
 func TestUnknownService(t *testing.T) {
 	d := base()
 	d.Routes.Nodes[2].ServiceID = "svc_missing"

@@ -5,6 +5,7 @@ import type { PipelineConfig } from "./types";
 export type ApiNodeKind =
   | "router"
   | "splitter"
+  | "switch"
   | "match"
   | "upstream"
   | "mirror"
@@ -169,6 +170,8 @@ export interface ApiNode {
   rules?: ApiRule[];
   /** split, balance switched off and letting traffic through: the cable everything takes (empty: the biggest share, the first) */
   pass_to?: string;
+  /** switch: the cable every request takes (its edge id); empty: none picked */
+  active?: string;
   /** maintenance: who still gets through; limit, login, firewall: who skips the check */
   allow_ips?: string[];
   max_active?: number;
@@ -202,6 +205,8 @@ export interface ApiEdge {
   from: string;
   to: string;
   weight?: number;
+  /** a switch's cable: what that exit is called */
+  name?: string;
   /** a match's or a condition's "else" cable, a shadow copy's "copy" cable, or a condition rule's id */
   branch?: string;
 }

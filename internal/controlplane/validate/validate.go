@@ -595,7 +595,7 @@ func routes(g config.RouteGraph, serviceIDs map[string]bool) []Problem {
 			if n.MaxActive < 1 || n.MaxActive > 1000000 {
 				add(path+".max_active", "use 1 or more visitors at once")
 			}
-		case config.NodePort, config.NodeHTTPS:
+		case config.NodePort, config.NodeHTTPS, config.NodeSwitch:
 		case config.NodeFailover:
 		case config.NodeMirror:
 			if n.SampleRatePct < 0 || n.SampleRatePct > 100 {
@@ -688,6 +688,12 @@ func routes(g config.RouteGraph, serviceIDs map[string]bool) []Problem {
 		if from.Kind != config.NodeSplitter && e.Weight != nil {
 			add(path+".weight", "only a traffic split has weights")
 		}
+		if e.Name != "" && from.Kind != config.NodeSwitch {
+			add(path+".name", "only a switch names its cables")
+		}
+		if len([]rune(e.Name)) > 40 {
+			add(path+".name", "keep it to 40 characters")
+		}
 		outs[e.From] = append(outs[e.From], e)
 	}
 
@@ -700,6 +706,15 @@ func routes(g config.RouteGraph, serviceIDs map[string]bool) []Problem {
 			}
 			if !found || n.Kind != config.NodeSplitter && n.Kind != config.NodeBalance {
 				add("routes", "%s %q: switched off, it sends everything down one of its own cables (pass_to)", n.Kind, id)
+			}
+		}
+		if n.Active != "" {
+			found := false
+			for _, e := range es {
+				found = found || e.ID == n.Active
+			}
+			if !found || n.Kind != config.NodeSwitch {
+				add("routes", "%s %q: the exit picked is not one of its own cables (active)", n.Kind, id)
 			}
 		}
 		switch n.Kind {

@@ -35,6 +35,7 @@ import {
   ShieldCheck,
   ShieldPlus,
   Split,
+  ToggleRight,
   Trash2,
   TriangleAlert,
   Unplug,
@@ -59,6 +60,7 @@ export const stepGroups: { title: string; items: StepItem[] }[] = [
   {
     title: "Send some requests elsewhere",
     items: [
+      { choice: "switch", icon: ToggleRight, word: "Switch", hint: "You pick where traffic goes" },
       { choice: "match_path", icon: Route, word: "Path", hint: "/api to another service" },
       { choice: "match", icon: Filter, word: "Header", hint: "A header or cookie equals a value" },
       { choice: "match_method", icon: ArrowLeftRight, word: "Method", hint: "Writes to one service, reads to another" },
@@ -133,6 +135,7 @@ export const stepList: StepItem[] = stepGroups.flatMap((g) => g.items);
 export const stepIcon: Record<string, LucideIcon> = {
   https: Lock,
   splitter: Split,
+  switch: ToggleRight,
   mirror: Copy,
   chaos: Zap,
   mock: Braces,
@@ -224,6 +227,7 @@ export function nodeName(site: ApiDomain, id: string, services: ApiService[]): s
 const stepTitle: Record<string, string> = {
   https: "HTTPS",
   splitter: "Traffic split",
+  switch: "Switch",
   match: "Match",
   mirror: "Shadow copy",
   chaos: "Fault",
@@ -312,6 +316,7 @@ export function StepPanel({
   onPromote,
   onSwap,
   onPipeline,
+  onNameExit,
 }: {
   site: ApiDomain;
   node: ApiNode;
@@ -327,6 +332,8 @@ export function StepPanel({
   onSwap?: () => void;
   /** the HTTPS step: its settings are the site's own */
   onPipeline?: (pipeline: ApiPipeline, what: string) => void;
+  /** a switch's exit given a name, or (empty) its name taken away */
+  onNameExit?: (edgeId: string, name: string) => void;
 }) {
   const outs = site.routes.edges.filter((e) => e.from === node.id);
   const ins = site.routes.edges.filter((e) => e.to === node.id);
@@ -387,7 +394,7 @@ export function StepPanel({
                   },
                 ]
               : []),
-            ...(ways.includes("block") ? [{ value: "block" as const, label: ways.length === 1 ? "Off" : "Off · stop", hint: ways.length === 1 ? "Gets nothing" : "Requests here get 503" }] : []),
+            ...(ways.includes("block") ? [{ value: "block" as const, label: ways.length === 1 ? "Off" : "Off · stop", hint: ways.length === 1 && node.kind !== "switch" ? "Gets nothing" : "Requests here get 503" }] : []),
           ]}
         />
       )}
@@ -400,6 +407,23 @@ export function StepPanel({
           options={outs.map((e) => ({ value: e.id, label: nodeName(site, e.to, services), hint: node.kind === "splitter" ? `${e.weight ?? 0}% when on` : "" }))}
         />
       )}
+
+      {node.kind === "switch" &&
+        (outs.length === 0 ? (
+          <p className="text-[13px] text-muted">No exits yet. Drag from the switch’s dot to a service.</p>
+        ) : (
+          <div className="flex flex-col gap-4">
+            <Choice
+              label="All traffic goes to"
+              value={outs.some((e) => e.id === node.active) ? node.active! : ""}
+              onChange={(v) => !readOnly && onChange({ active: v }, `switch → ${outs.find((e) => e.id === v)?.name || nodeName(site, outs.find((e) => e.id === v)?.to ?? "", services)}`)}
+              options={outs.map((e) => ({ value: e.id, label: e.name || nodeName(site, e.to, services), hint: e.name ? nodeName(site, e.to, services) : "" }))}
+            />
+            {onNameExit &&
+              outs.map((e) => <Field key={e.id} id={`${f}-${e.id}`} label={`Name for the exit to ${nodeName(site, e.to, services)}`} value={e.name ?? ""} readOnly={readOnly} onCommit={(v) => onNameExit(e.id, v)} />)}
+            <p className="text-[12.5px] text-muted">Traffic moves when you save. Drag from the switch’s last dot to add another exit.</p>
+          </div>
+        ))}
 
       {node.kind === "splitter" && (
         <div className="flex flex-col gap-4">

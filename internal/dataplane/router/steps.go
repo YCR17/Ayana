@@ -128,6 +128,8 @@ func (rt *Router) switchedOff(x *exchange, n *node, retryable bool) bool {
 // that (PassTo), else a split's biggest share or a balancer's first cable; a failover's main.
 func (rt *Router) passBy(x *exchange, n *node, retryable bool) bool {
 	switch n.cfg.Kind {
+	case config.NodeSwitch:
+		return rt.follow(x, activeOf(n), retryable) // it only ever points; off changes nothing
 	case config.NodeMatch:
 		if l := branchOf(n, config.BranchElse); l != nil {
 			return rt.follow(x, l, retryable)
@@ -159,6 +161,16 @@ func (rt *Router) passBy(x *exchange, n *node, retryable bool) bool {
 		return rt.follow(x, pick, retryable)
 	}
 	return rt.next(x, n, retryable)
+}
+
+// activeOf is the cable a switch is set to; nil when none is picked.
+func activeOf(n *node) *link {
+	for _, l := range n.out {
+		if l.id == n.cfg.Active {
+			return l
+		}
+	}
+	return nil
 }
 
 // condition sends a request down the cable of the first rule it fits, after that rule's

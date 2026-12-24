@@ -87,6 +87,8 @@ export const useTopoActions = create<{
    * balancer passing sends everything down `passTo` (a cable id)
    */
   switchStep: (siteId: string, nodeId: string, state: ApiStepState, passTo?: string) => void;
+  /** a switch step pointed at another of its cables */
+  pickExit: (siteId: string, nodeId: string, edgeId: string) => void;
   /**
    * open a step's details; `owner` is where it lives ("site:ID", or "draft:ID" for a loose
    * step), `at` the box on the map to show them beside
@@ -102,7 +104,7 @@ export const useTopoActions = create<{
   editBlock: (id: string, op: BlockOp) => void;
   /** a group frame: give it another name */
   editGroup: (id: string, op: { rename: string }) => void;
-}>()(() => ({ openSteps: () => {}, editNote: () => {}, switchStep: () => {}, openStep: () => {}, moveInside: () => {}, addInside: () => {}, editRule: () => {}, editBlock: () => {}, editGroup: () => {} }));
+}>()(() => ({ openSteps: () => {}, editNote: () => {}, switchStep: () => {}, pickExit: () => {}, openStep: () => {}, moveInside: () => {}, addInside: () => {}, editRule: () => {}, editBlock: () => {}, editGroup: () => {} }));
 
 /** What a rule can check, for its "+ check" menu. */
 const checkChoices: { choice: StepChoice; icon: LucideIcon; word: string }[] = [
@@ -770,8 +772,76 @@ function ConditionNode({ data }: { data: TopoNode["data"] }) {
 }
 
 export const InnerNode = memo(function InnerNode({ data }: NodeProps<TopoNode>) {
-  return data.inner?.kind === "condition" ? <ConditionNode data={data} /> : <StepNode data={data} />;
+  if (data.inner?.kind === "condition") return <ConditionNode data={data} />;
+  // A loose switch has no cables of its own yet: it looks like any step until it is wired in.
+  return data.inner?.kind === "switch" && data.exits ? <SwitchNode data={data} /> : <StepNode data={data} />;
 });
+
+/** A switch: its ways out as rows, the picked one marked. A click on a row moves all traffic there. */
+function SwitchNode({ data }: { data: TopoNode["data"] }) {
+  const n = data.inner!;
+  const exits = data.exits!;
+  const tone = familyTone[stepFamily(n.kind)];
+  const state = (n.state ?? "") as ApiStepState;
+  const switchStep = useTopoActions((a) => a.switchStep);
+  const pickExit = useTopoActions((a) => a.pickExit);
+  const caption = state ? (data.off?.word ?? "off") : (data.warn ?? (data.front ? "every request" : "picked by hand"));
+  // Dots come and go with the cables, so the map has to measure them again.
+  const refresh = useUpdateNodeInternals();
+  const key = exits.map((e) => e.id).join();
+  useEffect(() => refresh(`in:${data.siteId}:${n.id}`), [key, refresh, data.siteId, n.id]);
+  const dot = "!size-2.5 !border-2";
+  return (
+    <div
+      className={cn(
+        "node-card w-[196px] rounded-xl border bg-bg transition-[opacity,border-color,box-shadow] duration-200",
+        data.hot ? cardHot : card,
+        state === "block" && !data.hot && "border-err/50",
+        data.unreached && !data.hot && "border-dashed opacity-55",
+        data.dim && "opacity-20",
+      )}
+    >
+      <Handle type="target" position={Position.Left} isConnectable={!data.readOnly} className="!size-2.5 !border-2 !border-bg !bg-ink-2" style={{ top: 22 }} />
+      <div className="flex items-center gap-2.5 py-1.5 pr-2.5 pl-1.5">
+        <span className={cn("grid size-7 shrink-0 place-items-center rounded-lg", tone.tile, state && "opacity-45")}>
+          <StepGlyph node={n} size={14} />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-[12.5px] leading-tight font-semibold">{stepLabel(n)}</span>
+          <span className={cn("block truncate text-[10.5px] leading-tight tracking-wide", state === "block" ? "text-err" : !state && data.warn ? "text-warn" : "text-muted uppercase")}>{caption}</span>
+        </span>
+        <StepSwitch state={state} off={data.off ?? { ways: ["block"] }} readOnly={data.readOnly} onSet={(s) => switchStep(data.siteId!, n.id, s)} />
+      </div>
+      <div role="radiogroup" aria-label="Where the switch sends traffic" className={cn("border-t border-line py-0.5", state && "opacity-60")}>
+        {exits.map((e) => (
+          <div key={e.id} className="relative pr-4 pl-1.5">
+            <button
+              type="button"
+              role="radio"
+              aria-checked={e.active}
+              disabled={data.readOnly}
+              title={e.active ? "All traffic goes here" : "Send all traffic here"}
+              onClick={(ev) => (ev.stopPropagation(), !e.active && pickExit(data.siteId!, n.id, e.id))}
+              className="nodrag flex h-6 w-full items-center gap-2 rounded-md px-1.5 text-left enabled:hover:bg-surface"
+            >
+              <span aria-hidden className={cn("size-2.5 shrink-0 rounded-full border-[1.5px]", e.active ? "border-ink bg-ink shadow-[inset_0_0_0_1.5px_white]" : "border-faint")} />
+              <span className={cn("min-w-0 truncate text-[11.5px]", e.active ? "font-semibold" : "text-muted")}>{e.label}</span>
+            </button>
+            <Handle id={e.id} type="source" position={Position.Right} isConnectable={!data.readOnly} title="Drag to change where this exit goes" className={cn(dot, "!border-bg", e.active ? "!bg-ink" : "!bg-ink-2")} />
+          </div>
+        ))}
+        {!data.readOnly && (
+          <div className="relative pr-4 pl-3">
+            <span className="flex h-6 items-center gap-2 text-[11px] text-faint">
+              <Plus size={10} /> Drag to add an exit
+            </span>
+            <Handle id="new" type="source" position={Position.Right} isConnectable title="Drag to add an exit" className={cn(dot, "!border-dashed !border-ink !bg-bg")} />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
 
 function StepNode({ data }: { data: TopoNode["data"] }) {
   const n = data.inner!;

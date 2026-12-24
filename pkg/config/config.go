@@ -237,6 +237,10 @@ const (
 	NodeBodyLimit NodeKind = "body_limit" // a request body bigger than this is refused (413)
 	NodeCompress  NodeKind = "compress"   // gzip text answers for visitors that accept it
 
+	// A switch is worked by hand: it has as many cables out as you like, and every request
+	// takes the one picked (Node.Active).
+	NodeSwitch NodeKind = "switch"
+
 	// A condition holds rules, tried top to bottom; each has its own cable out (Edge.Branch is
 	// the rule's id). A request takes the first rule whose match steps all match, runs that
 	// rule's steps in order, and leaves down its cable; one that matches none leaves down the
@@ -416,6 +420,8 @@ type Node struct {
 	// split, balance switched off and passing: the cable every request takes (its edge id;
 	// empty: a split's biggest share, a balancer's first cable)
 	PassTo string `json:"pass_to,omitempty"`
+	// switch: the cable every request takes (its edge id). Empty: none picked, requests go nowhere.
+	Active string `json:"active,omitempty"`
 	// maintenance: addresses that still get through; limit, login, firewall: addresses they let
 	// pass unchecked. Waiting room: MaxActive.
 	AllowIPs  []string `json:"allow_ips,omitempty"`
@@ -484,6 +490,7 @@ type Edge struct {
 	From   string `json:"from"`
 	To     string `json:"to"`
 	Weight *int   `json:"weight,omitempty"` // only on edges leaving a splitter
+	Name   string `json:"name,omitempty"`   // only on edges leaving a switch: what that exit is called
 	// Branch tells the two cables of a match or a shadow copy in the middle of a route apart:
 	// "else" is a match's way for requests that don't match, "copy" is where a shadow copy's
 	// copy goes. Empty is the other cable: a match's "matches" way, a copy's "go on" way.

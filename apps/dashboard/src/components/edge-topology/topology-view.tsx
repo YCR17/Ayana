@@ -86,6 +86,8 @@ import {
   SITE_H,
   type WayHandle,
   manyOut,
+  nameCable,
+  setActive,
   promoteEdge,
   swapBranches,
   type StepKind,
@@ -1333,6 +1335,7 @@ function Inner() {
       // Typing in a note is saved with the layout, like a move; undo restores the text.
       editNote: (id, text) => noteEdit.current?.(id, text),
       switchStep: (site, node, st, passTo) => switchRef.current?.(site, node, st, passTo),
+      pickExit: (site, node, edge) => exitRef.current?.(site, node, edge),
       editRule: (owner, cond, op) => insideRef.current?.rule(owner, cond, op),
       editBlock: (id, op) => blockRef.current(id, op),
       editGroup: (id, op) => groupRef.current(id, op.rename),
@@ -1453,7 +1456,15 @@ function Inner() {
   // The note callback above is set once; it reaches the current notes and remember() through this.
   const noteEdit = useRef<((id: string, text: string) => void) | null>(null);
   const switchRef = useRef<((site: string, node: string, st: ApiStepState, passTo?: string) => void) | null>(null);
+  const exitRef = useRef<((site: string, node: string, edge: string) => void) | null>(null);
   useEffect(() => {
+    // Staged too: traffic moves when you press Save, not while you are still looking.
+    exitRef.current = (siteId, nodeId, edgeId) => {
+      const site = siteOf(siteId);
+      const edge = site?.routes.edges.find((e) => e.id === edgeId && e.from === nodeId);
+      if (!site || !edge || readOnly) return;
+      stage(setActive(site, nodeId, edgeId), `${site.host}: switch → ${edge.name || nodeName(site, edge.to, state.services)}`);
+    };
     noteEdit.current = (id, text) => {
       if (notes.find((n) => n.id === id)?.text === text) return;
       remember();
@@ -1934,6 +1945,7 @@ function Inner() {
         onBack={() => backToSite(ownerSite.id)}
         onPipeline={(pipeline, what) => stage({ ...ownerSite, pipeline }, `${ownerSite.host}: ${what}`)}
         onPromote={(edgeId) => stage(promoteEdge(ownerSite, edgeId), `${ownerSite.host}: new main cable for the failover`)}
+        onNameExit={(edgeId, name) => stage(nameCable(ownerSite, edgeId, name), `${ownerSite.host}: ${name.trim() ? `exit named ${name.trim()}` : "exit name removed"}`)}
         onSwap={() => {
           const r = swapBranches(ownerSite, selStep.id);
           if ("error" in r) return flash(r.error);
