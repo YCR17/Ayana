@@ -186,6 +186,8 @@ export interface ApiNode {
   /** query: parameters to set and remove */
   set_query?: Record<string, string>;
   remove_query?: string[];
+  /** switch: times of day when another exit is taken by itself (days: 0 Sunday; none = every day), in tz */
+  schedule?: { exit: string; from: string; to: string; days?: number[] }[];
   /** switch: the cable every request takes (its edge id); empty: none picked */
   active?: string;
   /** maintenance: who still gets through; limit, login, firewall: who skips the check */

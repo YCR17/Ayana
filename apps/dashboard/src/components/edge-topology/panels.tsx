@@ -56,6 +56,7 @@ import { Choice, ToggleRow } from "@/components/ui/form-bits";
 import { HttpsSettings } from "@/components/topology/https-settings";
 import { FRONT_CABLE, fedBySite, findStep, frontOf, httpsOn, matchLabel as matchLabelOf, offWays, passCable, ruleName, twoWay, pathsReaching, previewBodyRules, rewriteMiss, rewritePath, stepChoices, stepFamily, stepLabel, type StepChoice, type StepFamily } from "./model";
 import { SignedForm, WebhookForm } from "./signed-forms";
+import { SwitchTimes } from "./switch-times";
 
 type StepItem = { choice: StepChoice; icon: LucideIcon; word: string; hint: string };
 
@@ -440,6 +441,7 @@ export function StepPanel({
             />
             {onNameExit &&
               outs.map((e) => <Field key={e.id} id={`${f}-${e.id}`} label={`Name for the exit to ${nodeName(site, e.to, services)}`} value={e.name ?? ""} readOnly={readOnly} onCommit={(v) => onNameExit(e.id, v)} />)}
+            <SwitchTimes node={node} exits={outs.map((e) => ({ id: e.id, name: e.name || nodeName(site, e.to, services) }))} readOnly={readOnly} onChange={onChange} />
             <p className="text-[12.5px] text-muted">Traffic moves when you save. Drag from the switch’s last dot to add another exit.</p>
           </div>
         ))}

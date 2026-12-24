@@ -92,6 +92,23 @@ func prepare(n *node, p prep) {
 		n.ips = edgeguard.ParseIPList(c.AllowIPs)
 	case config.NodeQueue:
 		n.slots = make(chan struct{}, max(c.MaxActive, 1))
+	case config.NodeSwitch:
+		loc := time.UTC
+		if c.TZ != "" {
+			if l, err := time.LoadLocation(c.TZ); err == nil {
+				loc = l
+			}
+		}
+		for _, t := range c.Schedule {
+			w := &node{key: t.Exit, loc: loc, from: clock(t.From), to: clock(t.To)}
+			if len(t.Days) > 0 {
+				w.days = map[time.Weekday]bool{}
+				for _, d := range t.Days {
+					w.days[time.Weekday(d)] = true
+				}
+			}
+			n.times = append(n.times, w)
+		}
 	case config.NodeBan:
 		prepareBan(n, p) // bans.go
 	case config.NodeCORS:
@@ -131,7 +148,7 @@ func (rt *Router) switchedOff(x *exchange, n *node, retryable bool) bool {
 func (rt *Router) passBy(x *exchange, n *node, retryable bool) bool {
 	switch n.cfg.Kind {
 	case config.NodeSwitch:
-		return rt.follow(x, activeOf(n), retryable) // it only ever points; off changes nothing
+		return rt.follow(x, activeOf(n, time.Now()), retryable) // it only ever points; off changes nothing
 	case config.NodeMatch:
 		if l := branchOf(n, config.BranchElse); l != nil {
 			return rt.follow(x, l, retryable)
@@ -165,10 +182,18 @@ func (rt *Router) passBy(x *exchange, n *node, retryable bool) bool {
 	return rt.next(x, n, retryable)
 }
 
-// activeOf is the cable a switch is set to; nil when none is picked.
-func activeOf(n *node) *link {
+// activeOf is the cable a switch takes now: the exit of the first of its times this moment
+// falls in, else the one picked by hand; nil when neither leads anywhere.
+func activeOf(n *node, now time.Time) *link {
+	want := n.cfg.Active
+	for _, t := range n.times {
+		if t.inWindow(now) {
+			want = t.key
+			break
+		}
+	}
 	for _, l := range n.out {
-		if l.id == n.cfg.Active {
+		if l.id == want {
 			return l
 		}
 	}

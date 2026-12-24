@@ -143,6 +143,7 @@ type node struct {
 	rr      atomic.Uint64      // balance: round robin
 	active  atomic.Int64       // waiting room: visitors inside now
 	slots   chan struct{}      // queue: one place per request let through at once
+	times   []*node            // switch: its scheduled exits, each a window (key is the cable)
 	loginMu sync.Mutex         // login: pairs that passed lately
 	logins  map[string]time.Time
 	rules   []bodyRule        // body rewrite (body.go)
@@ -572,7 +573,7 @@ func (rt *Router) walk(x *exchange, n *node, retryable bool) (failed bool) {
 		return rt.split(x, n, retryable)
 
 	case config.NodeSwitch:
-		return rt.follow(x, activeOf(n), retryable) // steps.go
+		return rt.follow(x, activeOf(n, time.Now()), retryable) // steps.go
 
 	case config.NodeMatch:
 		// In the middle of a route: matching requests take the plain cable, the rest "else".

@@ -756,6 +756,29 @@ func routes(g config.RouteGraph, serviceIDs map[string]bool) []Problem {
 				add("routes", "%s %q: the exit picked is not one of its own cables (active)", n.Kind, id)
 			}
 		}
+		for _, t := range n.Schedule {
+			own := false
+			for _, e := range es {
+				own = own || e.ID == t.Exit
+			}
+			switch {
+			case n.Kind != config.NodeSwitch || !own:
+				add("routes", "%s %q: a scheduled exit is not one of its own cables", n.Kind, id)
+			case !clockRe.MatchString(t.From) || !clockRe.MatchString(t.To) || t.From == t.To:
+				add("routes", "%s %q: write each scheduled time as HH:MM, a start and a different end", n.Kind, id)
+			}
+			for _, d := range t.Days {
+				if d < 0 || d > 6 {
+					add("routes", "%s %q: days are 0 (Sunday) to 6 (Saturday)", n.Kind, id)
+					break
+				}
+			}
+		}
+		if n.Kind == config.NodeSwitch && n.TZ != "" {
+			if _, err := time.LoadLocation(n.TZ); err != nil {
+				add("routes", "%s %q: %q is not a time zone like Asia/Jakarta", n.Kind, id, n.TZ)
+			}
+		}
 		switch n.Kind {
 		case config.NodeUpstream, config.NodeMock, config.NodeRedirect, config.NodeTunnel:
 			if len(es) > 0 {

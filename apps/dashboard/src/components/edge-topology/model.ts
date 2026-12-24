@@ -2094,6 +2094,7 @@ export function propsOf(n: ApiNode): Partial<ApiNode> {
   delete p.x;
   delete p.y;
   delete p.active; // names one of its cables, which a loose step does not take along
+  delete p.schedule; // so do its times
   return p;
 }
 
@@ -2793,6 +2794,11 @@ export function nameCable(site: ApiDomain, edgeId: string, name: string): ApiDom
 function rebalance(d: ApiDomain) {
   for (const n of d.routes.nodes) {
     if (n.kind === "switch" && n.active && !d.routes.edges.some((e) => e.id === n.active && e.from === n.id)) delete n.active;
+    if (n.schedule) {
+      // A time for an exit that is gone goes with it.
+      n.schedule = n.schedule.filter((t) => d.routes.edges.some((e) => e.id === t.exit && e.from === n.id));
+      if (!n.schedule.length) delete n.schedule;
+    }
     if (n.kind !== "splitter") continue;
     const outs = d.routes.edges.filter((e) => e.from === n.id);
     const sum = outs.reduce((a, e) => a + (e.weight ?? 0), 0);

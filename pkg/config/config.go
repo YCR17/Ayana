@@ -265,6 +265,14 @@ const (
 	NodeHTTPS NodeKind = "https"
 )
 
+// SwitchTime is a window in which a switch takes another of its exits by itself.
+type SwitchTime struct {
+	Exit string `json:"exit"` // the cable's id
+	From string `json:"from"` // "01:00"; a window that ends before it starts runs overnight
+	To   string `json:"to"`
+	Days []int  `json:"days,omitempty"` // 0 (Sunday) to 6; empty is every day
+}
+
 // Rule is one row of a condition: what it checks, what it does, and (by its id) its cable.
 type Rule struct {
 	ID    string `json:"id"`
@@ -441,6 +449,8 @@ type Node struct {
 	// query: parameters to set, and to remove (a name ending in * is a prefix, like utm_*)
 	SetQuery    map[string]string `json:"set_query,omitempty"`
 	RemoveQuery []string          `json:"remove_query,omitempty"`
+	// switch: times of day when another exit is taken instead (first match wins), in TZ
+	Schedule []SwitchTime `json:"schedule,omitempty"`
 	// switch: the cable every request takes (its edge id). Empty: none picked, requests go nowhere.
 	Active string `json:"active,omitempty"`
 	// maintenance: addresses that still get through; limit, login, firewall: addresses they let

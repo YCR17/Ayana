@@ -3,11 +3,23 @@ package router
 import (
 	"net/http"
 	"testing"
+	"time"
 
 	"ayana/pkg/config"
 )
 
 // A switch sends every request down the one cable picked, and nowhere when none is.
+func TestSwitchSchedule(t *testing.T) {
+	n := &node{cfg: config.Node{ID: "s", Kind: config.NodeSwitch, Active: "day", Schedule: []config.SwitchTime{{Exit: "night", From: "22:00", To: "06:00"}}}}
+	prepare(n, prep{})
+	n.out = []*link{{id: "day"}, {id: "night"}}
+	for at, want := range map[int]string{12: "day", 23: "night", 5: "night", 6: "day"} {
+		if got := activeOf(n, time.Date(2026, 1, 5, at, 0, 0, 0, time.UTC)).id; got != want {
+			t.Errorf("at %d:00 the switch takes %q, want %q", at, got, want)
+		}
+	}
+}
+
 func TestSwitch(t *testing.T) {
 	a, _ := who(t, "a", 200)
 	b, _ := who(t, "b", 200)
