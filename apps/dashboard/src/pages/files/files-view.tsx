@@ -19,7 +19,9 @@ export function FilesView() {
   const go = (p: string) => setParams(p ? { path: p } : {});
   const join = (name: string) => (at ? `${at}/${name}` : name);
 
-  const [rows, setRows] = useState<Entry[] | null>(null);
+  // The rows of the folder they were read from: another folder's never show while loading.
+  const [listed, setListed] = useState<{ at: string; rows: Entry[] } | null>(null);
+  const rows = !apiEnabled ? [] : listed?.at === at ? listed.rows : null;
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState("");
   const [over, setOver] = useState(false);
@@ -30,19 +32,22 @@ export function FilesView() {
   const picker = useRef<HTMLInputElement>(null);
   const zipper = useRef<HTMLInputElement>(null);
 
-  const load = useCallback(async () => {
-    try {
-      setRows(await api.get<Entry[]>(`/v1/files?path=${q(at)}`));
-      setError(null);
-    } catch (e) {
-      setRows([]);
-      setError((e as ApiError).message);
-    }
-  }, [at]);
+  const load = useCallback(
+    () =>
+      api.get<Entry[]>(`/v1/files?path=${q(at)}`).then(
+        (got) => {
+          setListed({ at, rows: got });
+          setError(null);
+        },
+        (e: ApiError) => {
+          setListed({ at, rows: [] });
+          setError(e.message);
+        },
+      ),
+    [at],
+  );
   useEffect(() => {
-    setRows(null);
     if (apiEnabled) void load();
-    else setRows([]);
   }, [load]);
 
   /** Runs a change, then shows the folder as it is now. */

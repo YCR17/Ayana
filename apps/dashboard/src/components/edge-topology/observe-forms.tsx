@@ -26,25 +26,26 @@ const isSaved = (siteId: string | undefined): siteId is string => !!siteId && si
 
 /** A tap: record what passes for a few minutes and look through it. */
 export function TapForm({ siteId, node }: { siteId?: string; node: ApiNode }) {
-  const [until, setUntil] = useState<string>();
-  const [entries, setEntries] = useState<TapEntry[]>([]);
+  const [tap, setTap] = useState<{ until?: string; entries: TapEntry[]; recording: boolean }>({ entries: [], recording: false });
+  const { until, entries, recording } = tap;
   const [minutes, setMinutes] = useState(5);
   const [err, setErr] = useState("");
   const path = isSaved(siteId) ?`/v1/domains/${siteId}/steps/${node.id}/tap` : "";
 
-  const load = useCallback(async () => {
-    if (!path) return;
-    try {
-      const r = await api.get<{ until?: string; entries: TapEntry[] }>(path);
-      setUntil(r.until);
-      setEntries(r.entries);
-      setErr("");
-    } catch (e) {
-      setErr((e as Error).message);
-    }
-  }, [path]);
+  const load = useCallback(
+    () =>
+      path
+        ? api.get<{ until?: string; entries: TapEntry[] }>(path).then(
+            (r) => {
+              setTap({ ...r, recording: !!r.until && new Date(r.until).getTime() > Date.now() });
+              setErr("");
+            },
+            (e: Error) => setErr(e.message),
+          )
+        : Promise.resolve(),
+    [path],
+  );
 
-  const recording = !!until && new Date(until).getTime() > Date.now();
   useEffect(() => {
     void load();
     if (!recording) return;
@@ -65,7 +66,7 @@ export function TapForm({ siteId, node }: { siteId?: string; node: ApiNode }) {
     <>
       <div className="flex flex-wrap items-center gap-2">
         {recording ? (
-          <span className="text-[13px]">Recording until {new Date(until).toLocaleTimeString()}</span>
+          <span className="text-[13px]">Recording until {new Date(until!).toLocaleTimeString()}</span>
         ) : (
           <>
             <select aria-label="How long" className="input w-auto" value={minutes} onChange={(e) => setMinutes(Number(e.target.value))}>
