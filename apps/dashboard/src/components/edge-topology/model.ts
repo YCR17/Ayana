@@ -11,7 +11,7 @@ import { ANY_HOST, siteName } from "../../lib/site-address.ts";
   An expanded site also shows its route steps (splits, matches, copies) between the two.
 */
 
-export type TargetKind = "service" | "address" | "tunnel" | "mock" | "redirect";
+export type TargetKind = "service" | "address" | "tunnel" | "mock" | "redirect" | "static";
 
 export interface Target {
   key: string;
@@ -76,13 +76,14 @@ export function targetKeyOf(site: ApiDomain, n: ApiNode): string | null {
     // A fixed answer and a redirect belong to one site's route.
     case "mock":
     case "redirect":
+    case "static":
       return `local:${site.id}:${n.id}`;
     default:
       return null;
   }
 }
 
-const isEnd = (k: ApiNode["kind"]) => k === "upstream" || k === "tunnel" || k === "mock" || k === "redirect";
+const isEnd = (k: ApiNode["kind"]) => k === "upstream" || k === "tunnel" || k === "mock" || k === "redirect" || k === "static";
 
 export function serviceHealth(s: ApiService): Target["health"] {
   return s.breaker_open ? "degraded" : s.health === "healthy" ? "healthy" : s.health === "down" ? "down" : "unknown";
@@ -123,7 +124,9 @@ export function analyse(state: ApiEdgeState, tunnels?: TunnelInfo): { targets: M
               ? strip(n.address ?? "").split("/")[0]
               : n.kind === "tunnel"
                 ? `Local tunnel · ${(n.tunnel_id ?? "").replace(/^tun_/, "")}`
-                : n.kind === "mock"
+                : n.kind === "static"
+                  ? `Files · ${n.folder || "?"}`
+                  : n.kind === "mock"
                   ? `Fixed ${n.mock_status ?? 200}`
                   : `Redirect ${n.redirect_code ?? 301}`,
           sub: n.kind === "upstream" ? (n.address ?? "") : n.kind === "redirect" ? strip(n.redirect_url ?? "") : `on ${siteName(site.host)}`,
@@ -1248,6 +1251,7 @@ function stepWarning(site: ApiDomain, n: ApiNode): string | undefined {
     if (n.auth.kind === "api_key" && !n.auth.api_keys.length) return "make a key";
     if (n.auth.kind === "jwt" && !n.auth.jwt?.jwks_url) return "add the JWKS URL";
   } else if (n.kind === "login" && !n.has_login && !n.login_password) return "set a password";
+  if (n.kind === "static" && !n.folder) return "pick a folder";
   if ((n.kind === "signed" || n.kind === "webhook") && !n.has_secret && !n.secret) return "set the key";
   if (n.kind === "geo" && n.geo?.mode === "allow" && !n.geo.block_countries.length) return "lets nobody in: list countries";
   if (n.kind === "condition") {
@@ -1384,7 +1388,7 @@ export function rewriteMiss(site: ApiDomain, n: ApiNode): { strip: string; paths
 /** The machine or network a destination runs on, for the infrastructure view. */
 export function hostGroup(t: Target): string {
   if (t.kind === "tunnel") return "Local tunnels";
-  if (t.kind === "mock" || t.kind === "redirect") return "Answered by Ayana";
+  if (t.kind === "mock" || t.kind === "redirect" || t.kind === "static") return "Answered by Ayana";
   const raw = t.kind === "service" ? t.sub : (t.address ?? t.sub);
   const host = raw.replace(/^https?:\/\//i, "").split("/")[0];
   return host.startsWith("[") ? host.slice(0, host.indexOf("]") + 1) : host.split(":")[0] || "unknown";
@@ -1533,7 +1537,7 @@ export function connect(site: ApiDomain, t: Target): { site: ApiDomain } | { err
     evenWeights(d.routes.edges.filter((e) => e.from === main.id));
     return { site: d };
   }
-  if (main.kind === "upstream" || main.kind === "tunnel" || main.kind === "mock" || main.kind === "redirect") {
+  if (isEnd(main.kind)) {
     if (targetKeyOf(d, main) === t.key) return { error: `${siteName(site.host)} already sends all its traffic to ${t.label}.` };
     // Put a split where the single target was: old 50%, new 50%.
     const split: ApiNode = { id: uid("split"), kind: "splitter", x: main.x, y: main.y };
@@ -1584,6 +1588,7 @@ export type StepKind =
   | "match"
   | "mirror"
   | "chaos"
+  | "static"
   | "mock"
   | "redirect"
   | "tunnel"
@@ -1635,6 +1640,7 @@ export const stepDefaults: Record<StepKind, Partial<ApiNode>> = {
   match: { header: "X-Dev-Route", value: "dev" },
   mirror: { sample_rate_pct: 10 },
   chaos: { latency_ms: 800, error_rate_pct: 5, error_status: 503 },
+  static: {},
   mock: { mock_status: 200, mock_body: `{ "ok": true }`, mock_content_type: "application/json" },
   redirect: { redirect_url: "https://", redirect_code: 301, keep_path: true },
   rewrite: { strip_prefix: "/api" },
@@ -1656,6 +1662,7 @@ export const stepWord: Record<StepKind, string> = {
   match: "a match",
   mirror: "a shadow copy",
   chaos: "a fault",
+  static: "static files",
   mock: "a fixed response",
   redirect: "a redirect",
   tunnel: "a local tunnel",
@@ -1702,6 +1709,7 @@ export type StepChoice =
   | "match_origin"
   | "mirror"
   | "chaos"
+  | "static"
   | "mock"
   | "redirect"
   | "rewrite"
@@ -1768,6 +1776,7 @@ export const stepChoices: Record<StepChoice, { kind: StepKind; props: Partial<Ap
   match_origin: { kind: "match", props: { match_on: "origin", header: undefined, value: "tunnel", conn_from: undefined, tunnel_from: undefined } },
   mirror: { kind: "mirror", props: {} },
   chaos: { kind: "chaos", props: {} },
+  static: { kind: "static", props: {} },
   mock: { kind: "mock", props: {} },
   redirect: { kind: "redirect", props: {} },
   rewrite: { kind: "rewrite", props: {} },
@@ -1854,6 +1863,8 @@ export function stepLabel(n: ApiNode): string {
       return `Copy ${n.sample_rate_pct ?? 0}%`;
     case "chaos":
       return `Fault${n.latency_ms ? ` +${n.latency_ms} ms` : ""}`;
+    case "static":
+      return `Files · ${n.folder || "?"}`;
     case "mock":
       return `Fixed ${n.mock_status ?? 200}`;
     case "redirect":
@@ -2211,6 +2222,7 @@ export function addStep(site: ApiDomain, choice: StepChoice): { site: ApiDomain;
       d.routes.nodes.push(node);
       d.routes.edges.push({ id: uid("e"), from: router.id, to: node.id });
       return { site: d, nodeId: node.id };
+    case "static":
     case "mock":
     case "redirect":
       d.routes.nodes.push(node);

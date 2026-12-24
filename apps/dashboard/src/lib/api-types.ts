@@ -11,6 +11,7 @@ export type ApiNodeKind =
   | "signed"
   | "webhook"
   | "queue"
+  | "static"
   | "match"
   | "upstream"
   | "mirror"
@@ -177,6 +178,9 @@ export interface ApiNode {
   rules?: ApiRule[];
   /** split, balance switched off and letting traffic through: the cable everything takes (empty: the biggest share, the first) */
   pass_to?: string;
+  /** static: the file manager folder served, and whether unknown addresses get index.html */
+  folder?: string;
+  spa?: boolean;
   /** signed and webhook: the shared key; write-only, has_secret says one is stored */
   secret?: string;
   has_secret?: boolean;

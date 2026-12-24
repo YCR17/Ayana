@@ -17,6 +17,7 @@ import {
   Flag,
   Gauge,
   Globe,
+  FolderClosed,
   Heading,
   Hourglass,
   KeyRound,
@@ -57,6 +58,7 @@ import { HttpsSettings } from "@/components/topology/https-settings";
 import { FRONT_CABLE, fedBySite, findStep, frontOf, httpsOn, matchLabel as matchLabelOf, offWays, passCable, ruleName, twoWay, pathsReaching, previewBodyRules, rewriteMiss, rewritePath, stepChoices, stepFamily, stepLabel, type StepChoice, type StepFamily } from "./model";
 import { SignedForm, WebhookForm } from "./signed-forms";
 import { SwitchTimes } from "./switch-times";
+import { StaticForm } from "./static-form";
 
 type StepItem = { choice: StepChoice; icon: LucideIcon; word: string; hint: string };
 
@@ -133,6 +135,7 @@ export const stepGroups: { title: string; items: StepItem[] }[] = [
   {
     title: "Answer from the edge",
     items: [
+      { choice: "static", icon: FolderClosed, word: "Static files", hint: "A website from a folder in Files" },
       { choice: "mock", icon: Braces, word: "Fixed response", hint: "A JSON or text answer" },
       { choice: "redirect", icon: CornerUpRight, word: "Redirect", hint: "Send visitors to a URL" },
       { choice: "chaos", icon: Zap, word: "Fault", hint: "Add delay or errors to test" },
@@ -149,6 +152,7 @@ export const stepIcon: Record<string, LucideIcon> = {
   mirror: Copy,
   chaos: Zap,
   mock: Braces,
+  static: FolderClosed,
   redirect: CornerUpRight,
   rewrite: Replace,
   headers: Heading,
@@ -247,6 +251,7 @@ const stepTitle: Record<string, string> = {
   mirror: "Shadow copy",
   chaos: "Fault",
   mock: "Fixed response",
+  static: "Static files",
   redirect: "Redirect",
   tunnel: "Local tunnel",
   rewrite: "Rewrite path",
@@ -603,6 +608,8 @@ export function StepPanel({
           <ToggleRow label="Keep the path" hint="/shop/cart → new-site/shop/cart" checked={!!node.keep_path} onChange={(v) => !readOnly && onChange({ keep_path: v }, `redirect keeps path ${v ? "on" : "off"}`)} />
         </>
       )}
+
+      {node.kind === "static" && <StaticForm node={node} f={f} readOnly={readOnly} onChange={onChange} />}
 
       {node.kind === "tunnel" && <TunnelForm site={site} node={node} readOnly={readOnly} onChange={onChange} f={f} />}
 

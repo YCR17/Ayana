@@ -23,6 +23,7 @@ import {
   FileCode,
   Filter,
   Flag,
+  FolderClosed,
   Gauge,
   Globe,
   GripVertical,
@@ -293,7 +294,7 @@ export const SiteNode = memo(function SiteNode({ data }: NodeProps<TopoNode>) {
 
 /* ---------------- destinations ---------------- */
 
-const targetIcon: Record<string, LucideIcon> = { service: Server, address: Link2, tunnel: Laptop, mock: Braces, redirect: CornerUpRight };
+const targetIcon: Record<string, LucideIcon> = { service: Server, address: Link2, tunnel: Laptop, mock: Braces, redirect: CornerUpRight, static: FolderClosed };
 const healthLed: Record<string, string> = { healthy: "bg-ok", down: "bg-err", degraded: "bg-warn", unknown: "bg-faint" };
 const healthWord: Record<string, string> = { healthy: "up", down: "down", degraded: "breaker open", unknown: "not checked" };
 
@@ -302,7 +303,7 @@ export const TargetNode = memo(function TargetNode({ data }: NodeProps<TopoNode>
   const Icon = targetIcon[t.kind];
   const down = t.health === "down" || !!data.whatIf;
   const shaky = t.health === "degraded";
-  const own = t.kind === "mock" || t.kind === "redirect";
+  const own = t.kind === "mock" || t.kind === "redirect" || t.kind === "static";
   return (
     <div
       className={cn(

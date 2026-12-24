@@ -71,6 +71,27 @@ export const api = {
   del: (path: string) => call<void>("DELETE", path),
 };
 
+/** Sends a file as it is (the file manager's uploads). */
+export async function sendFile(method: "PUT" | "POST", path: string, body: Blob): Promise<void> {
+  const res = await fetch(API_URL + path, {
+    method,
+    headers: { ...(token() ? { Authorization: `Bearer ${token()}` } : {}), "Ayana-Author": "dashboard", "Content-Type": "application/octet-stream" },
+    body,
+  }).catch(() => {
+    throw new ApiError(0, "The upload did not get through");
+  });
+  if (res.status === 401) onSignedOut?.();
+  if (!res.ok) throw new ApiError(res.status, (await res.json().catch(() => ({}))).error ?? `Request failed (${res.status})`);
+}
+
+/** Fetches a file's bytes, signed in like any other call. */
+export async function fetchFile(path: string): Promise<Blob> {
+  const res = await fetch(API_URL + path, { headers: token() ? { Authorization: `Bearer ${token()}` } : {}, cache: "no-store" });
+  if (res.status === 401) onSignedOut?.();
+  if (!res.ok) throw new ApiError(res.status, (await res.json().catch(() => ({}))).error ?? `Request failed (${res.status})`);
+  return res.blob();
+}
+
 export function wsUrl(path: string) {
   // A path like /edge-api resolves against this page, so it goes to the dashboard's own host.
   const u = new URL(API_URL + path, window.location.href);

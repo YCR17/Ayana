@@ -1,7 +1,7 @@
 "use client";
 
 import { Link, usePathname } from "@/lib/nav";
-import { Boxes, Globe, Laptop, LayoutGrid, Server, Settings, Waypoints, type LucideIcon } from "lucide-react";
+import { Boxes, FolderClosed, Globe, Laptop, LayoutGrid, Server, Settings, Waypoints, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/format";
 import { features } from "@/lib/features";
 import { Logo } from "./logo";
@@ -14,6 +14,7 @@ const main: { href: string; label: string; icon: LucideIcon }[] = [
   // Hidden with Docker discovery; see lib/features.ts.
   ...(features.docker ? [{ href: "/containers", label: "Containers", icon: Boxes }] : []),
   { href: "/tunnels", label: "Tunnels", icon: Laptop },
+  { href: "/files", label: "Files", icon: FolderClosed },
 ];
 
 function RailItem({ href, label, icon: Icon, active }: { href: string; label: string; icon: LucideIcon; active: boolean }) {

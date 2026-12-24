@@ -196,7 +196,7 @@ function canvasIdOf(site: ApiDomain, nodeId: string) {
   const n = site.routes.nodes.find((x) => x.id === nodeId);
   if (!n || n.kind === "router") return `site:${site.id}`;
   if (n.kind === "tunnel" && n.tunnel_id) return `t:${tunKey(n.tunnel_id)}`;
-  return n.kind === "mock" || n.kind === "redirect" || n.kind === "tunnel" ? `t:local:${site.id}:${nodeId}` : `in:${site.id}:${nodeId}`;
+  return n.kind === "mock" || n.kind === "redirect" || n.kind === "static" || n.kind === "tunnel" ? `t:local:${site.id}:${nodeId}` : `in:${site.id}:${nodeId}`;
 }
 
 /** Tunnels connected to the edge right now, refreshed every few seconds. */
@@ -2723,7 +2723,7 @@ function TargetPanel({
   const { data: sys } = useSystem();
   const http = sys?.config.http ?? "";
   const edgeAddr = !http ? "EDGE_ADDRESS" : http.startsWith(":") ? `127.0.0.1${http}` : http;
-  const word = { service: "Service", address: "Address", tunnel: "Local tunnel", mock: "Fixed response", redirect: "Redirect" }[target.kind];
+  const word = { service: "Service", address: "Address", tunnel: "Local tunnel", mock: "Fixed response", redirect: "Redirect", static: "Static files" }[target.kind];
   return (
     <div className="flex flex-col gap-5">
       <div className="pr-8">

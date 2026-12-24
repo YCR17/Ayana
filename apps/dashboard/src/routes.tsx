@@ -24,6 +24,7 @@ export const router = createBrowserRouter([
       { path: "login", ...page(() => import("./pages/login/page")) },
       { path: "profile", ...page(() => import("./pages/profile/page")) },
       { path: "tunnels", ...page(() => import("./pages/tunnels/page")) },
+      { path: "files", ...page(() => import("./pages/files/page")) },
       { path: "containers", ...page(() => import("./pages/containers/page")) },
       {
         path: "services",

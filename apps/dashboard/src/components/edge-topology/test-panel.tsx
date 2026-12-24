@@ -336,6 +336,7 @@ export function dryRun(site: ApiDomain, req: Req, services: ApiService[]): { edg
       case "upstream":
       case "tunnel":
       case "mock":
+      case "static":
       case "redirect":
         steps.push({ word: stepName(site, id, services), detail: n.kind === "upstream" ? "the service answers" : n.kind === "tunnel" ? "the app behind the tunnel answers" : "Ayana answers", state: "end" });
         return;
