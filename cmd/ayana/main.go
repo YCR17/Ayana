@@ -28,6 +28,7 @@ import (
 	"ayana/internal/dataplane/router"
 	"ayana/internal/dataplane/upstream"
 	"ayana/internal/demo"
+	"ayana/internal/files"
 	"ayana/internal/store"
 	"ayana/internal/telemetry"
 	"ayana/internal/tunnel"
@@ -184,6 +185,14 @@ func run(ctx context.Context, log *slog.Logger, o options) error {
 	rt := router.New(pool, hub)
 	rt.SetTrusted(o.trusted)
 	srv := &api.Server{Store: st, Router: rt, Pool: pool, Hub: hub, Token: os.Getenv("AYANA_TOKEN"), Origins: o.origins, Trusted: o.trusted, Log: log}
+	// The file manager's folders, which static-files steps serve. Without them the edge still runs.
+	if fs, err := files.Open(o.data); err != nil {
+		log.Error("file storage is not available", "dir", o.data, "err", err)
+	} else {
+		defer fs.Close()
+		srv.Files = fs
+		rt.SetFiles(fs)
+	}
 	pub := o.publicIPs
 	if len(pub) == 0 {
 		pub = api.PublicAddresses()

@@ -243,6 +243,8 @@ const (
 	NodeSigned NodeKind = "signed"
 	// at most MaxActive requests at once; more wait up to TimeoutMs
 	NodeQueue NodeKind = "queue"
+	// answers with the files of a folder in the file manager
+	NodeStatic NodeKind = "static"
 	// only calls a webhook sender really signed
 	NodeWebhook NodeKind = "webhook"
 
@@ -438,6 +440,11 @@ type Node struct {
 	// split, balance switched off and passing: the cable every request takes (its edge id;
 	// empty: a split's biggest share, a balancer's first cable)
 	PassTo string `json:"pass_to,omitempty"`
+	// static: the folder to serve, and whether addresses with no file of their own get
+	// index.html (a single-page app)
+	Folder string `json:"folder,omitempty"`
+	SPA    bool   `json:"spa,omitempty"`
+
 	// signed and webhook: the shared key. Write-only: the API never sends it back.
 	Secret    string `json:"secret,omitempty"`
 	HasSecret bool   `json:"has_secret,omitempty"`

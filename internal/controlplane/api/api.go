@@ -26,6 +26,7 @@ import (
 	"ayana/internal/dataplane/ingress"
 	"ayana/internal/dataplane/router"
 	"ayana/internal/dataplane/upstream"
+	"ayana/internal/files"
 	"ayana/internal/store"
 	"ayana/internal/telemetry"
 	"ayana/internal/tunnel"
@@ -36,6 +37,7 @@ import (
 // Server is the control plane: the dashboard's API. Every change is validated, stored as
 // a snapshot, then swapped into the router in memory.
 type Server struct {
+	Files   *files.Store // the file manager's store; nil when it could not be opened
 	Store   *store.Store
 	Router  *router.Router
 	Pool    *upstream.Pool
@@ -219,6 +221,7 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("POST /v1/restore", s.restore)
 
 	s.accountRoutes(m) // sign-in, profile and users: accounts.go
+	s.fileRoutes(m)    // the file manager: files.go
 	m.HandleFunc("POST /v1/requests/{ray}/replay", s.replay)
 	m.HandleFunc("GET /v1/tunnels", s.tunnels)
 	m.HandleFunc("DELETE /v1/tunnels/{id}", s.closeTunnel)

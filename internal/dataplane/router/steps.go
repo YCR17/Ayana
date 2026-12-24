@@ -125,7 +125,7 @@ func prepare(n *node, p prep) {
 }
 
 func isEnd(k config.NodeKind) bool {
-	return k == config.NodeUpstream || k == config.NodeTunnel || k == config.NodeMock || k == config.NodeRedirect
+	return k == config.NodeUpstream || k == config.NodeTunnel || k == config.NodeMock || k == config.NodeRedirect || k == config.NodeStatic
 }
 
 /* ---------------- a step switched off ---------------- */

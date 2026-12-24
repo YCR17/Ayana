@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"ayana/internal/dataplane/waf"
+	"ayana/internal/files"
 	"ayana/pkg/config"
 )
 
@@ -231,7 +232,7 @@ func Domain(d config.Domain, serviceIDs map[string]bool) []Problem {
 }
 
 func end(k config.NodeKind) bool {
-	return k == config.NodeUpstream || k == config.NodeTunnel || k == config.NodeMock || k == config.NodeRedirect
+	return k == config.NodeUpstream || k == config.NodeTunnel || k == config.NodeMock || k == config.NodeRedirect || k == config.NodeStatic
 }
 
 // oneWay: steps with one cable out, which may also stand in front of the router.
@@ -604,6 +605,10 @@ func routes(g config.RouteGraph, serviceIDs map[string]bool) []Problem {
 				add(path+".allow_ips", "list at least one address: nobody would get in")
 			}
 			addIPs(path+".allow_ips", n.AllowIPs)
+		case config.NodeStatic:
+			if c, err := files.Clean(n.Folder); err != nil || c == "" {
+				add(path+".folder", "pick a folder from Files")
+			}
 		case config.NodeQueue:
 			if n.MaxActive < 1 || n.MaxActive > 100000 {
 				add(path+".max_active", "use 1 to 100000")
@@ -780,7 +785,7 @@ func routes(g config.RouteGraph, serviceIDs map[string]bool) []Problem {
 			}
 		}
 		switch n.Kind {
-		case config.NodeUpstream, config.NodeMock, config.NodeRedirect, config.NodeTunnel:
+		case config.NodeUpstream, config.NodeMock, config.NodeRedirect, config.NodeTunnel, config.NodeStatic:
 			if len(es) > 0 {
 				add("routes", "%s %q is an end point and can't send traffic on", n.Kind, id)
 			}

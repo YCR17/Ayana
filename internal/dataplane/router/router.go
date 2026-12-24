@@ -22,6 +22,7 @@ import (
 	"ayana/internal/dataplane/edgeguard"
 	"ayana/internal/dataplane/upstream"
 	"ayana/internal/dataplane/waf"
+	"ayana/internal/files"
 	"ayana/internal/telemetry"
 	"ayana/pkg/config"
 
@@ -52,6 +53,8 @@ type Router struct {
 	trusted   atomic.Pointer[edgeguard.IPList] // proxies whose forwarding headers we believe
 	misMu     sync.Mutex
 	misrouted map[string]int64 // loopback hosts seen through a proxy: a tunnel rewriting Host
+
+	files *files.Store // static-files steps serve from here (static.go)
 
 	ext extensions // GeoIP and developers' local tunnels: extensions.go
 }
@@ -616,6 +619,9 @@ func (rt *Router) walk(x *exchange, n *node, retryable bool) (failed bool) {
 		}
 		x.rec.Edges = append(x.rec.Edges, n.out[0].id)
 		return rt.walk(x, n.out[0].to, retryable)
+
+	case config.NodeStatic:
+		return rt.static(x, n) // static.go
 
 	case config.NodeMock:
 		ct := n.cfg.MockType
