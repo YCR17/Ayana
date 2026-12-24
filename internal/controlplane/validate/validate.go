@@ -243,7 +243,7 @@ func oneWay(k config.NodeKind) bool {
 		config.NodeFirewall, config.NodeGeo, config.NodeClean, config.NodePort,
 		config.NodeCORS, config.NodeBodyLimit, config.NodeCompress, config.NodeHTTPS,
 		config.NodeAllow, config.NodeQuery, config.NodeSigned, config.NodeWebhook, config.NodeQueue,
-		config.NodeForwardAuth, config.NodeClientCert, config.NodeTap, config.NodeAlert, config.NodeBotCheck:
+		config.NodeForwardAuth, config.NodeClientCert, config.NodeTap, config.NodeAlert, config.NodeBotCheck, config.NodeImages:
 		return true
 	}
 	return false
@@ -606,6 +606,13 @@ func routes(g config.RouteGraph, serviceIDs map[string]bool) []Problem {
 				add(path+".allow_ips", "list at least one address: nobody would get in")
 			}
 			addIPs(path+".allow_ips", n.AllowIPs)
+		case config.NodeImages:
+			if n.MaxWidth < 0 || n.MaxWidth > 8000 {
+				add(path+".max_width", "0 to 8000 pixels")
+			}
+			if n.Quality < 0 || n.Quality > 100 {
+				add(path+".quality", "1 to 100")
+			}
 		case config.NodeAlert:
 			switch n.AlertVia {
 			case "", "webhook", "discord":
@@ -858,7 +865,7 @@ func routes(g config.RouteGraph, serviceIDs map[string]bool) []Problem {
 			config.NodeFirewall, config.NodeGeo, config.NodeClean, config.NodePort,
 			config.NodeCORS, config.NodeBodyLimit, config.NodeCompress, config.NodeHTTPS,
 			config.NodeAllow, config.NodeQuery, config.NodeSigned, config.NodeWebhook, config.NodeQueue,
-			config.NodeForwardAuth, config.NodeClientCert, config.NodeTap, config.NodeAlert, config.NodeBotCheck:
+			config.NodeForwardAuth, config.NodeClientCert, config.NodeTap, config.NodeAlert, config.NodeBotCheck, config.NodeImages:
 			if len(es) > 1 {
 				add("routes", "%s %q can send to one step only", n.Kind, id)
 			}

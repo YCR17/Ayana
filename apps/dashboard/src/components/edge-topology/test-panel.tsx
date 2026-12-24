@@ -201,6 +201,9 @@ export function dryRun(site: ApiDomain, req: Req, services: ApiService[]): { edg
       case "bot_check":
         steps.push({ word: stepLabel(n), detail: "scripts are asked to pass a browser check first", state: "info" });
         return true;
+      case "images":
+        steps.push({ word: stepLabel(n), detail: "pictures in the answer are made smaller", state: "info" });
+        return true;
       case "forward_auth":
         steps.push({ word: stepLabel(n), detail: "your sign-in server is asked first; only its yes passes", state: "info" });
         return true;

@@ -1623,6 +1623,7 @@ export type StepKind =
   | "tap"
   | "alert"
   | "bot_check"
+  | "images"
   | "condition"
   | "https";
 
@@ -1634,6 +1635,7 @@ export const stepDefaults: Record<StepKind, Partial<ApiNode>> = {
   tap: {},
   alert: { alert_via: "webhook", error_percent: 20 },
   bot_check: { allow_crawlers: true },
+  images: { webp: true, max_width: 1920, quality: 80 },
   signed: {},
   webhook: { scheme: "github" },
   allow: { allow_ips: ["192.168.0.0/16"] },
@@ -1707,6 +1709,7 @@ export const stepWord: Record<StepKind, string> = {
   tap: "a tap",
   alert: "an alert",
   bot_check: "a bot check",
+  images: "an image step",
   condition: "a condition",
 };
 
@@ -1758,6 +1761,7 @@ export type StepChoice =
   | "tap"
   | "alert"
   | "bot_check"
+  | "images"
   | "secure_headers"
   | "condition"
   | "https";
@@ -1788,6 +1792,7 @@ export const stepChoices: Record<StepChoice, { kind: StepKind; props: Partial<Ap
   tap: { kind: "tap", props: {} },
   alert: { kind: "alert", props: {} },
   bot_check: { kind: "bot_check", props: {} },
+  images: { kind: "images", props: {} },
   condition: { kind: "condition", props: {} },
   firewall: { kind: "firewall", props: {} },
   geo: { kind: "geo", props: {} },
@@ -1963,6 +1968,8 @@ export function stepLabel(n: ApiNode): string {
       return `Alert · ${{ webhook: "webhook", discord: "Discord", telegram: "Telegram" }[n.alert_via ?? "webhook"]}`;
     case "bot_check":
       return "Bot check";
+    case "images":
+      return n.max_width ? `Images · ${n.max_width}px` : "Images";
     case "forward_auth":
       return "Sign-in server";
     case "client_cert":
@@ -2017,6 +2024,7 @@ export function stepFamily(kind: ApiNode["kind"]): StepFamily {
     case "tap":
     case "alert":
     case "bot_check":
+    case "images":
     case "queue":
     case "limit":
     case "login":
@@ -2041,13 +2049,13 @@ export function stepFamily(kind: ApiNode["kind"]): StepFamily {
 }
 
 /** Steps put in front of the everyday route when added (they pass traffic on). */
-const inFront: StepKind[] = ["splitter", "switch","chaos", "rewrite", "headers", "body_rewrite", "failover", "balance", "retry", "limit", "login", "cache", "maintenance", "waitroom", "firewall", "geo", "clean", "ban", "cors", "body_limit", "compress", "allow", "query", "signed", "webhook", "queue", "forward_auth", "client_cert", "tap", "alert", "bot_check", "condition", "https"];
+const inFront: StepKind[] = ["splitter", "switch","chaos", "rewrite", "headers", "body_rewrite", "failover", "balance", "retry", "limit", "login", "cache", "maintenance", "waitroom", "firewall", "geo", "clean", "ban", "cors", "body_limit", "compress", "allow", "query", "signed", "webhook", "queue", "forward_auth", "client_cert", "tap", "alert", "bot_check", "images", "condition", "https"];
 /** Steps added from a site's menu in front of the router, for every request of the site. */
-const siteWide: StepKind[] = ["limit", "login", "cache", "firewall", "geo", "clean", "cors", "body_limit", "compress", "allow", "query", "signed", "webhook", "queue", "forward_auth", "client_cert", "tap", "alert", "bot_check", "https"];
+const siteWide: StepKind[] = ["limit", "login", "cache", "firewall", "geo", "clean", "cors", "body_limit", "compress", "allow", "query", "signed", "webhook", "queue", "forward_auth", "client_cert", "tap", "alert", "bot_check", "images", "https"];
 export const isSiteWide = (k: StepKind) => siteWide.includes(k);
 /** One-way steps: one cable out; only these may stand in front of the router (validate.go oneWay). */
 export const oneWay = (k: ApiNode["kind"]) =>
-  ["chaos", "rewrite", "headers", "body_rewrite", "retry", "limit", "login", "cache", "maintenance", "waitroom", "firewall", "geo", "clean", "port", "cors", "body_limit", "compress", "allow", "query", "signed", "webhook", "queue", "forward_auth", "client_cert", "tap", "alert", "bot_check", "https"].includes(k);
+  ["chaos", "rewrite", "headers", "body_rewrite", "retry", "limit", "login", "cache", "maintenance", "waitroom", "firewall", "geo", "clean", "port", "cors", "body_limit", "compress", "allow", "query", "signed", "webhook", "queue", "forward_auth", "client_cert", "tap", "alert", "bot_check", "images", "https"].includes(k);
 
 /** A new port step: a group block's way in or out on the map (it passes requests on untouched). */
 export function addPort(site: ApiDomain): { site: ApiDomain; nodeId: string } {

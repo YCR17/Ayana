@@ -255,6 +255,8 @@ const (
 	NodeAlert NodeKind = "alert"
 	// a browser check for visitors that look like scripts
 	NodeBotCheck NodeKind = "bot_check"
+	// smaller JPEG and PNG answers: scaled down, and WebP for browsers that read it
+	NodeImages NodeKind = "images"
 	// only calls a webhook sender really signed
 	NodeWebhook NodeKind = "webhook"
 
@@ -471,6 +473,12 @@ type Node struct {
 	CanaryMinutes int    `json:"canary_minutes,omitempty"`
 	CanaryErrors  int    `json:"canary_errors,omitempty"`
 	CanaryMs      int    `json:"canary_ms,omitempty"`
+
+	// images: the widest a picture is sent (0: as it is), WebP where it is read, and the
+	// quality of what is drawn again (80 when 0)
+	MaxWidth int  `json:"max_width,omitempty"`
+	WebP     bool `json:"webp,omitempty"`
+	Quality  int  `json:"quality,omitempty"`
 
 	// static: the folder to serve, and whether addresses with no file of their own get
 	// index.html (a single-page app)

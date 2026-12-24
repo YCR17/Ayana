@@ -552,6 +552,9 @@ func (rt *Router) step(x *exchange, n *node, retryable bool) bool {
 	case config.NodeQueue:
 		return rt.queueStep(x, n, retryable) // more.go
 
+	case config.NodeImages:
+		return rt.imagesStep(x, n, retryable) // images.go
+
 	case config.NodeTap:
 		return rt.tapStep(x, n, retryable) // observe.go
 

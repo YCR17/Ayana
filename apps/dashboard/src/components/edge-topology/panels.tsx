@@ -30,6 +30,7 @@ import {
   BellRing,
   Bot,
   Bug,
+  ImageDown,
   Webhook,
   Lock,
   Minimize2,
@@ -127,6 +128,7 @@ export const stepGroups: { title: string; items: StepItem[] }[] = [
       { choice: "bot_check", icon: Bot, word: "Bot check", hint: "Scripts must pass a browser check" },
       { choice: "tap", icon: Bug, word: "Tap", hint: "Record requests while you debug" },
       { choice: "alert", icon: BellRing, word: "Alert", hint: "Telegram, Discord or a webhook" },
+      { choice: "images", icon: ImageDown, word: "Images", hint: "Smaller pictures: resize and WebP" },
       { choice: "cache", icon: Database, word: "Cache", hint: "Keep answers for a while" },
       { choice: "clean", icon: EyeOff, word: "Clean errors", hint: "Hide stack traces and secrets" },
       { choice: "ban", icon: Ban, word: "Ban", hint: "Decoy paths and repeat offenders, with a cable for the caught" },
@@ -194,6 +196,7 @@ export const stepIcon: Record<string, LucideIcon> = {
   tap: Bug,
   alert: BellRing,
   bot_check: Bot,
+  images: ImageDown,
 };
 /** A family's colours: the icon tile, and its name in the key. */
 export const familyTone: Record<StepFamily, { tile: string; dot: string; word: string }> = {
@@ -297,6 +300,7 @@ const stepTitle: Record<string, string> = {
   tap: "Tap",
   alert: "Alert",
   bot_check: "Bot check",
+  images: "Images",
   signed: "Signed links",
   webhook: "Webhook check",
   condition: "Condition",
@@ -1054,6 +1058,7 @@ const moreForms: Record<string, true> = {
   tap: true,
   alert: true,
   bot_check: true,
+  images: true,
   query: true,
   signed: true,
   webhook: true,
@@ -1645,6 +1650,15 @@ function StepForm({
           <ToggleRow label="Check every visitor" hint="Off: only those that look like scripts" checked={!!node.challenge_all} onChange={(v) => !readOnly && onChange({ challenge_all: v }, `check every visitor ${v ? "on" : "off"}`)} />
           <ToggleRow label="Let search engines by" hint="Known by name only, which a bot can fake" checked={!!node.allow_crawlers} onChange={(v) => !readOnly && onChange({ allow_crawlers: v }, `search engines ${v ? "by" : "checked"}`)} />
           {note(<>The check is a moment of work in the browser, then a pass for 12 hours. Programs without a browser can’t reach {next}: leave APIs and webhooks out of it.</>)}
+        </>
+      );
+    case "images":
+      return (
+        <>
+          <ToggleRow label="Send WebP" hint="To browsers that read it" checked={!!node.webp} onChange={(v) => !readOnly && onChange({ webp: v }, `WebP ${v ? "on" : "off"}`)} />
+          <Field id={`${f}-iw`} label="At most this wide (0: as it is)" type="number" unit="px" value={node.max_width ?? 0} readOnly={readOnly} onCommit={(v) => onChange({ max_width: Math.max(0, Math.min(8000, num(v, 1920))) }, `images at most ${v} px`)} />
+          <Field id={`${f}-iq`} label="Quality" type="number" value={node.quality || 80} readOnly={readOnly} onCommit={(v) => onChange({ quality: Math.max(1, Math.min(100, num(v, 80))) }, `image quality ${v}`)} />
+          {note(<>JPEG and PNG from {next}. Add ?w=640 to an address for a narrower one. Each size is made once.</>)}
         </>
       );
     case "forward_auth":

@@ -15,6 +15,7 @@ export type ApiNodeKind =
   | "tap"
   | "alert"
   | "bot_check"
+  | "images"
   | "client_cert"
   | "static"
   | "match"
@@ -199,6 +200,10 @@ export interface ApiNode {
   canary_minutes?: number;
   canary_errors?: number;
   canary_ms?: number;
+  /** images: widest sent (0: as is), WebP where read, quality of what is drawn again */
+  max_width?: number;
+  webp?: boolean;
+  quality?: number;
   /** static: the file manager folder served, and whether unknown addresses get index.html */
   folder?: string;
   spa?: boolean;
